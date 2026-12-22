@@ -117,7 +117,7 @@ jobs:
         if: steps.plan.outputs.released == 'true'
         run: |
           TAG="${{ steps.plan.outputs.tag }}"
-          git tag -f -a "$TAG" -m "$TAG"
+          git tag -f -a "$TAG" -m "$TAG — fcitx5-qingjian 0.5.x pre-release"
           git push origin HEAD:fcitx5-qingjian
           git push --force origin "refs/tags/$TAG"
 
@@ -142,7 +142,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.plan.outputs.tag }}
-          name: ${{ steps.plan.outputs.tag }}
+          name: v${{ steps.plan.outputs.version }} — fcitx5-qingjian 0.5.x (pre-release)
+          prerelease: true
           body_path: docs/releases/v${{ steps.plan.outputs.version }}.md
           files: dist-release/*.apk
           generate_release_notes: false

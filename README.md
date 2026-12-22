@@ -22,7 +22,7 @@ Project introduction references:
 
 ## Download
 
-Current 0.5.x release:
+Current 0.5.x pre-release (Latest stable remains v0.4.0 on master):
 
 - **[v0.5.8 — Fcitx5-BibiKeyboard-0.5.8-test-arm64-v8a.apk](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/download/v0.5.8/Fcitx5-BibiKeyboard-0.5.8-test-arm64-v8a.apk)** (arm64-v8a, test-signed)
 - [Release page](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/tag/v0.5.8)
@@ -58,10 +58,10 @@ Common behavior:
 
 | Branch | Content | Release line |
 |---|---|---|
-| `fcitx5-qingjian` | 0.5.x: Fcitx5-android + Qingjian local engine and models | [v0.5.8](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/tag/v0.5.8) |
+| `fcitx5-qingjian` | 0.5.x pre-release: Fcitx5-android + Qingjian local engine and models | [v0.5.8](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/tag/v0.5.8) |
 | `master` | v0.4.0 baseline: Fcitx5-android + BibiKeyboard voice/AIDL fixes; no 0.5.x Qingjian integration | [v0.4.0](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/tag/v0.4.0) |
 
-GitHub Releases belong to the whole repository and cannot be filtered by branch. This project keeps the release lines distinguishable through branch-specific README download links and release notes: `master` documents the v0.4.0 baseline, while `fcitx5-qingjian` documents and distributes the 0.5.x releases, currently v0.5.8.
+GitHub Releases belong to the whole repository and cannot be filtered by branch. This project keeps the release lines distinguishable through branch-specific README links, release notes, and pre-release metadata: `master` documents the v0.4.0 baseline (Latest stable), while `fcitx5-qingjian` distributes 0.5.x as pre-releases, currently v0.5.8.
 
 ## Build and test
 

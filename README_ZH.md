@@ -22,7 +22,7 @@ Fcitx5-android 将 Fcitx5 输入法框架及其引擎移植到 Android。本分�
 
 ## 下载
 
-当前 0.5.x 发布：
+当前 0.5.x 预发布（Latest 稳定版仍是 master 的 v0.4.0）：
 
 - **[v0.5.8 — Fcitx5-BibiKeyboard-0.5.8-test-arm64-v8a.apk](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/download/v0.5.8/Fcitx5-BibiKeyboard-0.5.8-test-arm64-v8a.apk)**（arm64-v8a，测试签名）
 - [发布页](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/tag/v0.5.8)
@@ -58,10 +58,10 @@ Fcitx5-android 将 Fcitx5 输入法框架及其引擎移植到 Android。本分�
 
 | 分支 | 内容 | 发布线 |
 |---|---|---|
-| `fcitx5-qingjian` | 0.5.x：Fcitx5-android + 青简本地引擎与模型 | [v0.5.8](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/tag/v0.5.8) |
+| `fcitx5-qingjian` | 0.5.x 预发布：Fcitx5-android + 青简本地引擎与模型 | [v0.5.8](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/tag/v0.5.8) |
 | `master` | v0.4.0 基线：Fcitx5-android + BibiKeyboard 语音/AIDL 修复；不含 0.5.x 青简集成 | [v0.4.0](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/tag/v0.4.0) |
 
-GitHub 的 Releases 属于整个仓库，不能按分支过滤。本仓库通过分支持有的 README 下载入口和不同的 Release 说明区分两条发布线：`master` 文档与下载入口指向 v0.4.0 基线，`fcitx5-qingjian` 文档与下载入口指向 0.5.x 发布，当前为 v0.5.8。
+GitHub 的 Releases 属于整个仓库，不能按分支过滤。本仓库通过分支持有的 README 链接、不同的 Release 说明和预发布标记区分两条发布线：`master` 为 v0.4.0 基线（Latest 稳定版），`fcitx5-qingjian` 的 0.5.x 以 pre-release 发布，当前为 v0.5.8。
 
 ## 构建与测试
 
