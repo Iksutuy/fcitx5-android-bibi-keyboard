@@ -29,6 +29,33 @@ use super::reload::RESULT_POLL_INTERVAL;
 /// 空闲时主循环多久醒一次：到点落盘学习数据。
 const IDLE_TICK: Duration = Duration::from_secs(1);
 
+/// 通变生成整句的最短按键数，与 Core 的 `MIN_GENERATED_LETTERS` 保持一致；仅用于诊断“短输入未调用”原因。
+const GENERATIVE_MIN_LETTERS: usize = 6;
+
+/// 只读诊断：把一次帧的模型参与事实收敛成稳定代码，不接触输入文本。
+fn participation_code(
+    used: bool,
+    generative: bool,
+    choice: bool,
+    choice_scores_empty: bool,
+    sentence: bool,
+) -> &'static str {
+    if !used {
+        return "none";
+    }
+    if generative {
+        return "generative";
+    }
+    if choice {
+        return if choice_scores_empty {
+            "char_table"
+        } else {
+            "choice"
+        };
+    }
+    if sentence { "generative" } else { "none" }
+}
+
 impl Router {
     /// 启动时：记下去哪找模型，按 `[model] enabled` 决定要不要加载。
     pub fn configure_local_model(&mut self, dirs: ModelDirs, config: &LocalModelConfig) {
@@ -158,6 +185,62 @@ impl Router {
         self.engine.has_generative_sentence_model()
     }
 
+    /// 最近一次帧是否有本地模型参与（与 `Frame.model_rescored` 同源，只读脱敏布尔）。
+    pub fn last_model_used(&self) -> bool {
+        self.frame_model_used
+    }
+
+    /// 最近一次帧的模型参与类型：`choice` / `generative` / `char_table` / `none`。
+    pub fn last_participation(&self) -> &'static str {
+        participation_code(
+            self.frame_model_used,
+            self.has_generative_sentence_model(),
+            self.has_choice_model(),
+            self.engine.last_choice_scores().is_empty(),
+            self.has_sentence_scorer(),
+        )
+    }
+
+    /// 本地模型当前加载状态（稳定代码，不含路径或输入）：`disabled` / `missing` / `loading` / `loaded` / `failed`。
+    pub fn model_load_state(&self) -> &'static str {
+        if !self.applied_model.enabled {
+            return "disabled";
+        }
+        if self.engine.has_sentence_scorer() || self.engine.has_choice_model() {
+            return "loaded";
+        }
+        if self.model_loader.is_some() {
+            return "loading";
+        }
+        // 配置时文件快照为空说明模型文件还没下载；有文件但没接上则加载失败（或加载线程退出）。
+        if self.applied_model_stamp.is_empty() {
+            "missing"
+        } else {
+            "failed"
+        }
+    }
+
+    /// 模型不可用或最近一次帧未参与时的稳定原因码；正常参与或空闲时为 `None`。
+    pub fn model_error_code(&self) -> Option<&'static str> {
+        match self.model_load_state() {
+            "missing" => Some("model_file_missing"),
+            "failed" => Some("model_load_failed"),
+            "loaded" => {
+                let composition = self.engine.composition();
+                if !self.frame_model_used
+                    && !composition.is_empty()
+                    && self.has_generative_sentence_model()
+                    && composition.text().len() < GENERATIVE_MIN_LETTERS
+                {
+                    Some("input_too_short")
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// 当前生效的知意档位。
     pub fn choice_tier(&self) -> ChoiceTier {
         self.applied_model.zhiyi_tier.choice_tier()
@@ -203,6 +286,7 @@ impl Router {
     /// 组句结束 / 失焦 / 换会话：什么都不等了；应用前文也作废（下一段组句由插件重新送来）。
     pub(super) fn stop_rescoring(&mut self) {
         self.rescore.stop();
+        self.frame_model_used = false;
         self.surrounding_before = None;
         self.engine.set_rescoring_context(None);
     }
@@ -299,5 +383,94 @@ impl Router {
         } else {
             self.schedule_rescoring();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use qingjian_core::ChoiceModel;
+    use qingjian_core::Engine;
+    use qingjian_core::sentence::SentenceScorer;
+    use qingjian_dictionary::Dictionary;
+    use qingjian_platform::Config;
+
+    use crate::dispatch::{Router, RouterConfig};
+
+    use super::participation_code;
+
+    struct DummyChoice;
+
+    impl ChoiceModel for DummyChoice {
+        fn align(&self, _keys: &str, syllables: &[String]) -> Option<Vec<u32>> {
+            Some(vec![1; syllables.len()])
+        }
+
+        fn letter_units(&self, keys: &str) -> Vec<u32> {
+            vec![1; keys.len()]
+        }
+
+        fn score(&self, _context: &str, _typed: &[u32], texts: &[&str]) -> Vec<f32> {
+            vec![0.0; texts.len()]
+        }
+    }
+
+    struct DummyGenerative;
+
+    impl SentenceScorer for DummyGenerative {
+        fn score(&self, _context: &str, _keys: &str, texts: &[&str]) -> Vec<f64> {
+            vec![0.0; texts.len()]
+        }
+
+        fn generates(&self) -> bool {
+            true
+        }
+    }
+
+    fn router() -> Router {
+        Router::new(
+            Engine::new(Dictionary::default()),
+            RouterConfig::from(&Config::default()),
+        )
+    }
+
+    #[test]
+    fn participation_codes_are_stable_and_sanitized() {
+        assert_eq!(participation_code(false, true, false, true, false), "none");
+        assert_eq!(
+            participation_code(true, true, false, true, false),
+            "generative"
+        );
+        assert_eq!(
+            participation_code(true, false, true, true, false),
+            "char_table"
+        );
+        assert_eq!(
+            participation_code(true, false, true, false, false),
+            "choice"
+        );
+        assert_eq!(
+            participation_code(true, false, false, true, true),
+            "generative"
+        );
+        assert_eq!(participation_code(true, false, false, true, false), "none");
+    }
+
+    #[test]
+    fn router_exposes_recent_model_participation() {
+        let mut choice = router();
+        assert!(!choice.last_model_used());
+        assert_eq!(choice.last_participation(), "none");
+        choice.attach_choice_model(Arc::new(DummyChoice));
+        choice.frame_model_used = true;
+        assert!(choice.last_model_used());
+        assert_eq!(choice.last_participation(), "char_table");
+
+        let mut generative = router();
+        generative.attach_sentence_scorer(Box::new(DummyGenerative));
+        generative.frame_model_used = true;
+        assert!(generative.last_model_used());
+        assert_eq!(generative.last_participation(), "generative");
     }
 }

@@ -369,7 +369,9 @@
     <string name="qingjian_models_none_summary">最快，无需下载模型</string>
     <string name="qingjian_models_installed">已安装，点击使用</string>
     <string name="qingjian_models_selected">当前选择</string>
-    <string name="qingjian_models_download">点击下载 · %1$s · %2$s</string>
+    <string name="qingjian_models_download">点击下载</string>
+    <string name="qingjian_models_size">下载大小 %1$s</string>
+    <string name="qingjian_model_row_summary">%1$s · %2$s · %3$s · %4$s</string>
     <string name="qingjian_models_downloading">下载中 %1$d%%（%2$s / %3$s）</string>
     <string name="qingjian_models_confirm_title">下载模型</string>
     <string name="qingjian_models_confirm">下载 %1$s（%2$s）？模型保存在应用私有目录。</string>
@@ -438,17 +440,36 @@
     <string name="qingjian_model_status_missing">已选择，但模型文件缺失，请重新下载</string>
     <string name="qingjian_model_status_summary">%1$s · %2$s。候选前的 ✦模型 表示本轮经过本地模型重排或生成；停键片刻后结果才到达。</string>
     <string name="qingjian_model_help_title">如何测试模型</string>
-    <string name="qingjian_model_help_summary">测试步骤与 ✦ 标记说明</string>
-    <string name="qingjian_model_help_message">本地模型只在中文输入框组句时工作；停键约 0.3–0.5 秒后模型结果才到达，且只影响第一页候选。
-
-• 知意：读取光标前文重排第一页候选。试着先上屏不同前文（如“今天天气”与“明天开会”），再输入同一串拼音，比较首选变化。
-• 含章·通变：给整句候选重排，并在词库拼不出整句时补出候选。输入较长拼音（6 个音节以上），停顿后观察整句首选。
-
-候选前出现 ✦模型 表示该轮由本地模型参与（重排或生成）。短词通常看不出变化。
-
-选择模型后会自动启用并切换到「青简」输入法；模型不会在内置「拼音」输入法下运行。如果空格键仍显示「拼音」，请重新打开键盘，或在 设置 → 输入法 中启用并选择「青简」。修改或下载模型后会自动重启 fcitx。</string>
+    <string name="qingjian_model_help_summary">逐档用途、大小、限制与测试步骤</string>
+    <string name="qingjian_model_help_message">本地模型只在「青简」输入法的中文组句时运行，只影响候选排序与生成候选，停键片刻后结果才到达。</string>
+    <string name="qingjian_model_purpose_hanzhang_tongbian">整句生成与整句候选重排，适合较长句子</string>
+    <string name="qingjian_model_limits_hanzhang_tongbian">需至少 6 个字母（约 2 个音节）；短输入（如 tian）不会调用模型</string>
+    <string name="qingjian_model_help_hanzhang_tongbian">测试：输入至少 6 个字母（约 2 个音节）的长拼音并停顿，观察整句首选。它会重排整句候选，并在词库拼不出整句时补出候选；低于门槛的短输入不会调用生成，没有 ✦ 属正常。</string>
+    <string name="qingjian_model_purpose_zhiyi_feather">读取光标前已上屏文字，重排本轮已有候选（含整句候选，省电档）</string>
+    <string name="qingjian_model_limits_zhiyi_feather">候选窗口与前文范围随档位；可能不改首选（✦只表示模型参与）</string>
+    <string name="qingjian_model_help_zhiyi_feather">测试：先上屏不同前文（如「这个苹果很」与「苹果真」），再输入同一串拼音（如 tian）并停顿。前文按「上下文记忆」设置保留（默认 60 秒）。先上屏「苹果真」再输入 tian 时，首选可能仍是「天」并带 ✦模型，这不是加载故障。</string>
+    <string name="qingjian_model_purpose_zhiyi_flash">读取光标前已上屏文字，重排本轮已有候选（含整句候选，均衡档）</string>
+    <string name="qingjian_model_limits_zhiyi_flash">候选窗口与前文范围随档位；可能不改首选（✦只表示模型参与）</string>
+    <string name="qingjian_model_help_zhiyi_flash">测试：先上屏不同前文（如「这个苹果很」与「苹果真」），再输入同一串拼音（如 tian）并停顿。前文按「上下文记忆」设置保留（默认 60 秒）。先上屏「苹果真」再输入 tian 时，首选可能仍是「天」并带 ✦模型，这不是加载故障。</string>
+    <string name="qingjian_model_purpose_zhiyi_pumpkin">读取光标前已上屏文字，重排本轮已有候选（含整句候选，高精档）</string>
+    <string name="qingjian_model_limits_zhiyi_pumpkin">候选窗口与前文范围随档位；可能不改首选；隔离对照中较慢，需多等</string>
+    <string name="qingjian_model_help_zhiyi_pumpkin">测试：先上屏不同前文（如「这个苹果很」与「苹果真」），再输入同一串拼音（如 tian）并停顿。前文按「上下文记忆」设置保留（默认 60 秒）。隔离对照中高精档明显慢于轻量/均衡档（初次 3 秒等待内未出现结果，延长到 20 秒后出现；未精确测速），请多等片刻再判断。先上屏「苹果真」再输入 tian 时，首选可能仍是「天」并带 ✦模型，这不是加载故障。</string>
+    <string name="qingjian_model_unknown_purpose">本地模型</string>
+    <string name="qingjian_model_unknown_limits">该模型 ID 暂无用途与输入限制说明</string>
+    <string name="qingjian_model_unknown_help">该模型 ID 不在内置说明列表中，请参考模型目录说明。</string>
+    <string name="qingjian_model_help_entry">• %1$s（%2$s）
+%3$s
+%4$s
+%5$s</string>
+    <string name="qingjian_model_help_footer">候选前的 ✦模型 只表示本轮有本地模型参与（重排、选词或生成），不保证首选改变，也不保证答案正确。短词或部分前文（如先上屏「苹果真」再输入 tian）可能仍保持原首选但带 ✦ 标记，这不是加载故障。各档名称仅为模型定位；准确率、耗电与精确耗时未在真机测量。修改或下载模型后会自动重启 fcitx；选择模型会自动切换到「青简」，若空格键仍显示「拼音」，请重新打开键盘，或在 设置 → 输入法 中选择「青简」。</string>
     <string name="qingjian_restart_failed">fcitx 重启失败，请重新打开键盘或重试。</string>
     <string name="qingjian_models_selected_missing">已选择，但模型文件缺失</string>
+    <string name="qingjian_model_status_participated">本轮模型已参与</string>
+    <string name="qingjian_model_status_error_missing">模型文件缺失</string>
+    <string name="qingjian_model_status_error_load_failed">模型加载失败，请查看日志</string>
+    <string name="qingjian_model_status_error_too_short">输入未达到通变最短长度门槛</string>
+    <string name="qingjian_model_status_error_other">本轮模型未参与（%1$s）</string>
+    <string name="qingjian_model_status_failed">模型加载失败</string>
     <string name="qingjian_model_status_loaded">模型已在 fcitx 中加载</string>
     <string name="qingjian_model_status_loading">等待 fcitx 加载完成</string>
     <string name="qingjian_model_status_not_loaded">未确认加载（请确认输入法为「青简」并停顿片刻；也可能 fcitx 未运行或模型加载失败）</string>

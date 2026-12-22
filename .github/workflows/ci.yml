@@ -58,6 +58,7 @@ jobs:
       - name: Validate release scripts
         run: |
           python3 scripts/test_auto_release.py
+          python3 scripts/test_release_branch.py
           python3 -m unittest discover -s scripts -p 'test_check_qingjian_apk.py'
 
       - name: Qingjian bridge tests

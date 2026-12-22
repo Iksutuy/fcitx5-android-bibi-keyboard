@@ -12,6 +12,7 @@ use std::os::raw::c_char;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::process;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use qingjian_core::ShuangpinScheme;
@@ -39,6 +40,27 @@ pub struct Bridge {
     status_path: std::path::PathBuf,
     last_status: Option<String>,
     last_status_write: Option<Instant>,
+    status_epoch: u64,
+    model_load_started: Option<Instant>,
+    model_load_ms: Option<u64>,
+}
+
+/// 每个 Bridge 实例一个严格递增的启动代次，供设置页区分旧状态文件与本次启动。
+fn next_status_epoch() -> u64 {
+    static LAST_EPOCH: AtomicU64 = AtomicU64::new(0);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0);
+    let mut previous = LAST_EPOCH.load(Ordering::Relaxed);
+    loop {
+        let next = now.max(previous.saturating_add(1));
+        match LAST_EPOCH.compare_exchange_weak(previous, next, Ordering::Relaxed, Ordering::Relaxed)
+        {
+            Ok(_) => return next,
+            Err(actual) => previous = actual,
+        }
+    }
 }
 
 impl Bridge {
@@ -117,6 +139,7 @@ impl Bridge {
             &model,
         );
         let model_for_status = model.clone();
+        let model_load_started = model.enabled.then(Instant::now);
         let mut bridge = Self {
             router,
             sessions: HashMap::new(),
@@ -125,6 +148,9 @@ impl Bridge {
             status_path: user.join("model-status.json"),
             last_status: None,
             last_status_write: None,
+            status_epoch: next_status_epoch(),
+            model_load_started,
+            model_load_ms: None,
         };
         bridge.write_model_status(true);
         Ok(bridge)
@@ -141,12 +167,31 @@ impl Bridge {
             "sentence_loaded": self.router.has_sentence_scorer(),
             "generative": self.router.has_generative_sentence_model(),
             "choice_loaded": self.router.has_choice_model(),
+            "status_epoch": self.status_epoch,
+            "last_model_used": self.router.last_model_used(),
+            "last_participation": self.router.last_participation(),
+            "last_error": self.router.model_error_code(),
+            "model_load_ms": self.model_load_ms,
         })
+    }
+
+    /// 记下本次启动从开始加载到模型接上（或加载失败）的耗时，供诊断日志使用。
+    fn update_model_load_timing(&mut self) {
+        if self.model_load_ms.is_some() {
+            return;
+        }
+        let state = self.router.model_load_state();
+        if state == "loaded" || state == "failed" {
+            if let Some(started) = self.model_load_started {
+                self.model_load_ms = Some(started.elapsed().as_millis() as u64);
+            }
+        }
     }
 
     /// Write a truthful runtime model state for the Android settings page. The file is rewritten
     /// when the loaded flags change or every 5 seconds as a heartbeat; readers check updated_at.
     fn write_model_status(&mut self, force: bool) {
+        self.update_model_load_timing();
         let status = self.model_status();
         let fingerprint = status.to_string();
         let due = self

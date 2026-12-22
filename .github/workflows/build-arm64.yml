@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - master
+      - fcitx5-qingjian
       - feature/**
       - feat/**
       - fix/**

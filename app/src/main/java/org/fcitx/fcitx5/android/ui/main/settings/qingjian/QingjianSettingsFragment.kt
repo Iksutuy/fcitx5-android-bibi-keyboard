@@ -15,6 +15,7 @@ import android.provider.Settings
 import android.text.InputType
 import android.text.format.Formatter
 import android.view.View
+import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.core.app.NotificationManagerCompat
@@ -26,10 +27,12 @@ import androidx.fragment.app.activityViewModels
 import androidx.preference.EditTextPreference
 import androidx.preference.ListPreference
 import androidx.preference.Preference
+import androidx.preference.PreferenceViewHolder
 import androidx.preference.SwitchPreferenceCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.daemon.FcitxDaemon
@@ -137,7 +140,14 @@ class QingjianSettingsFragment : PaddingPreferenceFragment() {
                     }
                 }.also { addPreference(it) }
                 for (model in catalog) {
-                    val preference = Preference(context).apply {
+                    val preference = object : Preference(context) {
+                        override fun onBindViewHolder(holder: PreferenceViewHolder) {
+                            super.onBindViewHolder(holder)
+                            // The row summary always carries status, purpose, size and limits;
+                            // allow it to wrap instead of clipping after the default four lines.
+                            holder.itemView.findViewById<TextView>(android.R.id.summary)?.maxLines = 8
+                        }
+                    }.apply {
                         key = QingjianPreferenceKeys.model(model.id)
                         isPersistent = false
                         title = model.title
@@ -360,6 +370,14 @@ class QingjianSettingsFragment : PaddingPreferenceFragment() {
                 }
             }
         }
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    delay(2_000)
+                    refreshModels()
+                }
+            }
+        }
     }
 
     override fun onResume() {
@@ -477,7 +495,7 @@ class QingjianSettingsFragment : PaddingPreferenceFragment() {
         }
         for (model in catalog) {
             val preference = modelPreferences[model.id] ?: continue
-            preference.summary = when {
+            val status = when {
                 snapshot.status == QingjianDownloadStatus.RUNNING && snapshot.modelId == model.id -> {
                     val percent = if (snapshot.total <= 0) 0 else {
                         (snapshot.downloaded * 100 / snapshot.total).toInt().coerceIn(0, 100)
@@ -501,12 +519,9 @@ class QingjianSettingsFragment : PaddingPreferenceFragment() {
                     else R.string.qingjian_models_selected_missing
                 )
                 QingjianModelStore.isInstalled(userDir, model) -> getString(R.string.qingjian_models_installed)
-                else -> getString(
-                    R.string.qingjian_models_download,
-                    model.summary,
-                    Formatter.formatShortFileSize(requireContext(), model.bytes),
-                )
+                else -> getString(R.string.qingjian_models_download)
             }
+            preference.summary = QingjianModelDescriptions.rowSummary(requireContext(), model, status)
             deletePreferences[model.id]?.isVisible = QingjianModelStore.isInstalled(userDir, model)
         }
         val used = catalog.sumOf { model ->
@@ -524,13 +539,27 @@ class QingjianSettingsFragment : PaddingPreferenceFragment() {
                 val installed = model != null && QingjianModelStore.isInstalled(userDir, model)
                 val runtime = QingjianModelStore.readRuntimeStatus(userDir, selected)
                 val state = when {
-                    !installed -> R.string.qingjian_model_status_missing
+                    !installed || runtime?.last_error == "model_file_missing" ->
+                        R.string.qingjian_model_status_missing
+                    runtime?.last_error == "model_load_failed" ->
+                        R.string.qingjian_model_status_failed
                     runtime != null && (runtime.sentence_loaded || runtime.choice_loaded) ->
                         R.string.qingjian_model_status_loaded
                     runtime != null -> R.string.qingjian_model_status_loading
                     else -> R.string.qingjian_model_status_not_loaded
                 }
-                getString(R.string.qingjian_model_status_summary, name, getString(state))
+                val participation = when {
+                    runtime == null -> ""
+                    runtime.last_error == "input_too_short" ->
+                        getString(R.string.qingjian_model_status_error_too_short)
+                    runtime.last_error != null && runtime.last_error != "model_file_missing" &&
+                        runtime.last_error != "model_load_failed" ->
+                        getString(R.string.qingjian_model_status_error_other, runtime.last_error)
+                    runtime.last_model_used -> getString(R.string.qingjian_model_status_participated)
+                    else -> ""
+                }
+                val summary = getString(R.string.qingjian_model_status_summary, name, getString(state))
+                if (participation.isEmpty()) summary else "$summary\n$participation"
             }
         }
     }
@@ -538,7 +567,7 @@ class QingjianSettingsFragment : PaddingPreferenceFragment() {
     private fun showModelHelp() {
         AlertDialog.Builder(requireContext())
             .setTitle(R.string.qingjian_model_help_title)
-            .setMessage(R.string.qingjian_model_help_message)
+            .setMessage(QingjianModelDescriptions.helpMessage(requireContext(), catalog))
             .setPositiveButton(android.R.string.ok, null)
             .show()
     }

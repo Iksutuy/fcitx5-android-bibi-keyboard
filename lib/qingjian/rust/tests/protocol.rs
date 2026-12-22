@@ -3,7 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use qingjian_bridge::{Bridge, GeneralSettings};
-use qingjian_platform::LocalModelConfig;
+use qingjian_platform::{LocalModel, LocalModelConfig, ZhiyiTier};
 use serde_json::{Value, json};
 
 fn sample_dict() -> PathBuf {
@@ -218,5 +218,99 @@ fn zero_initial_abbreviation_is_applied_on_the_request_thread() {
     assert_eq!(
         response["Update"]["frame"]["candidates"]["items"][0]["text"], "安全",
         "zero-initial setting must apply on the fcitx request thread: {response}"
+    );
+}
+
+#[test]
+fn runtime_status_reports_diagnostics_without_user_text() {
+    let (mut bridge, dir) = opened();
+    let path = dir.path().join("model-status.json");
+    let before: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(
+        before["status_epoch"]
+            .as_u64()
+            .is_some_and(|epoch| epoch > 0),
+        "status_epoch must be a positive startup generation: {before}"
+    );
+    assert_eq!(before["last_model_used"], false);
+    assert_eq!(before["last_participation"], "none");
+    assert!(before["last_error"].is_null());
+
+    let secret = "zheshiyigeceshishuru";
+    for ch in secret.chars() {
+        bridge
+            .request(key(&ch.to_string(), ch.to_ascii_uppercase() as u32))
+            .unwrap();
+    }
+    bridge.tick();
+    let status_text = fs::read_to_string(&path).unwrap();
+    assert!(
+        !status_text.contains(secret),
+        "status leaked input: {status_text}"
+    );
+    assert!(
+        !status_text.contains("0123456789abcdef"),
+        "status leaked session context: {status_text}"
+    );
+    let after: Value = serde_json::from_str(&status_text).unwrap();
+    assert_eq!(after["status_epoch"], before["status_epoch"]);
+    assert_eq!(after["last_model_used"], false);
+    assert_eq!(after["last_participation"], "none");
+}
+
+#[test]
+fn runtime_status_reports_missing_model_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let bridge = Bridge::new(
+        &sample_dict(),
+        dir.path(),
+        None,
+        LocalModelConfig {
+            enabled: true,
+            name: LocalModel::Zhiyi,
+            zhiyi_model: "zhiyi-feather".to_owned(),
+            zhiyi_tier: ZhiyiTier::Saver,
+            ..LocalModelConfig::default()
+        },
+    )
+    .unwrap();
+    let status = bridge.model_status();
+    assert_eq!(status["enabled"], true);
+    assert_eq!(status["name"], "zhiyi");
+    assert_eq!(status["zhiyi_model"], "zhiyi-feather");
+    assert_eq!(status["zhiyi_tier"], "saver");
+    assert_eq!(status["sentence_loaded"], false);
+    assert_eq!(status["choice_loaded"], false);
+    assert_eq!(status["last_model_used"], false);
+    assert_eq!(status["last_participation"], "none");
+    assert_eq!(status["last_error"], "model_file_missing");
+    assert!(
+        status["status_epoch"]
+            .as_u64()
+            .is_some_and(|epoch| epoch > 0)
+    );
+}
+
+#[test]
+fn status_epoch_changes_between_bridge_instances() {
+    let first_dir = tempfile::tempdir().unwrap();
+    let second_dir = tempfile::tempdir().unwrap();
+    let first = Bridge::new(
+        &sample_dict(),
+        first_dir.path(),
+        None,
+        LocalModelConfig::default(),
+    )
+    .unwrap();
+    let second = Bridge::new(
+        &sample_dict(),
+        second_dir.path(),
+        None,
+        LocalModelConfig::default(),
+    )
+    .unwrap();
+    assert_ne!(
+        first.model_status()["status_epoch"],
+        second.model_status()["status_epoch"]
     );
 }

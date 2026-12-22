@@ -3,7 +3,7 @@ name: Auto Release
 on:
   push:
     branches:
-      - master
+      - fcitx5-qingjian
   workflow_dispatch:
     inputs:
       release_version:
@@ -118,7 +118,7 @@ jobs:
         run: |
           TAG="${{ steps.plan.outputs.tag }}"
           git tag -f -a "$TAG" -m "$TAG"
-          git push origin HEAD:master
+          git push origin HEAD:fcitx5-qingjian
           git push --force origin "refs/tags/$TAG"
 
       - name: Ensure release notes file
