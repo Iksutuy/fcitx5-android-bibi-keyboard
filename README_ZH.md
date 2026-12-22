@@ -24,8 +24,8 @@ Fcitx5-android 将 Fcitx5 输入法框架及其引擎移植到 Android。本分�
 
 当前 0.5.x 预发布（Latest 稳定版仍是 master 的 v0.4.0）：
 
-- **[v0.5.8 — Fcitx5-BibiKeyboard-0.5.8-test-arm64-v8a.apk](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/download/v0.5.8/Fcitx5-BibiKeyboard-0.5.8-test-arm64-v8a.apk)**（arm64-v8a，测试签名）
-- [发布页](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/tag/v0.5.8)
+- **[v0.5.9 — Fcitx5-BibiKeyboard-0.5.9-test-arm64-v8a.apk](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/download/v0.5.9/Fcitx5-BibiKeyboard-0.5.9-test-arm64-v8a.apk)**（arm64-v8a，测试签名）
+- [发布页](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/tag/v0.5.9)
 
 本分支只维护 GitHub Release 产物。请使用上方链接下载；本地自行构建的 Release 不保证与 CI 签名产物一致。
 
@@ -50,18 +50,18 @@ Fcitx5-android 将 Fcitx5 输入法框架及其引擎移植到 Android。本分�
 
 - 本地模型只在 **青简** 输入法的中文组句过程中运行，只处理本地候选，不上传输入或前文。
 - 上下文默认保留 60 秒（0 表示当前会话内保留）。应用优先使用输入框提供的光标前文；取不到时回退到当前会话已上屏文字。敏感或密码输入框不提供前文。
-- **`✦模型` 表示本轮有本地模型参与**（重排、选词或生成），**不保证首选一定改变，也不保证答案正确**。
-- 例如：先上屏「这个苹果很」，再输入 `tian`，知意可以把「甜」前移到第一；先上屏「苹果真」，知意可能仍以「天」为首选但显示 `✦模型`，这是模型的排序结果，不是加载故障。含章·通变对 `tian` 这类短输入不会触发，因此没有模型标记。
+- **`✦` 表示本轮有本地模型参与**（重排、选词或生成），**不保证首选一定改变，也不保证答案正确**。
+- 例如：先上屏「这个苹果很」，再输入 `tian`，知意可以把「甜」前移到第一；先上屏「苹果真」，知意可能仍以「天」为首选但显示 `✦`，这是模型的排序结果，不是加载故障。含章·通变对 `tian` 这类短输入不会触发，因此没有模型标记。
 - 设置页会说明每个模型的用途和测试方法，并显示当前选择是未安装、等待加载、已加载、本轮已参与还是加载失败。诊断日志使用脱敏事件（例如 `Qingjian model status:`），不会记录用户输入或前文。
 
 ## 分支与发布
 
 | 分支 | 内容 | 发布线 |
 |---|---|---|
-| `fcitx5-qingjian` | 0.5.x 预发布：Fcitx5-android + 青简本地引擎与模型 | [v0.5.8](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/tag/v0.5.8) |
+| `fcitx5-qingjian` | 0.5.x 预发布：Fcitx5-android + 青简本地引擎与模型 | [v0.5.9](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/tag/v0.5.9) |
 | `master` | v0.4.0 基线：Fcitx5-android + BibiKeyboard 语音/AIDL 修复；不含 0.5.x 青简集成 | [v0.4.0](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/tag/v0.4.0) |
 
-GitHub 的 Releases 属于整个仓库，不能按分支过滤。本仓库通过分支持有的 README 链接、不同的 Release 说明和预发布标记区分两条发布线：`master` 为 v0.4.0 基线（Latest 稳定版），`fcitx5-qingjian` 的 0.5.x 以 pre-release 发布，当前为 v0.5.8。
+GitHub 的 Releases 属于整个仓库，不能按分支过滤。本仓库通过分支持有的 README 链接、不同的 Release 说明和预发布标记区分两条发布线：`master` 为 v0.4.0 基线（Latest 稳定版），`fcitx5-qingjian` 的 0.5.x 以 pre-release 发布，当前为 v0.5.9。
 
 ## 构建与测试
 

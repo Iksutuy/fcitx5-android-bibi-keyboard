@@ -27,6 +27,16 @@ class QingjianDiagnosticsTest {
     }
 
     @Test
+    fun nativeModelBadgeUsesOnlyStarSymbol() {
+        val engine = File("../lib/qingjian/src/main/cpp/qingjian.cpp").readText()
+        assertTrue(
+            "model badge must be rendered as ✦ without the extra 模型 text",
+            engine.contains("annotation = \"✦ \" + annotation;"),
+        )
+        assertFalse("model badge must not render ✦模型", engine.contains("✦模型"))
+    }
+
+    @Test
     fun nativeModelLogsNeverReferenceUserText() {
         val sources = listOf(
             File("../lib/qingjian/src/main/cpp/ipc/connection.cpp"),

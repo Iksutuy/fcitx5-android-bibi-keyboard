@@ -438,7 +438,7 @@
     <string name="qingjian_model_status_title">模型工作状态</string>
     <string name="qingjian_model_status_none">未选择本地模型。请在上方选择；修改后重启 fcitx 生效。</string>
     <string name="qingjian_model_status_missing">已选择，但模型文件缺失，请重新下载</string>
-    <string name="qingjian_model_status_summary">%1$s · %2$s。候选前的 ✦模型 表示本轮经过本地模型重排或生成；停键片刻后结果才到达。</string>
+    <string name="qingjian_model_status_summary">%1$s · %2$s。候选前的 ✦ 表示本轮经过本地模型重排或生成；停键片刻后结果才到达。</string>
     <string name="qingjian_model_help_title">如何测试模型</string>
     <string name="qingjian_model_help_summary">逐档用途、大小、限制与测试步骤</string>
     <string name="qingjian_model_help_message">本地模型只在「青简」输入法的中文组句时运行，只影响候选排序与生成候选，停键片刻后结果才到达。</string>
@@ -447,13 +447,13 @@
     <string name="qingjian_model_help_hanzhang_tongbian">测试：输入至少 6 个字母（约 2 个音节）的长拼音并停顿，观察整句首选。它会重排整句候选，并在词库拼不出整句时补出候选；低于门槛的短输入不会调用生成，没有 ✦ 属正常。</string>
     <string name="qingjian_model_purpose_zhiyi_feather">读取光标前已上屏文字，重排本轮已有候选（含整句候选，省电档）</string>
     <string name="qingjian_model_limits_zhiyi_feather">候选窗口与前文范围随档位；可能不改首选（✦只表示模型参与）</string>
-    <string name="qingjian_model_help_zhiyi_feather">测试：先上屏不同前文（如「这个苹果很」与「苹果真」），再输入同一串拼音（如 tian）并停顿。前文按「上下文记忆」设置保留（默认 60 秒）。先上屏「苹果真」再输入 tian 时，首选可能仍是「天」并带 ✦模型，这不是加载故障。</string>
+    <string name="qingjian_model_help_zhiyi_feather">测试：先上屏不同前文（如「这个苹果很」与「苹果真」），再输入同一串拼音（如 tian）并停顿。前文按「上下文记忆」设置保留（默认 60 秒）。先上屏「苹果真」再输入 tian 时，首选可能仍是「天」并带 ✦，这不是加载故障。</string>
     <string name="qingjian_model_purpose_zhiyi_flash">读取光标前已上屏文字，重排本轮已有候选（含整句候选，均衡档）</string>
     <string name="qingjian_model_limits_zhiyi_flash">候选窗口与前文范围随档位；可能不改首选（✦只表示模型参与）</string>
-    <string name="qingjian_model_help_zhiyi_flash">测试：先上屏不同前文（如「这个苹果很」与「苹果真」），再输入同一串拼音（如 tian）并停顿。前文按「上下文记忆」设置保留（默认 60 秒）。先上屏「苹果真」再输入 tian 时，首选可能仍是「天」并带 ✦模型，这不是加载故障。</string>
+    <string name="qingjian_model_help_zhiyi_flash">测试：先上屏不同前文（如「这个苹果很」与「苹果真」），再输入同一串拼音（如 tian）并停顿。前文按「上下文记忆」设置保留（默认 60 秒）。先上屏「苹果真」再输入 tian 时，首选可能仍是「天」并带 ✦，这不是加载故障。</string>
     <string name="qingjian_model_purpose_zhiyi_pumpkin">读取光标前已上屏文字，重排本轮已有候选（含整句候选，高精档）</string>
     <string name="qingjian_model_limits_zhiyi_pumpkin">候选窗口与前文范围随档位；可能不改首选；隔离对照中较慢，需多等</string>
-    <string name="qingjian_model_help_zhiyi_pumpkin">测试：先上屏不同前文（如「这个苹果很」与「苹果真」），再输入同一串拼音（如 tian）并停顿。前文按「上下文记忆」设置保留（默认 60 秒）。隔离对照中高精档明显慢于轻量/均衡档（初次 3 秒等待内未出现结果，延长到 20 秒后出现；未精确测速），请多等片刻再判断。先上屏「苹果真」再输入 tian 时，首选可能仍是「天」并带 ✦模型，这不是加载故障。</string>
+    <string name="qingjian_model_help_zhiyi_pumpkin">测试：先上屏不同前文（如「这个苹果很」与「苹果真」），再输入同一串拼音（如 tian）并停顿。前文按「上下文记忆」设置保留（默认 60 秒）。隔离对照中高精档明显慢于轻量/均衡档（初次 3 秒等待内未出现结果，延长到 20 秒后出现；未精确测速），请多等片刻再判断。先上屏「苹果真」再输入 tian 时，首选可能仍是「天」并带 ✦，这不是加载故障。</string>
     <string name="qingjian_model_unknown_purpose">本地模型</string>
     <string name="qingjian_model_unknown_limits">该模型 ID 暂无用途与输入限制说明</string>
     <string name="qingjian_model_unknown_help">该模型 ID 不在内置说明列表中，请参考模型目录说明。</string>
@@ -461,7 +461,7 @@
 %3$s
 %4$s
 %5$s</string>
-    <string name="qingjian_model_help_footer">候选前的 ✦模型 只表示本轮有本地模型参与（重排、选词或生成），不保证首选改变，也不保证答案正确。短词或部分前文（如先上屏「苹果真」再输入 tian）可能仍保持原首选但带 ✦ 标记，这不是加载故障。各档名称仅为模型定位；准确率、耗电与精确耗时未在真机测量。修改或下载模型后会自动重启 fcitx；选择模型会自动切换到「青简」，若空格键仍显示「拼音」，请重新打开键盘，或在 设置 → 输入法 中选择「青简」。</string>
+    <string name="qingjian_model_help_footer">候选前的 ✦ 只表示本轮有本地模型参与（重排、选词或生成），不保证首选改变，也不保证答案正确。短词或部分前文（如先上屏「苹果真」再输入 tian）可能仍保持原首选但带 ✦ 标记，这不是加载故障。各档名称仅为模型定位；准确率、耗电与精确耗时未在真机测量。修改或下载模型后会自动重启 fcitx；选择模型会自动切换到「青简」，若空格键仍显示「拼音」，请重新打开键盘，或在 设置 → 输入法 中选择「青简」。</string>
     <string name="qingjian_restart_failed">fcitx 重启失败，请重新打开键盘或重试。</string>
     <string name="qingjian_models_selected_missing">已选择，但模型文件缺失</string>
     <string name="qingjian_model_status_participated">本轮模型已参与</string>
