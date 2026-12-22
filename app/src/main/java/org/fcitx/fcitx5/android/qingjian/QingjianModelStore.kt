@@ -40,6 +40,15 @@ data class QingjianRuntimeStatus(
     val generative: Boolean = false,
     val choice_loaded: Boolean = false,
     val updated_at: Long = 0,
+    /** Bridge startup generation; 0 on status files written before this field existed. */
+    val status_epoch: Long = 0,
+    /** Whether the most recent frame had local model participation. */
+    val last_model_used: Boolean = false,
+    /** `choice` / `generative` / `char_table` / `none`. */
+    val last_participation: String = "none",
+    /** Stable reason code (for example `model_file_missing`, `input_too_short`), never user text. */
+    val last_error: String? = null,
+    val model_load_ms: Long? = null,
 )
 
 object QingjianModelStore {
@@ -194,11 +203,14 @@ object QingjianModelStore {
     /**
      * Returns the bridge's loaded state only when it matches the selected model and is fresh.
      * A stale file means fcitx is not running (or has not picked up the current selection yet).
+     * For zhiyi the reported tier must match too, and callers that know the bridge startup
+     * generation can pass [expectedEpoch] to reject a status left by an older bridge instance.
      */
     fun readRuntimeStatus(
         userDir: File,
         selected: QingjianSelectedModel?,
         nowSeconds: Long = System.currentTimeMillis() / 1000,
+        expectedEpoch: Long? = null,
     ): QingjianRuntimeStatus? {
         if (selected == null) return null
         val file = File(userDir, "model-status.json")
@@ -209,7 +221,11 @@ object QingjianModelStore {
             return null
         }
         if (!status.enabled || status.name != selected.kind) return null
-        if (selected.kind == "zhiyi" && status.zhiyi_model != selected.id) return null
+        if (selected.kind == "zhiyi") {
+            if (status.zhiyi_model != selected.id) return null
+            if (selected.tier != null && status.zhiyi_tier != selected.tier) return null
+        }
+        if (expectedEpoch != null && status.status_epoch != expectedEpoch) return null
         val age = nowSeconds - status.updated_at
         if (age < 0 || age > STATUS_MAX_AGE_SECONDS) return null
         return status

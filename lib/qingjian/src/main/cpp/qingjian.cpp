@@ -431,6 +431,8 @@ void QingjianEngine::render(InputContext *context, const nlohmann::json &frame) 
     nlohmann::json senses = nlohmann::json::array();
     const bool modelRescored = frame.value("model_rescored", false);
     bool modelMarked = false;
+    bool anyModelGenerated = false;
+    const bool hadModelMark = session->modelMarked;
     // Clear before any early return so a failed render never suppresses a later same-revision retry.
     session->modelMarked = false;
     size_t index = 0;
@@ -449,6 +451,7 @@ void QingjianEngine::render(InputContext *context, const nlohmann::json &frame) 
         if (auto kind = item.find("kind"); kind != item.end() && kind->is_string()) {
             if (*kind == "Cloud") annotation = "☁ " + annotation;
             modelGenerated = *kind == "Generated";
+            anyModelGenerated = anyModelGenerated || modelGenerated;
         }
         // 本地模型参与本轮（重排或生成的整句）：首选/模型直出的候选加 ✦，设置页有图例。
         if (modelGenerated || (modelRescored && index == 0 && !text.empty())) {
@@ -462,6 +465,11 @@ void QingjianEngine::render(InputContext *context, const nlohmann::json &frame) 
         ++index;
     }
     session->modelMarked = modelMarked;
+    if (modelMarked && !hadModelMark) {
+        FCITX_INFO() << "Qingjian model result: model_rescored=" << (modelRescored ? "true" : "false")
+                     << " generated=" << (anyModelGenerated ? "true" : "false")
+                     << " session=" << session->id;
+    }
     auto highlight = frame.at("highlight").get<size_t>();
     if (highlight < items.size()) list->setGlobalCursorIndex(static_cast<int>(highlight));
     auto &panel = context->inputPanel();

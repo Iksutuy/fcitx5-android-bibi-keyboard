@@ -10,12 +10,84 @@
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
+#include <sstream>
 #include <stdexcept>
 
 namespace {
 std::string env(const char *name, const char *fallback = "") {
     const auto *value = std::getenv(name);
     return value && *value ? value : fallback;
+}
+
+std::string userDirectory() {
+    const auto &paths = fcitx::StandardPaths::global();
+    auto user = env("QINGJIAN_USER_DIR");
+    if (user.empty()) user = (paths.userDirectory(fcitx::StandardPathsType::Data) / "qingjian").string();
+    return user;
+}
+
+bool jsonFlag(const nlohmann::json &object, const char *key, bool fallback = false) {
+    const auto found = object.find(key);
+    return found != object.end() && found->is_boolean() ? found->get<bool>() : fallback;
+}
+
+std::string jsonText(const nlohmann::json &object, const char *key, const char *fallback = "") {
+    const auto found = object.find(key);
+    return found != object.end() && found->is_string() ? found->get<std::string>() : std::string(fallback);
+}
+
+long long jsonNumber(const nlohmann::json &object, const char *key, long long fallback = 0) {
+    const auto found = object.find(key);
+    if (found == object.end()) return fallback;
+    if (found->is_number_integer()) return found->get<long long>();
+    if (found->is_number_unsigned()) return static_cast<long long>(found->get<unsigned long long>());
+    return fallback;
+}
+
+/// 只在模型加载 / 配置状态变化时记录脱敏事件，避免每个按键刷日志。
+void logModelStatus(const std::string &user, bool force) {
+    static std::string lastFingerprint;
+    const auto status_file = std::filesystem::path(user) / "model-status.json";
+    std::ifstream stream(status_file);
+    if (!stream) return;
+    nlohmann::json status;
+    try {
+        stream >> status;
+    } catch (const std::exception &) {
+        return;
+    }
+    if (!status.is_object()) return;
+    const auto enabled = jsonFlag(status, "enabled");
+    const auto name = jsonText(status, "name");
+    const auto zhiyiModel = jsonText(status, "zhiyi_model");
+    const auto zhiyiTier = jsonText(status, "zhiyi_tier");
+    const auto sentenceLoaded = jsonFlag(status, "sentence_loaded");
+    const auto generative = jsonFlag(status, "generative");
+    const auto choiceLoaded = jsonFlag(status, "choice_loaded");
+    const auto statusEpoch = jsonNumber(status, "status_epoch");
+    const auto loadMs = jsonNumber(status, "model_load_ms", -1);
+    const auto error = jsonText(status, "last_error");
+    const auto loaded = sentenceLoaded || choiceLoaded;
+    const char *state = !enabled ? "disabled"
+        : loaded ? "loaded"
+        : (error == "model_file_missing" || error == "model_load_failed") ? "failed"
+        : "loading";
+    std::ostringstream fingerprint;
+    fingerprint << statusEpoch << '|' << enabled << '|' << name << '|' << zhiyiModel << '|'
+                << zhiyiTier << '|' << sentenceLoaded << '|' << generative << '|' << choiceLoaded
+                << '|' << loadMs << '|' << error;
+    if (!force && fingerprint.str() == lastFingerprint) return;
+    lastFingerprint = fingerprint.str();
+    FCITX_INFO() << "Qingjian model status: state=" << state
+                 << " status_epoch=" << statusEpoch
+                 << " enabled=" << (enabled ? "true" : "false")
+                 << " name=" << name << " zhiyi_model=" << zhiyiModel
+                 << " zhiyi_tier=" << zhiyiTier
+                 << " sentence_loaded=" << (sentenceLoaded ? "true" : "false")
+                 << " generative=" << (generative ? "true" : "false")
+                 << " choice_loaded=" << (choiceLoaded ? "true" : "false")
+                 << " load_ms=" << loadMs
+                 << " error=" << (error.empty() ? "none" : error);
 }
 }
 
@@ -51,8 +123,7 @@ std::string Connection::config() const {
             }
         }
     }
-    auto user = env("QINGJIAN_USER_DIR");
-    if (user.empty()) user = (paths.userDirectory(fcitx::StandardPathsType::Data) / "qingjian").string();
+    auto user = userDirectory();
     if (dict.empty() || user.empty())
         throw std::runtime_error("qingjian dictionary or user directory is missing");
 
@@ -64,7 +135,9 @@ std::string Connection::config() const {
     };
     std::string scheme = env("QINGJIAN_SCHEME", "pinyin");
     const auto config_file = fs::path(user) / "model.json";
-    if (fs::is_regular_file(config_file)) {
+    const auto config_file_present = fs::is_regular_file(config_file);
+    bool config_valid = true;
+    if (config_file_present) {
         std::ifstream stream(config_file);
         if (stream) {
             try {
@@ -78,6 +151,7 @@ std::string Connection::config() const {
                     model = saved;
                 }
             } catch (const std::exception &) {
+                config_valid = false;
                 FCITX_WARN() << "Qingjian model.json is not valid JSON; keeping the model disabled";
                 model = {{"enabled", false}};
             }
@@ -143,6 +217,25 @@ std::string Connection::config() const {
         }
     }
 
+    std::error_code ec;
+    const auto downloads_present = fs::is_directory(fs::path(user) / "downloads/models", ec);
+    const auto bundled_models_present = !resources.empty()
+        && fs::is_directory(fs::path(resources) / "data/models", ec);
+    FCITX_INFO() << "Qingjian discovery: dict=" << (dict.empty() ? "missing" : "found")
+                 << " data=" << (resources.empty() ? "missing" : "found")
+                 << " downloads=" << (downloads_present ? "present" : "absent")
+                 << " bundled_models=" << (bundled_models_present ? "present" : "absent");
+    const auto config_enabled = jsonFlag(model, "enabled");
+    const auto config_name = jsonText(model, "name", "tongbian");
+    const auto config_zhiyi_model = jsonText(model, "zhiyi_model", "zhiyi");
+    const auto config_zhiyi_tier = jsonText(model, "zhiyi_tier", "balanced");
+    FCITX_INFO() << "Qingjian model config: enabled=" << (config_enabled ? "true" : "false")
+                 << " name=" << config_name
+                 << " zhiyi_model=" << config_zhiyi_model
+                 << " zhiyi_tier=" << config_zhiyi_tier
+                 << " source=" << (config_file_present ? "file" : "default")
+                 << " valid=" << (config_valid ? "true" : "false");
+
     nlohmann::json value = {
         {"dict", dict},
         {"user", user},
@@ -185,6 +278,7 @@ bool Connection::open() {
         }
         if (!handle_) return false;
         FCITX_INFO() << "Qingjian in-process bridge started";
+        logModelStatus(userDirectory(), true);
         return true;
     } catch (const std::exception &error) {
         FCITX_WARN() << "Qingjian bridge open error: " << error.what();
@@ -210,7 +304,9 @@ bool Connection::send(const nlohmann::json &message, nlohmann::json *response) {
 }
 
 void Connection::tick() {
-    if (handle_) qingjian_bridge_tick(handle_);
+    if (!handle_) return;
+    qingjian_bridge_tick(handle_);
+    logModelStatus(userDirectory(), false);
 }
 
 void Connection::close() {
