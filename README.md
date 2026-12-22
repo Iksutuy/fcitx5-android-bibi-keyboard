@@ -1,220 +1,101 @@
-# fcitx5-android
+# Fcitx5-android × Qingjian
 
-[Fcitx5](https://github.com/fcitx/fcitx5) input method framework and engines ported to Android.
+[简体中文](README_ZH.md) | English
 
-English | [简体中文](README_ZH.md)
+A fork of [fcitx5-android](https://github.com/fcitx5-android/fcitx5-android) that combines the [Fcitx5](https://github.com/fcitx/fcitx5) input method framework with the [Qingjian](https://github.com/qingjian-team/qingjian) local engine for intelligent Chinese input on Android.
 
-## BibiKeyboard fork — what pain points does this fork solve?
+**This README belongs to the `fcitx5-qingjian` branch (0.5.x series).** The `master` branch keeps the older v0.4.0 baseline. The 0.4.x and 0.5.x lines have separate README links and release entries; see [Branches and releases](#branches-and-releases).
 
-This fork ([Iksutuy/fcitx5-android-bibi-keyboard](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard)) keeps upstream Fcitx5-Android and adds the speech/AIDL behavior needed when Fcitx is used together with BiBi Keyboard on Android/MIUI. It targets three real-device pain points:
+## What this project is
 
-1. **Background microphone silently muted by Android/MIUI AppOps**: when BiBi is backgrounded and becomes idle, the system can silence its `AudioRecord` under the while-in-use `RECORD_AUDIO` AppOps policy (`App op 27 missing`, `AudioRecordImpl mute`). A SpeechRecognizer session then gets no audible audio, so holding Space in Fcitx shows no waveform and produces no text. The 0.2.2 fix detects a ready-but-silent SpeechRecognizer session and falls back to the AIDL voice engine (in place while the key is still held, otherwise on the next press); the companion BiBi fork keeps its microphone foreground service alive while Background/Enhanced keep-alive is enabled.
-2. **SpeechRecognizer/AIDL lifecycle races**: rapid press/release/re-press, cancelled sessions that never terminate, stale terminal callbacks releasing a new waiter, pending AIDL binds that never connect, late partial/final/error callbacks editing or unbinding a new session, and route changes leaving a dead session holding the key gesture. Release 0.3.0 adds a tokenized 250 ms preempt drain with fail-closed timeout, a 5 s pending-bind timeout with lifecycle cleanup, callback generation/SID/editor/connection guards, and active-engine-scoped holding/routing cleanup.
-3. **Voice fallback and Pinyin regression risk**: the fork preserves the device-confirmed 0.2.2 behavior (SpeechRecognizer reuse, muted-audio AIDL fallback, working Pinyin input) and extracts pure gates/tests so error-cancel policy, stale callbacks, drain-waiter ownership, and route cleanup do not regress.
+Fcitx5-android brings the Fcitx5 framework and its input engines to Android. This fork adds:
 
-Scope and verification: 0.3.0 was validated with 65 focused JVM tests (0 failures/errors), all PR #8 CI checks, and the CI-only arm64-v8a APK (versionName 0.3.0, test signer, all 24 native libraries identical to CI 0.2.2). Do **not** use a local release APK: an earlier local native rebuild of 0.2.2 crashed at startup, so the release artifact must come from CI. Device timing/lifecycle paths of the P2 hardening still require manual verification; see [docs/releases/v0.3.0.md](docs/releases/v0.3.0.md), [CHANGELOG.md](CHANGELOG.md), [PR #8](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/pull/8) and [PR #9](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/pull/9).
+- **Qingjian local engine**: full Pinyin and Shuangpin input with local neural models for Chinese sentence generation and context-aware candidate reranking. Text and surrounding context stay on the device.
+- **BibiKeyboard voice/AIDL compatibility**: fixes for MIUI/Android microphone AppOps silencing, SpeechRecognizer/AIDL lifecycle races, and safe voice fallback while preserving normal keyboard input.
+- **Upstream Fcitx5-android features**: virtual keyboard, expandable candidate view, clipboard management, themes and dynamic color, emoji/symbol pickers, plugin support, physical-keyboard floating candidates, and support for English, Chinese (Pinyin/Shuangpin/Wubi/Cangjie/Zhuyin/Jyutping), Japanese, Korean, Vietnamese, Thai, Sinhala, and RIME.
 
-Upstream sync: this fork now tracks both official `fcitx5-android/fcitx5-android` and `BryceWG/fcitx5-android-bibi-keyboard`; the current audit, fork-only invariants, conflict hotspots and merge procedure are documented in [UPSTREAM_SYNC.md](UPSTREAM_SYNC.md).
+Project introduction references:
 
-Developer handoff / knowledge base: [FORK_KNOWLEDGE_BASE.md](FORK_KNOWLEDGE_BASE.md) (current state, code map, invariants, tests, release and multi-terminal workflow).
-
-## Qingjian integration — source and project attribution
-
-This repository is the **BibiKeyboard fork** of fcitx5-android maintained at [Iksutuy/fcitx5-android-bibi-keyboard](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard); upstream [fcitx5-android/fcitx5-android](https://github.com/fcitx5-android/fcitx5-android) remains the base. The local input engine and models added here come from the Qingjian project:
-
-- **Engine/core source**: [qingjian-team/qingjian](https://github.com/qingjian-team/qingjian), pinned to commit `e5467ebc` (0.4.2-dev) and vendored under `third_party/qingjian/`. Only the documented small upstream patches are applied (the `rustls` build patch plus the read-only model-activity/status patches in `docs/qingjian/UPSTREAM.md`); no Qingjian UI, keyboard, or extra input features are included.
-- **Android bridge/addon**: `lib/qingjian/rust/` (C ABI wrapping Qingjian's Linux router) and `lib/qingjian/src/main/cpp/` (thin fcitx5 addon port), both GPL-3.0-or-later.
-- **Models**: 含章·通变 and 知意 (`zhiyi-feather`, `zhiyi-flash`, `zhiyi-pumpkin`) are downloaded on demand from [qingjian-team/qingjian-models](https://github.com/qingjian-team/qingjian-models); model weights are not bundled in the APK. 通变 is GPL-3.0-or-later; 知意 is Apache-2.0.
-- **Pinned data**: the dictionary and language-model files are fetched by `tools/fetch-qingjian-data.sh` from Qingjian's v0.4.1 Android release with pinned SHA-256 checks.
-- **Fork-only voice/AIDL and clipboard work** remains from this fork; see [UPSTREAM_SYNC.md](UPSTREAM_SYNC.md).
-
-Build notes, licensing details and pending name/logo caveats: [docs/qingjian/README.md](docs/qingjian/README.md), [docs/qingjian/UPSTREAM.md](docs/qingjian/UPSTREAM.md), [docs/qingjian/LICENSES.md](docs/qingjian/LICENSES.md).
+- [Fcitx5](https://github.com/fcitx/fcitx5) — the input method framework and its engines.
+- [fcitx5-android](https://github.com/fcitx5-android/fcitx5-android) — the Android port this repository is based on.
+- [Qingjian](https://github.com/qingjian-team/qingjian) — local intelligent input method; “本地智能，精准成句” (local intelligence, accurate sentence composition). The engine is vendored under `third_party/qingjian/` and integrated through a thin Fcitx addon/Bridge.
 
 ## Download
 
-[<img src="https://github.com/rubenpgrady/get-it-on-github/raw/refs/heads/main/get-it-on-github.png" alt="Git it on GitHub" width="207" height="80">](https://github.com/fcitx5-android/fcitx5-android/releases/latest)
-[<img src="https://fdroid.gitlab.io/artwork/badge/get-it-on.png" alt="Get it on F-Droid" width="207" height="80">](https://f-droid.org/packages/org.fcitx.fcitx5.android)
-[<img alt="Get it on Google Play" src="https://play.google.com/intl/en_us/badges/static/images/badges/en_badge_web_generic.png" width="207" height="80">](https://play.google.com/store/apps/details?id=org.fcitx.fcitx5.android)
+Current 0.5.x release:
 
-You can also download the **latest CI build** on our Jeninks server: [![build status](https://img.shields.io/jenkins/build.svg?jobUrl=https://jenkins.fcitx-im.org/job/android/job/fcitx5-android/)](https://jenkins.fcitx-im.org/job/android/job/fcitx5-android/)
+- **[v0.5.8 — Fcitx5-BibiKeyboard-0.5.8-test-arm64-v8a.apk](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/download/v0.5.8/Fcitx5-BibiKeyboard-0.5.8-test-arm64-v8a.apk)** (arm64-v8a, test-signed)
+- [Release page](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/tag/v0.5.8)
 
-> [!NOTE]
-> APKs downloaded from GitHub Release/F-Droid/Jenkins have the same signature, which means they're compatible when upgrading, but Google Play's do not.
-> <details>
-> <summary>(click here for detailed signature info)</summary>
-> <ul>
-> <li>Package Name: <code>org.fcitx.fcitx5.android</code></li>
-> <li>Certificate SHA-256 fingerprint:</li>
-> <ul>
-> <li>GitHub Release/Jenkins/F-Droid</li>
-> <code>E4:DB:1E:9E:DF:F1:36:29:D0:7D:E4:BB:F8:16:5F:E9:BD:85:57:AB:55:09:26:72:DA:8E:40:DB:E4:84:EC:D7</code>
-> <li>Google Play</li>
-> <code>06:53:6F:F6:E8:76:C0:14:E1:4B:44:6F:61:FA:2B:80:9E:06:67:39:A1:D1:17:0D:0A:7A:89:88:4C:48:00:33</code>
-> </ul>
-> </ul>
-> </details>
+Only GitHub Releases are maintained for this fork. Use the asset linked above; local release builds can differ from the CI-signed artifact.
 
-In case you want Fcitx5 on other platforms: [macOS](https://github.com/fcitx-contrib/fcitx5-macos), [iOS](https://github.com/fcitx-contrib/fcitx5-ios), [HarmonyOS](https://github.com/fcitx-contrib/fcitx5-harmony), [ChromeOS](https://github.com/fcitx-contrib/fcitx5-chrome), [Windows](https://github.com/fcitx-contrib/fcitx5-windows); or [try Fcitx5 in the browser](https://fcitx-contrib.github.io/online/index.html)
+Installation notes:
 
-## BibiKeyboard fork — P2 speech/AIDL hardening + official upstream sync (0.4.0)
+- The 0.5.x releases are test-signed. Updating over an existing build with the same signing certificate preserves app data; if Android rejects the update, compare the certificate before uninstalling.
+- After installing, open **Settings → Fcitx → Qingjian**. The model list explains each model’s purpose, download size, limits, and current status.
+- If the space bar still says “拼音”, enable and select “青简” in **Settings → Input methods**, or reopen the keyboard.
 
-This fork targets BiBi's voice `RecognitionService` / AIDL engine. Release
-`0.3.0` adds P2 hardening on top of the device-confirmed 0.2.2 behavior
-(SpeechRecognizer reuse, muted-audio AIDL fallback, working Pinyin input):
+## Qingjian models
 
-- **SpeechRecognizer lifecycle**: 250 ms preempt drain before starting a new
-  session, token/requestId-bound drain waiter with fail-closed timeout, reuse
-  of the same recognizer on same-target start failure, and targeted
-  BUSY/server-disconnected/audio error cancellation (never recursive
-  `ERROR_CLIENT`).
-- **External AIDL lifecycle**: 5 s pending-bind timeout, cleanup on
-  editor/input-view/service lifecycle events, generation checks for bind and
-  result/error callbacks, and dedicated start-failure strings.
-- **Routing**: active-engine-scoped holding, pending primary AIDL bind cleanup
-  on route switch / no available route / input view hidden, while preserving
-  post-final correction observation.
+Models are downloaded on demand from [qingjian-team/qingjian-models](https://github.com/qingjian-team/qingjian-models); weights are not bundled in the APK.
 
-Release notes: [docs/releases/v0.3.0.md](docs/releases/v0.3.0.md) ·
-[CHANGELOG.md](CHANGELOG.md) · [PR #8](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/pull/8).
-Release APKs are built by CI only. P2 timing/lifecycle paths still require
-manual device verification; see the release notes for known limitations.
+| Model | Purpose | Download | Input limits and behavior |
+|---|---|---:|---|
+| 含章·通变 (`hanzhang-tongbian`) | Generates and reranks whole-sentence candidates; useful for longer sentences and words the dictionary cannot compose | 42 MB | Needs at least **6 letters** (about 2 syllables); shorter input such as `tian` does not call generation. Adds `Generated` candidates when available. |
+| 知意·轻量 (`zhiyi-feather`) | Reranks existing candidates using text already before the caret; saver tier | 43 MB | Candidate window and context range scale with the tier; may keep the same top candidate. |
+| 知意·均衡 (`zhiyi-flash`) | Same context reranking; balanced tier | 175 MB | Same behavior with a larger tier window; may keep the same top candidate. |
+| 知意·高精 (`zhiyi-pumpkin`) | Same context reranking; high-precision tier | 204 MB | Largest tier range; slower in isolated comparisons — wait longer before judging. |
 
-Release `0.4.0` additionally syncs official `fcitx5-android/fcitx5-android`
-master `43ce62a6` (PR #11) with all app fixes/small features, updated
-fcitx5/libime/chinese-addons/prebuilt submodules, and the toolchain upgrade
-AGP 9.5.3 / Kotlin 2.4.21 / Gradle 9.9.3 while keeping every fork
-voice/AIDL/P2 customization. See [docs/releases/v0.4.0.md](docs/releases/v0.4.0.md).
+Common behavior:
 
-## Project status
+- Local models run only while composing Chinese in the **青简 (Qingjian)** input method. They work on local candidates and do not upload input or surrounding text.
+- Context memory defaults to 60 seconds (0 keeps it for the current session). The app first uses the application-provided text before the caret; if unavailable, it falls back to text committed in the current session. Sensitive/password fields do not provide surrounding text.
+- **`✦模型` means the local model participated in this round** (reranking, selection, or generation). It does **not** guarantee that the top candidate changes, and it is not a correctness guarantee.
+- Example: after committing `这个苹果很`, typing `tian` can move `甜` to the first candidate with 知意. After `苹果真`, 知意 may still keep `天` first while showing `✦模型`; that is the model’s ranking result, not a load failure. For `含章·通变`, `tian` is below the minimum length and will not show a model marker.
+- The settings page explains each model and its test steps. It also shows whether the selected model is missing, loading, loaded, participated in the current round, or failed. Logs use redacted events such as `Qingjian model status:` and never include user input or preceding text.
 
-### Supported Languages
+## Branches and releases
 
-- English (with spell check)
-- Chinese
-  - Pinyin, Shuangpin, Wubi, Cangjie and custom tables (built-in, powered by [fcitx5-chinese-addons](https://github.com/fcitx/fcitx5-chinese-addons))
-  - Zhuyin/Bopomofo (via [Chewing Plugin](./plugin/chewing))
-  - Jyutping (via [Jyutping Plugin](./plugin/jyutping/), powered by [libime-jyutping](https://github.com/fcitx/libime-jyutping))
-- Vietnamese (via [UniKey Plugin](./plugin/unikey), supports Telex, VNI and VIQR)
-- Japanese (via [Anthy Plugin](./plugin/anthy))
-- Korean (via [Hangul Plugin](./plugin/hangul))
-- Sinhala (via [Sayura Plugin](./plugin/sayura))
-- Thai (via [Thai Plugin](./plugin/thai))
-- Generic (via [RIME Plugin](./plugin/rime), supports importing custom schemas)
+| Branch | Content | Release line |
+|---|---|---|
+| `fcitx5-qingjian` | 0.5.x: Fcitx5-android + Qingjian local engine and models | [v0.5.8](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/tag/v0.5.8) |
+| `master` | v0.4.0 baseline: Fcitx5-android + BibiKeyboard voice/AIDL fixes; no 0.5.x Qingjian integration | [v0.4.0](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/tag/v0.4.0) |
 
-### Implemented Features
+GitHub Releases belong to the whole repository and cannot be filtered by branch. This project keeps the release lines distinguishable through branch-specific README download links and release notes: `master` documents the v0.4.0 baseline, while `fcitx5-qingjian` documents and distributes the 0.5.x releases, currently v0.5.8.
 
-- Virtual Keyboard (layout not customizable yet)
-- Expandable candidate view
-- Clipboard management (plain text only)
-- Theming (custom color scheme, background image and dynamic color aka monet color after Android 12)
-- Popup preview on key press
-- Long press popup keyboard for convenient symbol input
-- Symbol and Emoji picker
-- Plugin System for loading addons from other installed apk
-- Floating candidates panel when using physical keyboard
-- Built-in Qingjian local engine with 含章·通变 and 知意 models, full pinyin and shuangpin (see [docs/qingjian/README.md](docs/qingjian/README.md))
+## Build and test
 
-### Planned Features
+Requirements are recorded in the repository’s build setup. The current CI uses JDK 21, Android SDK/NDK 28.0.13004108, CMake 3.31.6, and Rust 1.100.0.
 
-- Customizable keyboard layout
-- More input methods (via plugin)
+```bash
+# Fetch pinned Qingjian data (dictionary + language model)
+./tools/fetch-qingjian-data.sh
 
-## Screenshots
+# Debug arm64-v8a APK
+./gradlew :app:assembleDebug -PbuildABI=arm64-v8a
 
-|拼音, Material Light theme, key border enabled|自然码双拼, Pixel Dark theme, key border disabled|
-|:-:|:-:|
-|<img src="https://github.com/fcitx5-android/fcitx5-android/assets/13914967/bd429247-62d9-4c78-bab8-70ef3ce47588" width="360px">|<img src="https://github.com/fcitx5-android/fcitx5-android/assets/13914967/3ae969c1-7ed0-4f92-a5df-19dc8c90a8c3" width="360px">|
+# JVM unit tests for Qingjian
+ANDROID_HOME=/path/to/Android/Sdk ANDROID_SDK_ROOT=/path/to/Android/Sdk \
+  ./gradlew :app:testDebugUnitTest --tests '*Qingjian*Test*'
 
-|Emoji picker, Pixel Light theme, key border enabled|Symbol picker, Material Dark theme, key border disabled|
-|:-:|:-:|
-|<img src="https://user-images.githubusercontent.com/13914967/202181845-6a5f6bb2-a877-468c-851a-fd7e66e64ed4.png" width="360px">|<img src="https://user-images.githubusercontent.com/13914967/202181861-dd253439-1d5e-4f5f-9535-934f28796a6b.png" width="360px">|
-
-## Get involved
-
-Trello kanban: https://trello.com/b/gftk6ZdV/kanban
-
-Matrix Room: https://matrix.to/#/#fcitx5-android:mozilla.org
-
-Discuss on Telegram: [@fcitx5_android_group](https://t.me/fcitx5_android_group) ([@fcitx5_android](https://t.me/fcitx5_android) originally)
-
-## Build
-
-### Dependencies
-
-- Android SDK Platform & Build-Tools 35.
-- Android NDK (Side by side) 25 & CMake 3.22.1, they can be installed using SDK Manager in Android Studio or `sdkmanager` command line.
-- [KDE/extra-cmake-modules](https://github.com/KDE/extra-cmake-modules)
-- GNU Gettext >= 0.20 (for `msgfmt` binary; or install `appstream` if you really have to use gettext <= 0.19.)
-
-### How to set up development environment
-
-<details>
-<summary>Prerequisites for Windows</summary>
-
-- Enable [Developer Mode](https://learn.microsoft.com/en-us/windows/apps/get-started/enable-your-device-for-development) so that symlinks can be created without administrator privilege.
-
-- Enable symlink support for `git`:
-
-    ```shell
-    git config --global core.symlinks true
-    ```
-
-</details>
-
-First, clone this repository and fetch all submodules:
-
-```shell
-git clone git@github.com:fcitx5-android/fcitx5-android.git
-git submodule update --init --recursive
+# Rust bridge tests
+cargo test --manifest-path lib/qingjian/rust/Cargo.toml
 ```
 
-Install `extra-cmake-modules` and `gettext` with your system package manager:
+Signed release APKs are built by the GitHub Actions release workflow from the `fcitx5-qingjian` branch. Do not publish a locally built unsigned release.
 
-```shell
-# For Arch Linux (Arch has gettext in it's base meta package)
-sudo pacman -S extra-cmake-modules
+## Attribution and licenses
 
-# For Debian/Ubuntu
-sudo apt install extra-cmake-modules gettext
+- Fcitx5, fcitx5-android, and the bundled Fcitx libraries are distributed under their respective upstream licenses (GPL-3.0-or-later unless stated otherwise).
+- The Qingjian engine is vendored from [qingjian-team/qingjian](https://github.com/qingjian-team/qingjian), pinned to the commit documented in [docs/qingjian/UPSTREAM.md](docs/qingjian/UPSTREAM.md), and is GPL-3.0-or-later. Only documented small upstream patches are applied.
+- Qingjian models are downloaded separately: 含章·通变 is GPL-3.0-or-later; 知意 is Apache-2.0. See [qingjian-team/qingjian-models](https://github.com/qingjian-team/qingjian-models).
+- The BibiKeyboard voice/AIDL and clipboard work remains part of this fork. See [UPSTREAM_SYNC.md](UPSTREAM_SYNC.md), [FORK_KNOWLEDGE_BASE.md](FORK_KNOWLEDGE_BASE.md), [docs/qingjian/README.md](docs/qingjian/README.md), and [docs/qingjian/LICENSES.md](docs/qingjian/LICENSES.md).
 
-# For macOS
-brew install extra-cmake-modules gettext
+## Links
 
-# For Windows, install MSYS2 and execute in its shell (UCRT64)
-pacman -S mingw-w64-ucrt-x86_64-extra-cmake-modules mingw-w64-ucrt-x86_64-gettext
-# then add C:\msys64\ucrt64\bin to PATH
-```
-
-Install Android SDK Platform, Android SDK Build-Tools, Android NDK and cmake via SDK Manager in Android Studio:
-
-<details>
-<summary>Detailed steps (screenshots)</summary>
-
-**Note:** These screenshots are for references and the versions in them may be out of date.
-The current recommended versions are recorded in [Versions.kt](build-logic/convention/src/main/kotlin/Versions.kt) file.
-
-![Open SDK Manager](https://user-images.githubusercontent.com/13914967/202184493-3ee1546b-0a83-4cc9-9e41-d20b0904a0cf.png)
-
-![Install SDK Platform](https://user-images.githubusercontent.com/13914967/202184534-340a9e7c-7c42-49bd-9cf5-1ec9dcafcf32.png)
-
-![Install SDK Build-Tools](https://user-images.githubusercontent.com/13914967/202185945-0c7a9f39-1fcc-4018-9c81-b3d2bf1c2d3f.png)
-
-![Install NDK](https://user-images.githubusercontent.com/13914967/202185601-0cf877ea-e148-4b88-bd2f-70533189b3d4.png)
-
-![Install CMake](https://user-images.githubusercontent.com/13914967/202184655-3c1ab47c-432f-4bd7-a508-92096482de50.png)
-
-</details>
-
-### Trouble-shooting
-
-- Android Studio indexing takes forever to complete and cosumes a lot of memory.
-
-    Switch to "Project" view in the "Project" tool window (namely the file tree side bar), right click `lib/fcitx5/src/main/cpp/prebuilt` directory, then select "Mark Directory as > Excluded". You may also need to restart the IDE to interrupt ongoing indexing process.
-
-- Gradle error: "No variants found for ':app'. Check build files to ensure at least one variant exists." or "[CXX1210] <whatever>/CMakeLists.txt debug|arm64-v8a : No compatible library found"
-
-    Examine if there are environment variables set such as `_JAVA_OPTIONS` or `JAVA_TOOL_OPTIONS`. You might want to clear them (maybe in the startup script `studio.sh` of Android Studio), as some gradle plugin treats anything in stderr as errors and aborts.
-
-## Nix
-
-Appropriate Android SDK with NDK is available in the development shell.  The `gradlew` should work out-of-the-box, so you can install the app to your phone with `./gradlew installDebug` after applying the patch mentioned above. For development, you may want to install the unstable version of Android Studio, and point the project SDK path to `$ANDROID_SDK_ROOT` defined in the shell. Notice that Android Studio may generate wrong `local.properties` which sets the SDK location to `~/Android/SDK` (installed by SDK Manager). In such case, you need specify `sdk.dir` as the project SDK in that file manually, in case Android Studio sticks to the wrong global SDK.
+- [Fcitx5](https://github.com/fcitx/fcitx5)
+- [fcitx5-android](https://github.com/fcitx5-android/fcitx5-android)
+- [Qingjian](https://github.com/qingjian-team/qingjian)
+- [Qingjian models](https://github.com/qingjian-team/qingjian-models)
+- [All releases of this fork](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases)
+- [Qingjian integration notes](docs/qingjian/README.md)
