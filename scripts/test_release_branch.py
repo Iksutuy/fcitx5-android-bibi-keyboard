@@ -113,6 +113,15 @@ class AutoReleaseRoutingTests(unittest.TestCase):
     def test_master_is_not_an_auto_release_trigger(self):
         self.assertNotIn("master", _push_branches(AUTO_RELEASE))
 
+    def test_release_is_prerelease_and_clearly_labeled(self):
+        text = AUTO_RELEASE.read_text(encoding="utf-8")
+        self.assertIn("prerelease: true", text)
+        self.assertIn("name: v${{ steps.plan.outputs.version }} — fcitx5-qingjian 0.5.x (pre-release)", text)
+        self.assertIn(
+            'git tag -f -a "$TAG" -m "$TAG — fcitx5-qingjian 0.5.x pre-release"',
+            text,
+        )
+
 
 class BuildWorkflowTests(unittest.TestCase):
     def test_arm64_build_runs_on_release_branch(self):
