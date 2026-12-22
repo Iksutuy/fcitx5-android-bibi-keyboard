@@ -8,6 +8,14 @@ commits and stored under `docs/releases/`.
 
 ## [Unreleased]
 
+## [0.5.9] - 2026-12-22
+
+### Fixed
+- shorten model badge to ✦ ([d687610](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/commit/d687610c9b9b4687377a629d8e442197659755e8))
+
+### Documentation
+- rewrite bilingual README for 0.5.x ([ea67774](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/commit/ea67774426d988c9505047c2306e877bb5431744))
+
 ## [0.5.8] - 2026-12-22
 
 ### Fixed
