@@ -8,6 +8,11 @@ commits and stored under `docs/releases/`.
 
 ## [Unreleased]
 
+## [0.5.8] - 2026-12-22
+
+### Fixed
+- explain model usage and add runtime diagnostics ([1db289c](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/commit/1db289ca782011407c17eb3ab0b1fc63a7e0c34c))
+
 ## [0.5.7] - 2026-12-22
 
 ### Fixed
