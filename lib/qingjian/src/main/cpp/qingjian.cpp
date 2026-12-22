@@ -455,7 +455,7 @@ void QingjianEngine::render(InputContext *context, const nlohmann::json &frame) 
         }
         // 本地模型参与本轮（重排或生成的整句）：首选/模型直出的候选加 ✦，设置页有图例。
         if (modelGenerated || (modelRescored && index == 0 && !text.empty())) {
-            annotation = "✦模型 " + annotation;
+            annotation = "✦ " + annotation;
             modelMarked = true;
         }
         list->append(std::make_unique<qingjian::Word>(text, annotation, [this, alive = alive_, watched, index, revision, identity](InputContext *ic) {
@@ -543,7 +543,7 @@ void QingjianEngine::poll(const nlohmann::json *received) {
         const uint64_t shown = session->displayIdentity.is_null() ? 0 : session->displayIdentity.at("revision").get<uint64_t>();
         if (revision < shown) throw std::runtime_error("poll identity");
         // 版本号没动：帧内容没变，不重画也不重复回报。但模型本轮参与了而内容恰好没变时，
-        // 仍需补一次带 ✦模型 标记的重画，否则用户感知不到模型工作。
+        // 仍需补一次带 ✦ 标记的重画，否则用户感知不到模型工作。
         if (revision == shown) {
             if (update.at("frame").value("model_rescored", false) && !session->modelMarked) {
                 render(context, update.at("frame"));

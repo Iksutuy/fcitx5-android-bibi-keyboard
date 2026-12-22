@@ -53,4 +53,4 @@ RUSTUP_TOOLCHAIN=1.100.0 cargo check -p qingjian-linux-server --target aarch64-l
 3. 检查 Linux 插件协议版本（当前 `PROTOCOL_VERSION=11`、`LINUX_UI_PROTOCOL=3`）；如果上游升级，addon 的 `OpenSession`/`LinuxHello` 常量需同步。
 4. 重新执行 `lib/qingjian/src/main/cpp` diff，避免把上游未审的 IPC/异步路径带进 Android；同步核对 `GeneralSettings` 字段与 `Connection::config`。
 5. 上游若新增模型目录布局（如知意目录名），同步修改 `app/.../qingjian/QingjianModelStore.kt` 与 `res/raw/qingjian_models.json`。
-6. 同步核对 `Engine::last_model_used()` / `Router::last_model_used()` 诊断补丁，以及 addon 的 `model_rescored` → `✦模型` 候选标记。
+6. 同步核对 `Engine::last_model_used()` / `Router::last_model_used()` 诊断补丁，以及 addon 的 `model_rescored` → `✦` 候选标记。

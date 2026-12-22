@@ -7,7 +7,7 @@
 
 app 下载/选择（`QingjianModelStore`、`QingjianDownloadService`、`QingjianModelDownloader`）→ `model.json` →
 C++ `Connection` → Rust `Bridge` → `third_party/qingjian` 的 Loader/Router/Engine/Choice/Sentence →
-服务端 Frame → C++ addon 的 `✦模型` 标记与同 revision 补画。
+服务端 Frame → C++ addon 的 `✦` 标记与同 revision 补画。
 
 ## 主要发现与修复
 
@@ -37,7 +37,7 @@ C++ `Connection` → Rust `Bridge` → `third_party/qingjian` 的 Loader/Router/
 
 ## 待真机验证
 
-- v0.5.5 真机输入 `wo xiang ni`（知意短句）、长句（通变 6+ 音节/长拼音）观察 `✦模型` 与首候选变化。
+- v0.5.5 真机输入 `wo xiang ni`（知意短句）、长句（通变 6+ 音节/长拼音）观察 `✦` 与首候选变化。
 - 设置页“模型工作状态”是否显示“模型已在 fcitx 中加载”。
 - 模型加载失败/文件缺失时状态是否为未确认/缺失，不再显示“当前使用”。
 - 取消下载后不自动切换模型；下载期间切换“不使用本地模型”不受影响（当前仍需确认该交互）。
