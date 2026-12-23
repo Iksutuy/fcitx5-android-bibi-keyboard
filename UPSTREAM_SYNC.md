@@ -120,6 +120,7 @@
   - `fcitx5-chinese-addons` fork 分支 merge official `eee44d8`（自动合并），得到 `1c39abe`；
   - official `c190bae9` 未同步 `plugin/jyutping` 的 `libime-jyutping` 指针，旧 pin `6943567` 与 libime `7bb7094` 的 API 不兼容（CI Ubuntu/Nix 构建失败）；补更新到 `f501b826`（含上游修复 `223beaf5a`）。
 - 主仓同步分支 `chore/sync-upstream-20261223` 先 merge official（`43de7f025`），再合入并行推进的 fork master `cf3c69e3`（`756f3b94`，解决 `CHANGELOG.md` 冲突）；`VERSION` 保持 fork 当前 `0.4.3`。
+- PR #33 以 squash 合并为 `fa15ba366`（`chore(sync)`，避免自动发布工作流发布未授权的 `0.4.4`）；随后追加空合并提交 `3efa111b` 恢复 `official/master` 的祖先关系，确保每周上游同步工作流不会重复合并 `c190bae9`。
 - 带入的上游变化：libime 图遍历/前缀匹配性能与缓存/权重调整；fcitx5-chinese-addons 符号表扩充与 `partialFinal` 默认关闭；fcitx5/prebuilt/lua 更新。
 - 验证：PR CI 为准；本地按可用工具链执行 Python 脚本测试与 Android 构建/单测（结果见 `docs/changes/2026-12-23-upstream-sync.md`）。
 - 版本评估：同步期间 fork 已发布 `v0.4.3`；本次同步仅上游子模块与兼容修复，下一版本建议 `0.4.4`（0.4.x patch），未修改 `VERSION`、未发布。

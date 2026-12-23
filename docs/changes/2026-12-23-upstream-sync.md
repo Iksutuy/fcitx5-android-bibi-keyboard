@@ -36,6 +36,7 @@ official `fcitx5-android/fcitx5-android` master 更新到 `c190bae9f`（`Update 
 - 本地 Python 脚本测试全部通过（auto_release 49、permissions 27+30、pinyin assets 8、converter 18、benchmark 57）。
 - 本地 Android Gradle 构建未能完成：沙箱禁止写 `/root/.gradle`，复制缓存后插件解析仍失败（`com.google.devtools.ksp:2.3.13`）；改为依赖 PR CI。
 - PR #33 CI：`pr-title`、`test`、Nix、Ubuntu 构建、Windows 构建通过；两个 macOS 矩阵任务因 GitHub 托管 runner 容量不足未被领取（`The job was not acquired by Runner of type hosted`）而取消，非代码失败。
+- PR #33 squash 合并后（`fa15ba366`）`official/master` 不再是 `master` 祖先；追加空合并提交 `3efa111b` 恢复祖先关系，`git merge-base --is-ancestor official/master HEAD` 与 `upstream/master HEAD` 重新通过，且树内容不变。
 
 ## 版本判定
 
