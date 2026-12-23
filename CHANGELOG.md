@@ -22,6 +22,12 @@ commits and stored under `docs/releases/`.
 - Bring in upstream libime graph/prefix matching performance, cache and bigram weight changes; fcitx5-chinese-addons symbols expansion and `partialFinal` default off.
   - 中文：合入上游 libime 图遍历/前缀匹配性能、缓存与 bigram 权重调整；fcitx5-chinese-addons 符号表扩充与 `partialFinal` 默认关闭。
 
+## [0.4.3] - 2026-12-23
+
+### Fixed / 修复
+- derive Android versionCode from VERSION ([76a2531](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/commit/76a2531bfc97be8e5afcd0a54b73090f0d2dcb99))
+  - 中文：versionCode 按 VERSION 语义版本自动推导（与发布规划器一致并保留 ABI 后缀），每次发布随版本递增；同步 F-Droid、CI 与单测。
+
 ## [0.4.2] - 2026-12-23
 
 ### Added / 新增
