@@ -20,6 +20,7 @@ official `fcitx5-android/fcitx5-android` master 更新到 `c190bae9f`（`Update 
 2. 主仓 merge `official/master`（`43de7f025`）：
    - `fcitx5` `2ad804c`、`prebuilt` `5c9a08c`、`fcitx5-lua` `89340b5` 直接采用 official；
    - `libime`、`fcitx5-chinese-addons` gitlink 指向上述 fork merge commit；
+   - `plugin/jyutping/libime-jyutping` 从 `6943567` 更新到 `f501b826`：official `c190bae9` 更新 libime 到 `7bb7094` 后，旧 jyutping pin 与新的 `SegmentGraph`/LRU 接口不兼容，Ubuntu 与 Nix 构建失败；`f501b826` 含上游修复 `223beaf5a`（Fix build against libime lrucache change）。
    - `.gitmodules` 保留 Iksutuy fork URL。
 3. 文档：更新 `UPSTREAM_SYNC.md`、`CHANGELOG.md` `[Unreleased]`，新增本记录。
 4. 未修改 `VERSION`、未打 tag、未执行发布。

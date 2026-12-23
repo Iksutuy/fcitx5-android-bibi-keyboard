@@ -14,6 +14,10 @@ commits and stored under `docs/releases/`.
 - Merge official pins into fork submodules while keeping fork typo correction: libime `7bb7094` -> fork `74e644c`, fcitx5-chinese-addons `eee44d8` -> fork `1c39abe`; fcitx5 `2ad804c`, prebuilt `5c9a08c`, fcitx5-lua `89340b5`.
   - 中文：在保留 fork typo 纠错的前提下合并官方子模块 pin：libime `74e644c`、fcitx5-chinese-addons `1c39abe`；fcitx5/prebuilt/lua 跟随官方。
 
+### Fixed / 修复
+- Update `libime-jyutping` to `f501b826` so the jyutping plugin builds against libime `7bb7094` (official `c190bae9` omitted the compatible submodule bump).
+  - 中文：更新 `libime-jyutping` 到 `f501b826`，修复 jyutping 插件对 libime `7bb7094` 的构建兼容性（官方 `c190bae9` 遗漏了该子模块更新）。
+
 ### Changed / 变更
 - Bring in upstream libime graph/prefix matching performance, cache and bigram weight changes; fcitx5-chinese-addons symbols expansion and `partialFinal` default off.
   - 中文：合入上游 libime 图遍历/前缀匹配性能、缓存与 bigram 权重调整；fcitx5-chinese-addons 符号表扩充与 `partialFinal` 默认关闭。
