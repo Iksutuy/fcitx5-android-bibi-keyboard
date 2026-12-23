@@ -8,6 +8,16 @@ commits and stored under `docs/releases/`.
 
 ## [Unreleased]
 
+### Added / 新增
+- Sync official `fcitx5-android/fcitx5-android` master `c190bae9` (submodule and prebuilt update) into `master`; BryceWG upstream `df8e0324` was already included.
+  - 中文：同步官方 `c190bae9`（子模块与 prebuilt 更新）；BryceWG 上游 `df8e0324` 已包含。
+- Merge official pins into fork submodules while keeping fork typo correction: libime `7bb7094` -> fork `74e644c`, fcitx5-chinese-addons `eee44d8` -> fork `1c39abe`; fcitx5 `2ad804c`, prebuilt `5c9a08c`, fcitx5-lua `89340b5`.
+  - 中文：在保留 fork typo 纠错的前提下合并官方子模块 pin：libime `74e644c`、fcitx5-chinese-addons `1c39abe`；fcitx5/prebuilt/lua 跟随官方。
+
+### Changed / 变更
+- Bring in upstream libime graph/prefix matching performance, cache and bigram weight changes; fcitx5-chinese-addons symbols expansion and `partialFinal` default off.
+  - 中文：合入上游 libime 图遍历/前缀匹配性能、缓存与 bigram 权重调整；fcitx5-chinese-addons 符号表扩充与 `partialFinal` 默认关闭。
+
 ## [0.4.2] - 2026-12-23
 
 ### Added / 新增
