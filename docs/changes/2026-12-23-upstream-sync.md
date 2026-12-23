@@ -31,7 +31,7 @@ official `fcitx5-android/fcitx5-android` master 更新到 `c190bae9f`（`Update 
 - `git merge-base --is-ancestor official/master HEAD`：通过。
 - `git merge-base --is-ancestor upstream/master HEAD`：通过。
 - 子模块内 ancestry：libime `7bb7094` 是 `74e644c` 祖先；chinese-addons `eee44d8` 是 `1c39abe` 祖先。
-- `git diff --shortstat official/master..HEAD`：117 files changed, +16815/-63（80 个 fork 新增文件仍存在）。
+- `git diff --shortstat official/master..HEAD`：117 files changed, +16821/-63（80 个 fork 新增文件仍存在）。
 - 关键文件核对：`VERSION` 逻辑、`BaseKeyboard` 语音手势、`AsrkbSpeechClient`/`VoiceInputRouting`、发布脚本仍在。
 - 本地 Python 脚本测试全部通过（auto_release 49、permissions 27+30、pinyin assets 8、converter 18、benchmark 57）。
 - 本地 Android Gradle 构建未能完成：沙箱禁止写 `/root/.gradle`，复制缓存后插件解析仍失败（`com.google.devtools.ksp:2.3.13`）；改为依赖 PR CI。

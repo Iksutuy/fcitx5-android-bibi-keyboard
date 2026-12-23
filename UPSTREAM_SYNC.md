@@ -17,7 +17,7 @@
 | BryceWG upstream 已包含 | `df8e0324`（`feat(clipboard): Enhance clipboard sync activation logic`） |
 | 官方与 fork 的共同基线 | `048f581c`（`Bump 0.1.3`） |
 | 本次合并带入 | official 1 个提交 + fcitx5/libime/chinese-addons/prebuilt/lua 子模块更新 |
-| fork 相对 official 的差异 | 117 个文件，+16815 / -63（**80 个 fork 新增文件全部保留**） |
+| fork 相对 official 的差异 | 117 个文件，+16821 / -63（**80 个 fork 新增文件全部保留**） |
 | 子模块指针 | fcitx5 `2ad804c`、prebuilt `5c9a08c`、fcitx5-lua `89340b5`（跟随 official）；libime `74e644c`（fork，合并 official `7bb7094`）；fcitx5-chinese-addons `1c39abe`（fork，合并 official `eee44d8`）；libime-jyutping `f501b826`（兼容 libime `7bb7094`，补 official 遗漏的兼容更新） |
 | 构建工具链 | 已同步为 official：AGP 9.5.3、Kotlin 2.4.21、KSP 2.3.13、Gradle wrapper 9.9.3 |
 | 自动同步工作流 | `.github/workflows/upstream-sync.yml` 同时检查 official 与 BryceWG 两个上游 |
