@@ -4,19 +4,20 @@
 > - 官方最上游：`fcitx5-android/fcitx5-android`（本文简称 **official**）
 > - BryceWG 语音 fork：`BryceWG/fcitx5-android-bibi-keyboard`（远程名 `upstream`）
 >
-> 最近一次全量同步：2026-12-23，合并 official master `c190bae9`（`Update fcitx5 submodules and prebuilt`）。
+> 最近一次全量同步：2026-12-23，合并 official master `c190bae9`（`Update fcitx5 submodules and prebuilt`）；基于 fork `master` `cf3c69e3`（`v0.4.3`）。
 
 ## 1. 当前状态（2026-12-23 同步后）
 
 | 项目 | 值 |
 |---|---|
-| 最新发布 | `v0.4.2`（2026-12-23，包含拼音 typo 纠错与词频/词库工作） |
-| fork 同步分支 | `chore/sync-upstream-20261223`（基于 `origin/master` `22c89169e`） |
+| 最新发布 | `v0.4.3`（2026-12-23，versionCode 按 `VERSION` 推导与 F-Droid/CI 兼容） |
+| fork `origin/master` | `cf3c69e3`（PR #34 merge；`v0.4.3`） |
+| fork 同步分支 | `chore/sync-upstream-20261223`（已合入 `origin/master` `cf3c69e3` 与 official `c190bae9`） |
 | official 已同步到 | `c190bae9`（`Update fcitx5 submodules and prebuilt`，2026-12-22） |
 | BryceWG upstream 已包含 | `df8e0324`（`feat(clipboard): Enhance clipboard sync activation logic`） |
 | 官方与 fork 的共同基线 | `048f581c`（`Bump 0.1.3`） |
 | 本次合并带入 | official 1 个提交 + fcitx5/libime/chinese-addons/prebuilt/lua 子模块更新 |
-| fork 相对 official 的差异 | 108 个文件，+16637 / -53（**77 个 fork 新增文件全部保留**） |
+| fork 相对 official 的差异 | 117 个文件，+16815 / -63（**80 个 fork 新增文件全部保留**） |
 | 子模块指针 | fcitx5 `2ad804c`、prebuilt `5c9a08c`、fcitx5-lua `89340b5`（跟随 official）；libime `74e644c`（fork，合并 official `7bb7094`）；fcitx5-chinese-addons `1c39abe`（fork，合并 official `eee44d8`）；libime-jyutping `f501b826`（兼容 libime `7bb7094`，补 official 遗漏的兼容更新） |
 | 构建工具链 | 已同步为 official：AGP 9.5.3、Kotlin 2.4.21、KSP 2.3.13、Gradle wrapper 9.9.3 |
 | 自动同步工作流 | `.github/workflows/upstream-sync.yml` 同时检查 official 与 BryceWG 两个上游 |
@@ -96,7 +97,7 @@
    git merge-base --is-ancestor upstream/master HEAD
    git submodule status
    ```
-   重点核对：fork 新增文件仍在（2026-12-23 为 77 个）、`VERSION` 逻辑仍在、`BaseKeyboard` 语音手势仍在、`Asrkb*`/`SystemSpeechRecognizer*`/`VoiceInput*` 仍在、子模块/构建工具链与 official 一致（fork 定制的两个子模块需确认已包含 official pin）。
+   重点核对：fork 新增文件仍在（2026-12-23 为 80 个）、`VERSION` 逻辑仍在、`BaseKeyboard` 语音手势仍在、`Asrkb*`/`SystemSpeechRecognizer*`/`VoiceInput*` 仍在、子模块/构建工具链与 official 一致（fork 定制的两个子模块需确认已包含 official pin）。
 
 ## 5. 自动同步工作流说明
 
@@ -118,10 +119,10 @@
   - `libime` fork 分支 merge official `7bb7094`，解决 `test/testpinyincontext.cpp` 追加测试冲突（上游测试在前、fork typo 测试在后），得到 `74e644c`；
   - `fcitx5-chinese-addons` fork 分支 merge official `eee44d8`（自动合并），得到 `1c39abe`；
   - official `c190bae9` 未同步 `plugin/jyutping` 的 `libime-jyutping` 指针，旧 pin `6943567` 与 libime `7bb7094` 的 API 不兼容（CI Ubuntu/Nix 构建失败）；补更新到 `f501b826`（含上游修复 `223beaf5a`）。
-- 主仓同步分支 `chore/sync-upstream-20261223` 基于 `origin/master` `22c89169e`，合并提交 `43de7f025`；未修改 `VERSION`（保持 `0.4.2`）。
+- 主仓同步分支 `chore/sync-upstream-20261223` 先 merge official（`43de7f025`），再合入并行推进的 fork master `cf3c69e3`（`756f3b94`，解决 `CHANGELOG.md` 冲突）；`VERSION` 保持 fork 当前 `0.4.3`。
 - 带入的上游变化：libime 图遍历/前缀匹配性能与缓存/权重调整；fcitx5-chinese-addons 符号表扩充与 `partialFinal` 默认关闭；fcitx5/prebuilt/lua 更新。
 - 验证：PR CI 为准；本地按可用工具链执行 Python 脚本测试与 Android 构建/单测（结果见 `docs/changes/2026-12-23-upstream-sync.md`）。
-- 版本评估：建议下一版本 `0.4.3`（0.4.x patch；无 fork API/对外行为破坏），未修改版本文件、未发布。
+- 版本评估：同步期间 fork 已发布 `v0.4.3`；本次同步仅上游子模块与兼容修复，下一版本建议 `0.4.4`（0.4.x patch），未修改 `VERSION`、未发布。
 
 ### 2026-12-20（official `43ce62a6`）
 
