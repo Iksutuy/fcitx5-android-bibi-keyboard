@@ -4,9 +4,9 @@
   "created": "2026-12-24",
   "branch": "feat/pinyin-0.4.4-m0-m1",
   "release_line": "0.4.3",
-  "description": "M0.1 frozen host-harness baseline for the 66-case fixed input set, built from the current HEAD submodule worktrees after the upstream sync and with PartialFinal off by default.",
+  "description": "M0.1 host-harness baseline for the 66-case fixed input set, rebuilt on final M0-M1 code (branch feat/pinyin-0.4.4-m0-m1, harness with fuzzy-preset flag support) with PartialFinal off by default.",
   "git": {
-    "head": "8f2ae2ddea77477bc4cb5f81ead81c5dc8deade7",
+    "head": "3a55b6c6a1d9b553cb8bca8a425eb65b1cc0ccb4",
     "origin_master": "8f2ae2ddea77477bc4cb5f81ead81c5dc8deade7",
     "upstream_sync": "8f2ae2ddea77477bc4cb5f81ead81c5dc8deade7",
     "submodules": {
@@ -18,9 +18,10 @@
       },
       "fcitx5-chinese-addons": {
         "path": "lib/fcitx5-chinese-addons/src/main/cpp/fcitx5-chinese-addons",
-        "worktree_commit": "1c39abe9b059773df5acb05d3a14a60cd49e31bf",
-        "gitlink_commit": "1c39abe9b059773df5acb05d3a14a60cd49e31bf",
-        "fork_branch": "fcitx5-android-0.4.2"
+        "worktree_commit": "0c8374a21cb18a8ab2da8e4535a3df079ec33f8f",
+        "gitlink_commit": "0c8374a21cb18a8ab2da8e4535a3df079ec33f8f",
+        "fork_branch": "fcitx5-android-0.4.2",
+        "note": "Includes the M1.2 typo ? comment marker; not used by the libime-only host harness."
       },
       "fcitx5": {
         "path": "lib/fcitx5/src/main/cpp/fcitx5",
@@ -33,7 +34,8 @@
         "worktree_commit": "4cb443e60b7bf2c0ddf3c745378f76cb59e254e5",
         "nested": true
       }
-    }
+    },
+    "measured_on_commit": "3a55b6c6a1d9b553cb8bca8a425eb65b1cc0ccb4"
   },
   "corpus": {
     "path": "docs/research/2026-12-23-pinyin-fixed-input-set.json",
@@ -81,12 +83,12 @@
   "harness": {
     "status": "rebuilt",
     "source": "scripts/pinyin_benchmark.py embedded HARNESS_SOURCE",
-    "embedded_source_sha256": "24a5a9bca8237bf9fc0d367aafee06f35cb4fc530ef1a49a2dab63b253f50dcc",
-    "built_source_sha256": "24a5a9bca8237bf9fc0d367aafee06f35cb4fc530ef1a49a2dab63b253f50dcc",
-    "binary_sha256": "5c37aef11a961760c561caf18be41e4c038ee6df887301970b95052eb45a8af3",
-    "work_dir": "/tmp/qingjian-pinyin-bench-m0",
-    "binary": "/tmp/qingjian-pinyin-bench-m0/harness-build-correct/pinyin_harness",
-    "build_command": "python3 scripts/pinyin_benchmark.py bootstrap --work-dir /tmp/qingjian-pinyin-bench-m0 --jobs 8 && python3 scripts/pinyin_benchmark.py build-harness --libime-prefix /tmp/qingjian-pinyin-bench-m0/libime-prefix --fcitx-prefix /tmp/qingjian-pinyin-bench-m0/fcitx5-prefix --build-dir /tmp/qingjian-pinyin-bench-m0/harness-build-correct",
+    "embedded_source_sha256": "db0cc4d58c54d07a8891ec51a856277072406742208a48586055447d8186858f",
+    "built_source_sha256": "db0cc4d58c54d07a8891ec51a856277072406742208a48586055447d8186858f",
+    "binary_sha256": "728c2be7e950c87c7d371af3acfffa6e8c8cd32b17b66d148627afbf269e4a7c",
+    "work_dir": "/tmp/qingjian-m0m1-harness",
+    "binary": "/tmp/qingjian-m0m1-harness/pinyin_harness",
+    "build_command": "python3 scripts/pinyin_benchmark.py build-harness --libime-prefix /tmp/qingjian-pinyin-bench-m0/libime-prefix --fcitx-prefix /tmp/qingjian-pinyin-bench-m0/fcitx5-prefix --build-dir /tmp/qingjian-m0m1-harness",
     "build_exit_code": 0,
     "bootstrap_seconds": 153.0,
     "compiler": "g++ (Debian 14.2.0-19) 14.2.0",
@@ -119,84 +121,85 @@
     "lm_load_ms": [
       1.843,
       1.749
-    ]
+    ],
+    "fuzzy_preset_cli": true
   },
   "run": {
-    "command": "python3 scripts/pinyin_benchmark.py run --corpus docs/research/2026-12-23-pinyin-fixed-input-set.json --harness /tmp/qingjian-pinyin-bench-m0/harness-build-correct/pinyin_harness --dict app/src/main/assets/usr/share/libime/sc.dict --extra app/src/main/assets/usr/share/fcitx5/pinyin/chaizi.dict --extra app/src/main/assets/usr/share/libime/extb.dict --extra app/src/main/assets/usr/share/fcitx5/pinyin/dictionaries/qingjian.dict --lm app/src/main/assets/usr/share/libime/zh_CN.lm --results-out /tmp/qingjian-m0-baseline/results-runN.jsonl --json-out /tmp/qingjian-m0-baseline/report-runN.json",
+    "command": "python3 scripts/pinyin_benchmark.py run --corpus docs/research/2026-12-23-pinyin-fixed-input-set.json --harness /tmp/qingjian-m0m1-harness/pinyin_harness --dict app/src/main/assets/usr/share/libime/sc.dict --extra app/src/main/assets/usr/share/fcitx5/pinyin/chaizi.dict --extra app/src/main/assets/usr/share/libime/extb.dict --extra app/src/main/assets/usr/share/fcitx5/pinyin/dictionaries/qingjian.dict --lm app/src/main/assets/usr/share/libime/zh_CN.lm --results-out /tmp/m0m1-bench-final/default-run{1,2}.jsonl --json-out /tmp/m0m1-bench-final/default-run{1,2}.json",
     "runs": [
       {
         "run": 1,
         "exit_code": 0,
-        "results_jsonl": "/tmp/qingjian-m0-baseline/results-run1.jsonl",
-        "results_sha256": "fb866001239ce01e0677407857e950b379e8d5b9ffebcc693edadbbca95e306b",
-        "report_json": "/tmp/qingjian-m0-baseline/report-run1.json",
-        "report_sha256": "23a6f0b6a873c22a023ccced27eb2f718b307453d536ce2201a34e400974d336",
+        "results_jsonl": "/tmp/m0m1-bench-final/default-1.jsonl",
+        "results_sha256": "6b05f1fd2947f8a58cb5ee9ed794be7ca75fc96d3d86e48bfe2908ea32089a9f",
+        "report_json": "/tmp/m0m1-bench-final/default-1.json",
+        "report_sha256": "544714342b59771aca5b4ddedc2eae94dfc161a4b770955087910ee11d108894",
         "latency": {
           "final_key_ms": {
             "n": 66,
-            "p50": 4.213,
-            "p95": 7.554,
-            "mean": 4.336,
-            "max": 8.465
+            "p50": 4.356,
+            "p95": 7.932,
+            "mean": 4.539,
+            "max": 10.166
           },
           "candidate_list_ms": {
             "n": 66,
             "p50": 0.004,
             "p95": 0.005,
             "mean": 0.004,
-            "max": 0.009
+            "max": 0.011
           },
           "final_response_ms": {
             "n": 66,
-            "p50": 4.217,
-            "p95": 7.558,
-            "mean": 4.34,
-            "max": 8.47
+            "p50": 4.36,
+            "p95": 7.936,
+            "mean": 4.543,
+            "max": 10.17
           },
           "typing_total_ms": {
             "n": 66,
-            "p50": 24.079,
-            "p95": 61.937,
-            "mean": 29.06,
-            "max": 114.237
+            "p50": 25.343,
+            "p95": 64.392,
+            "mean": 30.305,
+            "max": 115.53
           }
         }
       },
       {
         "run": 2,
         "exit_code": 0,
-        "results_jsonl": "/tmp/qingjian-m0-baseline/results-run2.jsonl",
-        "results_sha256": "9644aceeab9631ec93b9bf3abb8566b2a156a80fe3ae14135aa8b812871eb474",
-        "report_json": "/tmp/qingjian-m0-baseline/report-run2.json",
-        "report_sha256": "40e8bb39077c4279adc07f1b88ccaf22e3595327c570ca7496ee6b28e60b19fb",
+        "results_jsonl": "/tmp/m0m1-bench-final/default-2.jsonl",
+        "results_sha256": "ef95732fcdcc2b1450e016b118df07418bb3c4f5ee948e8f927e79133a487e9a",
+        "report_json": "/tmp/m0m1-bench-final/default-2.json",
+        "report_sha256": "d7354369b7ab6225f42d83909d7b165a5e5bac279403beee1cbc7e98a7183dc7",
         "latency": {
           "final_key_ms": {
             "n": 66,
-            "p50": 4.126,
-            "p95": 7.479,
-            "mean": 4.336,
-            "max": 8.468
+            "p50": 4.198,
+            "p95": 7.99,
+            "mean": 4.373,
+            "max": 8.985
           },
           "candidate_list_ms": {
             "n": 66,
             "p50": 0.004,
-            "p95": 0.004,
+            "p95": 0.005,
             "mean": 0.004,
-            "max": 0.01
+            "max": 0.011
           },
           "final_response_ms": {
             "n": 66,
-            "p50": 4.13,
-            "p95": 7.484,
-            "mean": 4.34,
-            "max": 8.472
+            "p50": 4.202,
+            "p95": 7.994,
+            "mean": 4.376,
+            "max": 8.989
           },
           "typing_total_ms": {
             "n": 66,
-            "p50": 24.58,
-            "p95": 62.484,
-            "mean": 29.062,
-            "max": 113.641
+            "p50": 24.529,
+            "p95": 60.955,
+            "mean": 29.187,
+            "max": 108.114
           }
         }
       }
@@ -207,7 +210,8 @@
       "sijie: 第 9/10 名「四阶 / 四节」与第 15 名在两次运行中互换，Top-1/Top-5 不变。",
       "lengli: 第 9 名之后的生僻候选顺序不同，Top-1/Top-5 不变。",
       "womend: 第 6-8 名「我们大 / 我们多 / 我们得」在两次运行中互换，Top-1/Top-5 不变。"
-    ]
+    ],
+    "preset_doc": "docs/research/2026-12-24-pinyin-fuzzy-presets.md"
   },
   "metrics": {
     "overall": {
@@ -469,5 +473,56 @@
       "status": "known-limitation",
       "detail": "青简独有短语「干什么去」未进 Top-1（当前 Top-1「敢这么去」）。"
     }
-  ]
+  ],
+  "fuzzy_presets": {
+    "doc": "docs/research/2026-12-24-pinyin-fuzzy-presets.md",
+    "default_guardrail_violations": 0,
+    "accepted_tradeoff": "L_N presets: jinni→经历, nhao→良好 (opt-in only)",
+    "results": {
+      "chuanyu": {
+        "top1_hits": 55,
+        "top5_hits": 59,
+        "mrr": 0.8615,
+        "guardrail_violations": 2,
+        "violations": [
+          "jinni→经历",
+          "nhao→良好"
+        ]
+      },
+      "lianghu": {
+        "top1_hits": 52,
+        "top5_hits": 56,
+        "mrr": 0.8161,
+        "guardrail_violations": 2,
+        "violations": [
+          "jinni→经历",
+          "nhao→良好"
+        ]
+      },
+      "jiangzhehu": {
+        "top1_hits": 59,
+        "top5_hits": 61,
+        "mrr": 0.9091,
+        "guardrail_violations": 0,
+        "violations": []
+      },
+      "mintai": {
+        "top1_hits": 59,
+        "top5_hits": 61,
+        "mrr": 0.9091,
+        "guardrail_violations": 0,
+        "violations": []
+      },
+      "guangdong": {
+        "top1_hits": 54,
+        "top5_hits": 58,
+        "mrr": 0.8464,
+        "guardrail_violations": 2,
+        "violations": [
+          "jinni→经历",
+          "nhao→良好"
+        ]
+      }
+    }
+  }
 }

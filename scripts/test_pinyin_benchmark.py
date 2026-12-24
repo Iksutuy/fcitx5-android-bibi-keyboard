@@ -883,6 +883,18 @@ for line in sys.stdin.read().splitlines()[:1]:
         self.assertIn("-Wl,-rpath,/opt/libime/lib", cmd)
         self.assertEqual(cmd[-2:], ["-o", "/tmp/build/pinyin_harness"])
 
+    def test_baseline_harness_hash_matches_current_embedded_source(self):
+        baseline = json.loads(
+            (bench.ROOT / "docs/research/2026-12-24-pinyin-baseline.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        import hashlib
+
+        expected = hashlib.sha256(bench.HARNESS_SOURCE.encode("utf-8")).hexdigest()
+        self.assertEqual(baseline["harness"]["embedded_source_sha256"], expected)
+        self.assertEqual(baseline["harness"]["built_source_sha256"], expected)
+
     def test_fuzzy_preset_maps_to_harness_flag_list(self):
         parser = bench.build_parser()
         base = ["run", "--harness", "h", "--dict", "d", "--lm", "l"]
@@ -953,7 +965,7 @@ class BaselineFileTests(unittest.TestCase):
         )
         self.assertTrue(
             submodules["fcitx5-chinese-addons"]["worktree_commit"].startswith(
-                "1c39abe"
+                "0c8374a"
             )
         )
         self.assertEqual(
