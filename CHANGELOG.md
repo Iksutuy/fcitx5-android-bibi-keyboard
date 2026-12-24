@@ -8,6 +8,18 @@ commits and stored under `docs/releases/`.
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-24
+
+### Added / 新增
+- add experimental two-edit correction and delete-letter typo ([19d9785](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/commit/19d9785b8ca2a16d158a52f2418fcadbbe7ce246))
+  - 中文：将 DeleteLetter 纳入单编辑 TypoCorrection，新增默认关闭的 TypoCorrectionTwoEdit，刷新 benchmark harness/基线 hash，并记录默认与 TwoEdit 验收及 64 候选上限；固定集指标保持 55/66、58/66、MRR 0.8535、护栏 0。
+- add opt-in selection and typo alias memory ([a4729ec](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/commit/a4729ec33317624842805844eb2bb63b42392420))
+  - 中文：新增 libime 选择记忆/错音别名记忆与上下文集成、addon 配置/加载/保存/清理/forget、Android 备份排除与独立清除学习数据入口、benchmark 记忆场景及刷新后的基线；两类记忆默认关闭，固定集指标保持 Top-1 55/66、Top-5 58/66、MRR 0.8535、护栏 0。
+
+### Documentation / 文档
+- record M2 baseline git metadata ([8b78c6b](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/commit/8b78c6bac2a3815c7d282d88d86e79c99f82a38d))
+  - 中文：将基线实测提交与 libime/addon gitlink 更新为 M2 提交并对齐基线元数据测试；默认指标不变，benchmark 门禁通过。
+
 ## [0.4.4] - 2026-12-24
 
 ### Added / 新增
