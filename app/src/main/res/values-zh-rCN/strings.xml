@@ -378,4 +378,13 @@
     <string name="pinyin_clear_learning_data_confirm_message">将清除已学习的用户词典、词频历史、选择记忆和错音别名记忆，且无法恢复。</string>
     <string name="pinyin_clear_learning_data_done">学习数据已清除</string>
     <string name="pinyin_clear_learning_data_failed">清除学习数据失败</string>
+    <!-- 常用语面板 -->
+    <string name="phrases">常用语</string>
+    <string name="phrase_group_encrypted">加密分组</string>
+    <string name="phrase_empty">暂无常用语</string>
+    <string name="phrase_locked">加密分组已锁定</string>
+    <string name="phrase_locked_instruction">解锁后可查看此分组中的常用语</string>
+    <string name="phrase_error_load">加载常用语失败，请稍后重试。</string>
+    <string name="phrase_error_decrypt">无法解密常用语，请重新解锁该分组。</string>
+    <string name="phrase_focus_input">请先聚焦输入框</string>
 </resources>

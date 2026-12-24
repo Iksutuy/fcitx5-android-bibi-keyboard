@@ -470,6 +470,22 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         }
     }
 
+    /**
+     * 将常用语明文提交到当前输入连接（Task 3 最小真实实现）。
+     *
+     * 只检查 [currentInputConnection] 是否存在：不存在时返回 false 且不提交，调用方据此提示
+     * “请先聚焦输入框”；存在时复用 [commitText] 的提交逻辑（处理组合输入与选区），不复制
+     * 提交实现，也不写入剪贴板。必须在主线程调用。
+     *
+     * @param text 待提交的明文；调用方保证其来自已校验的常用语条目。
+     * @return 当前存在输入连接并已提交返回 true；无输入连接返回 false。
+     */
+    fun commitPhrase(text: String): Boolean {
+        if (currentInputConnection == null) return false
+        commitText(text)
+        return true
+    }
+
     private fun sendDownKeyEvent(eventTime: Long, keyEventCode: Int, metaState: Int = 0) {
         currentInputConnection?.sendKeyEvent(
             KeyEvent(

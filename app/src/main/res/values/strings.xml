@@ -378,4 +378,13 @@
     <string name="pinyin_clear_learning_data_confirm_message">This clears the learned user dictionary, word history, selection memory and typo alias memory. This cannot be undone.</string>
     <string name="pinyin_clear_learning_data_done">Learning data cleared</string>
     <string name="pinyin_clear_learning_data_failed">Failed to clear learning data</string>
+    <!-- Phrases panel -->
+    <string name="phrases">Phrases</string>
+    <string name="phrase_group_encrypted">Encrypted group</string>
+    <string name="phrase_empty">No phrases yet</string>
+    <string name="phrase_locked">Encrypted group is locked</string>
+    <string name="phrase_locked_instruction">Unlock this group to view its phrases</string>
+    <string name="phrase_error_load">Failed to load phrases. Please try again later.</string>
+    <string name="phrase_error_decrypt">Unable to decrypt phrases. Please unlock the group again.</string>
+    <string name="phrase_focus_input">Focus an input field first</string>
 </resources>
