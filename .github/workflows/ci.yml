@@ -168,19 +168,21 @@ jobs:
             -DENABLE_DOC=Off
           cmake --build "$RUNNER_TEMP/libime-build" -j "$(nproc)"
           # The data targets above prove the pinned upstream data builds; the
-          # tests and installed addon data should use the Android repo assets
-          # (the same files the host benchmark consumes).
-          cp app/src/main/assets/usr/share/libime/sc.dict \
+          # tests and installed addon data should use the pinned prebuilt
+          # Android assets (the same files the host benchmark consumes).
+          PREBUILT=lib/fcitx5/src/main/cpp/prebuilt
+          cp "$PREBUILT/libime/data/sc.dict" \
             "$RUNNER_TEMP/libime-build/data/sc.dict"
-          cp app/src/main/assets/usr/share/libime/extb.dict \
+          cp "$PREBUILT/libime/data/extb.dict" \
             "$RUNNER_TEMP/libime-build/data/extb.dict"
-          cp app/src/main/assets/usr/share/libime/zh_CN.lm \
+          cp "$PREBUILT/libime/data/zh_CN.lm" \
             "$RUNNER_TEMP/libime-build/data/sc.lm"
-          cp app/src/main/assets/usr/share/libime/zh_CN.lm.predict \
+          cp "$PREBUILT/libime/data/zh_CN.lm.predict" \
             "$RUNNER_TEMP/libime-build/data/sc.lm.predict"
           cmake --install "$RUNNER_TEMP/libime-build"
-          ctest --test-dir "$RUNNER_TEMP/libime-build" \
-            -R '^(testpinyinencoder|testpinyincontext)$' --output-on-failure
+          LIBIME_MODEL_DIRS="$NATIVE_PREFIX/share/libime" \
+            ctest --test-dir "$RUNNER_TEMP/libime-build" \
+              -R '^(testpinyinencoder|testpinyincontext)$' --output-on-failure
 
       # ENABLE_DATA=On builds chaizi.dict; PinyinEngine::loadBuiltInDict
       # requires it in addition to libime's extb.dict. Disable GUI/OpenCC/
@@ -202,8 +204,9 @@ jobs:
             -DENABLE_DATA=On
           cmake --build "$RUNNER_TEMP/addon-build" -j "$(nproc)"
           cmake --install "$RUNNER_TEMP/addon-build"
-          ctest --test-dir "$RUNNER_TEMP/addon-build" \
-            -R '^testpinyin$' --output-on-failure
+          LIBIME_MODEL_DIRS="$NATIVE_PREFIX/share/libime" \
+            ctest --test-dir "$RUNNER_TEMP/addon-build" \
+              -R '^testpinyin$' --output-on-failure
 
       - name: Build host pinyin benchmark harness
         run: |
@@ -217,14 +220,15 @@ jobs:
         run: |
           NATIVE_PREFIX="$RUNNER_TEMP/pinyin-native"
           mkdir -p "$RUNNER_TEMP/pinyin-benchmark"
+          PREBUILT=lib/fcitx5/src/main/cpp/prebuilt
           python3 scripts/pinyin_benchmark.py run \
             --corpus docs/research/2026-12-23-pinyin-fixed-input-set.json \
             --harness "$RUNNER_TEMP/pinyin-harness-build/pinyin_harness" \
-            --dict app/src/main/assets/usr/share/libime/sc.dict \
-            --extra app/src/main/assets/usr/share/fcitx5/pinyin/chaizi.dict \
-            --extra app/src/main/assets/usr/share/libime/extb.dict \
+            --dict "$PREBUILT/libime/data/sc.dict" \
+            --extra "$PREBUILT/chinese-addons-data/pinyin/chaizi.dict" \
+            --extra "$PREBUILT/libime/data/extb.dict" \
             --extra app/src/main/assets/usr/share/fcitx5/pinyin/dictionaries/qingjian.dict \
-            --lm app/src/main/assets/usr/share/libime/zh_CN.lm \
+            --lm "$PREBUILT/libime/data/zh_CN.lm" \
             --results-out "$RUNNER_TEMP/pinyin-benchmark/results.jsonl" \
             --json-out "$RUNNER_TEMP/pinyin-benchmark/report.json"
 
