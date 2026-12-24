@@ -180,6 +180,12 @@ jobs:
           cp "$PREBUILT/libime/data/zh_CN.lm.predict" \
             "$RUNNER_TEMP/libime-build/data/sc.lm.predict"
           cmake --install "$RUNNER_TEMP/libime-build"
+          # The install target does not provide zh_CN.lm for addon tests;
+          # add the pinned Android LM so PinyinEngine's model dir is complete.
+          cp "$PREBUILT/libime/data/zh_CN.lm" \
+            "$NATIVE_PREFIX/share/libime/zh_CN.lm"
+          cp "$PREBUILT/libime/data/zh_CN.lm.predict" \
+            "$NATIVE_PREFIX/share/libime/zh_CN.lm.predict"
           LIBIME_MODEL_DIRS="$NATIVE_PREFIX/share/libime" \
             ctest --test-dir "$RUNNER_TEMP/libime-build" \
               -R '^(testpinyinencoder|testpinyincontext)$' --output-on-failure
