@@ -1,0 +1,473 @@
+{
+  "schema_version": 1,
+  "name": "qingjian-pinyin-baseline",
+  "created": "2026-12-24",
+  "branch": "feat/pinyin-0.4.4-m0-m1",
+  "release_line": "0.4.3",
+  "description": "M0.1 frozen host-harness baseline for the 66-case fixed input set, built from the current HEAD submodule worktrees after the upstream sync and with PartialFinal off by default.",
+  "git": {
+    "head": "8f2ae2ddea77477bc4cb5f81ead81c5dc8deade7",
+    "origin_master": "8f2ae2ddea77477bc4cb5f81ead81c5dc8deade7",
+    "upstream_sync": "8f2ae2ddea77477bc4cb5f81ead81c5dc8deade7",
+    "submodules": {
+      "libime": {
+        "path": "lib/libime/src/main/cpp/libime",
+        "worktree_commit": "74e644cb3220e0b98427dd9c07b62cb2b712cbf8",
+        "gitlink_commit": "74e644cb3220e0b98427dd9c07b62cb2b712cbf8",
+        "fork_branch": "fcitx5-android-0.4.2"
+      },
+      "fcitx5-chinese-addons": {
+        "path": "lib/fcitx5-chinese-addons/src/main/cpp/fcitx5-chinese-addons",
+        "worktree_commit": "1c39abe9b059773df5acb05d3a14a60cd49e31bf",
+        "gitlink_commit": "1c39abe9b059773df5acb05d3a14a60cd49e31bf",
+        "fork_branch": "fcitx5-android-0.4.2"
+      },
+      "fcitx5": {
+        "path": "lib/fcitx5/src/main/cpp/fcitx5",
+        "worktree_commit": "1e00551899f9d0fa5418d899f468b6e421401adf",
+        "gitlink_commit": "2ad804ce557cc65fdfc289ab3a1d1df3ff13b18e",
+        "note": "The host harness was built from the checked-out worktree commit 1e005518; the parent gitlink currently records 2ad804c."
+      },
+      "kenlm": {
+        "path": "lib/libime/src/main/cpp/libime/src/libime/core/kenlm",
+        "worktree_commit": "4cb443e60b7bf2c0ddf3c745378f76cb59e254e5",
+        "nested": true
+      }
+    }
+  },
+  "corpus": {
+    "path": "docs/research/2026-12-23-pinyin-fixed-input-set.json",
+    "sha256": "4860d440492d108fe0c77b1dd17ae34ffe12b3e46e3f7b9e007cbff218f4b4eb",
+    "case_count": 66,
+    "category_counts": {
+      "exact": 13,
+      "repeat_delete": 9,
+      "substitution": 1,
+      "omission": 4,
+      "transposition": 5,
+      "neighbor_key": 4,
+      "fuzzy": 10,
+      "negative": 8,
+      "long_tail": 12
+    }
+  },
+  "assets": [
+    {
+      "path": "app/src/main/assets/usr/share/libime/sc.dict",
+      "bytes": 4489669,
+      "sha256": "38b9ca9a350b68fb3c4dd1028ccb9a4f4fb9a14d01a6a71839aa074bdd34ef10"
+    },
+    {
+      "path": "app/src/main/assets/usr/share/fcitx5/pinyin/chaizi.dict",
+      "bytes": 152053,
+      "sha256": "c4b77dc5b3656184c56ed9276ff77489d1ad64647d4ee12c014d9a752d0d3b72"
+    },
+    {
+      "path": "app/src/main/assets/usr/share/libime/extb.dict",
+      "bytes": 155943,
+      "sha256": "4bb853510d191791128aeda9d2bc8697ec538a7cd6ebf4f487f6f1022bb1ab81"
+    },
+    {
+      "path": "app/src/main/assets/usr/share/fcitx5/pinyin/dictionaries/qingjian.dict",
+      "bytes": 4939613,
+      "sha256": "21d33ad09cfe156965c482b70d82578fe2e383f3583c52ffd88061844d31f712"
+    },
+    {
+      "path": "app/src/main/assets/usr/share/libime/zh_CN.lm",
+      "bytes": 34736327,
+      "sha256": "3588b3942c8fd62e1a6bd3bae8c7cadc0faf928c175b245224ed475862218387"
+    }
+  ],
+  "harness": {
+    "status": "rebuilt",
+    "source": "scripts/pinyin_benchmark.py embedded HARNESS_SOURCE",
+    "embedded_source_sha256": "24a5a9bca8237bf9fc0d367aafee06f35cb4fc530ef1a49a2dab63b253f50dcc",
+    "built_source_sha256": "24a5a9bca8237bf9fc0d367aafee06f35cb4fc530ef1a49a2dab63b253f50dcc",
+    "binary_sha256": "5c37aef11a961760c561caf18be41e4c038ee6df887301970b95052eb45a8af3",
+    "work_dir": "/tmp/qingjian-pinyin-bench-m0",
+    "binary": "/tmp/qingjian-pinyin-bench-m0/harness-build-correct/pinyin_harness",
+    "build_command": "python3 scripts/pinyin_benchmark.py bootstrap --work-dir /tmp/qingjian-pinyin-bench-m0 --jobs 8 && python3 scripts/pinyin_benchmark.py build-harness --libime-prefix /tmp/qingjian-pinyin-bench-m0/libime-prefix --fcitx-prefix /tmp/qingjian-pinyin-bench-m0/fcitx5-prefix --build-dir /tmp/qingjian-pinyin-bench-m0/harness-build-correct",
+    "build_exit_code": 0,
+    "bootstrap_seconds": 153.0,
+    "compiler": "g++ (Debian 14.2.0-19) 14.2.0",
+    "cmake": "3.31.6",
+    "ninja": "1.12.1",
+    "flags": {
+      "fuzzy": "default",
+      "fuzzy_flags": [
+        "VE_UE",
+        "CommonTypo",
+        "AdvancedTypo",
+        "Letter",
+        "Inner",
+        "InnerShort"
+      ],
+      "partial_final": false,
+      "typo": "default",
+      "typo_correction": true,
+      "correction": "qwerty",
+      "nbest": 2,
+      "word_limit": 15,
+      "long_word_limit": 4,
+      "max_candidates": 15
+    },
+    "observed_typo_flags": 7135233,
+    "dict_load_ms": [
+      49.756,
+      49.686
+    ],
+    "lm_load_ms": [
+      1.843,
+      1.749
+    ]
+  },
+  "run": {
+    "command": "python3 scripts/pinyin_benchmark.py run --corpus docs/research/2026-12-23-pinyin-fixed-input-set.json --harness /tmp/qingjian-pinyin-bench-m0/harness-build-correct/pinyin_harness --dict app/src/main/assets/usr/share/libime/sc.dict --extra app/src/main/assets/usr/share/fcitx5/pinyin/chaizi.dict --extra app/src/main/assets/usr/share/libime/extb.dict --extra app/src/main/assets/usr/share/fcitx5/pinyin/dictionaries/qingjian.dict --lm app/src/main/assets/usr/share/libime/zh_CN.lm --results-out /tmp/qingjian-m0-baseline/results-runN.jsonl --json-out /tmp/qingjian-m0-baseline/report-runN.json",
+    "runs": [
+      {
+        "run": 1,
+        "exit_code": 0,
+        "results_jsonl": "/tmp/qingjian-m0-baseline/results-run1.jsonl",
+        "results_sha256": "fb866001239ce01e0677407857e950b379e8d5b9ffebcc693edadbbca95e306b",
+        "report_json": "/tmp/qingjian-m0-baseline/report-run1.json",
+        "report_sha256": "23a6f0b6a873c22a023ccced27eb2f718b307453d536ce2201a34e400974d336",
+        "latency": {
+          "final_key_ms": {
+            "n": 66,
+            "p50": 4.213,
+            "p95": 7.554,
+            "mean": 4.336,
+            "max": 8.465
+          },
+          "candidate_list_ms": {
+            "n": 66,
+            "p50": 0.004,
+            "p95": 0.005,
+            "mean": 0.004,
+            "max": 0.009
+          },
+          "final_response_ms": {
+            "n": 66,
+            "p50": 4.217,
+            "p95": 7.558,
+            "mean": 4.34,
+            "max": 8.47
+          },
+          "typing_total_ms": {
+            "n": 66,
+            "p50": 24.079,
+            "p95": 61.937,
+            "mean": 29.06,
+            "max": 114.237
+          }
+        }
+      },
+      {
+        "run": 2,
+        "exit_code": 0,
+        "results_jsonl": "/tmp/qingjian-m0-baseline/results-run2.jsonl",
+        "results_sha256": "9644aceeab9631ec93b9bf3abb8566b2a156a80fe3ae14135aa8b812871eb474",
+        "report_json": "/tmp/qingjian-m0-baseline/report-run2.json",
+        "report_sha256": "40e8bb39077c4279adc07f1b88ccaf22e3595327c570ca7496ee6b28e60b19fb",
+        "latency": {
+          "final_key_ms": {
+            "n": 66,
+            "p50": 4.126,
+            "p95": 7.479,
+            "mean": 4.336,
+            "max": 8.468
+          },
+          "candidate_list_ms": {
+            "n": 66,
+            "p50": 0.004,
+            "p95": 0.004,
+            "mean": 0.004,
+            "max": 0.01
+          },
+          "final_response_ms": {
+            "n": 66,
+            "p50": 4.13,
+            "p95": 7.484,
+            "mean": 4.34,
+            "max": 8.472
+          },
+          "typing_total_ms": {
+            "n": 66,
+            "p50": 24.58,
+            "p95": 62.484,
+            "mean": 29.062,
+            "max": 113.641
+          }
+        }
+      }
+    ],
+    "metrics_identical_across_runs": true,
+    "candidate_order_notes": [
+      "woxiagnqu: 第 3/4 名「我像 / 我向」与第 6/7 名「我乡 / 我象」在两次运行中互换，Top-1 不变。",
+      "sijie: 第 9/10 名「四阶 / 四节」与第 15 名在两次运行中互换，Top-1/Top-5 不变。",
+      "lengli: 第 9 名之后的生僻候选顺序不同，Top-1/Top-5 不变。",
+      "womend: 第 6-8 名「我们大 / 我们多 / 我们得」在两次运行中互换，Top-1/Top-5 不变。"
+    ]
+  },
+  "metrics": {
+    "overall": {
+      "cases": 66,
+      "top1_hits": 55,
+      "top1_rate": 0.8333333333333334,
+      "top5_hits": 58,
+      "top5_rate": 0.8787878787878788,
+      "mrr": 0.8535353535353536,
+      "mrr_at_5": 0.8535353535353536
+    },
+    "non_guardrail": {
+      "cases": 59,
+      "top1_hits": 48,
+      "top1_rate": 0.8135593220338984,
+      "top5_hits": 51,
+      "top5_rate": 0.864406779661017,
+      "mrr": 0.8361581920903955,
+      "mrr_at_5": 0.8361581920903955
+    },
+    "guardrail_metrics": {
+      "cases": 7,
+      "top1_hits": 7,
+      "top1_rate": 1.0,
+      "top5_hits": 7,
+      "top5_rate": 1.0,
+      "mrr": 1.0,
+      "mrr_at_5": 1.0
+    },
+    "guardrails": {
+      "total": 7,
+      "violation_count": 0,
+      "violation_rate": 0.0,
+      "case_ids": [
+        "negative-jinni",
+        "negative-fannao",
+        "negative-nhao",
+        "negative-womend",
+        "negative-shabi",
+        "negative-xian",
+        "negative-xian-apostrophe"
+      ],
+      "violations": []
+    },
+    "categories": {
+      "exact": {
+        "cases": 13,
+        "top1_hits": 13,
+        "top1_rate": 1.0,
+        "top5_hits": 13,
+        "top5_rate": 1.0,
+        "mrr": 1.0,
+        "mrr_at_5": 1.0
+      },
+      "repeat_delete": {
+        "cases": 9,
+        "top1_hits": 9,
+        "top1_rate": 1.0,
+        "top5_hits": 9,
+        "top5_rate": 1.0,
+        "mrr": 1.0,
+        "mrr_at_5": 1.0
+      },
+      "omission": {
+        "cases": 4,
+        "top1_hits": 3,
+        "top1_rate": 0.75,
+        "top5_hits": 3,
+        "top5_rate": 0.75,
+        "mrr": 0.75,
+        "mrr_at_5": 0.75
+      },
+      "transposition": {
+        "cases": 5,
+        "top1_hits": 5,
+        "top1_rate": 1.0,
+        "top5_hits": 5,
+        "top5_rate": 1.0,
+        "mrr": 1.0,
+        "mrr_at_5": 1.0
+      },
+      "neighbor_key": {
+        "cases": 4,
+        "top1_hits": 4,
+        "top1_rate": 1.0,
+        "top5_hits": 4,
+        "top5_rate": 1.0,
+        "mrr": 1.0,
+        "mrr_at_5": 1.0
+      },
+      "fuzzy": {
+        "cases": 10,
+        "top1_hits": 3,
+        "top1_rate": 0.3,
+        "top5_hits": 5,
+        "top5_rate": 0.5,
+        "mrr": 0.38333333333333336,
+        "mrr_at_5": 0.38333333333333336
+      },
+      "negative": {
+        "cases": 8,
+        "top1_hits": 7,
+        "top1_rate": 0.875,
+        "top5_hits": 7,
+        "top5_rate": 0.875,
+        "mrr": 0.875,
+        "mrr_at_5": 0.875
+      },
+      "long_tail": {
+        "cases": 12,
+        "top1_hits": 10,
+        "top1_rate": 0.8333333333333334,
+        "top5_hits": 11,
+        "top5_rate": 0.9166666666666666,
+        "mrr": 0.875,
+        "mrr_at_5": 0.875
+      },
+      "substitution": {
+        "cases": 1,
+        "top1_hits": 1,
+        "top1_rate": 1.0,
+        "top5_hits": 1,
+        "top5_rate": 1.0,
+        "mrr": 1.0,
+        "mrr_at_5": 1.0
+      }
+    },
+    "top1_misses": [
+      {
+        "id": "omission-beijin",
+        "input": "beijin",
+        "category": "omission",
+        "expected": [
+          "北京"
+        ],
+        "top1": "北进"
+      },
+      {
+        "id": "fuzzy-lenjing",
+        "input": "lenjing",
+        "category": "fuzzy",
+        "expected": [
+          "冷静"
+        ],
+        "top1": "了南京"
+      },
+      {
+        "id": "fuzzy-kaiha",
+        "input": "kaiha",
+        "category": "fuzzy",
+        "expected": [
+          "开发"
+        ],
+        "top1": "开虾"
+      },
+      {
+        "id": "fuzzy-sijie",
+        "input": "sijie",
+        "category": "fuzzy",
+        "expected": [
+          "世界"
+        ],
+        "top1": "四家"
+      },
+      {
+        "id": "fuzzy-cangcheng",
+        "input": "cangcheng",
+        "category": "fuzzy",
+        "expected": [
+          "长城"
+        ],
+        "top1": "苍城"
+      },
+      {
+        "id": "fuzzy-banman",
+        "input": "banman",
+        "category": "fuzzy",
+        "expected": [
+          "帮忙"
+        ],
+        "top1": "半满"
+      },
+      {
+        "id": "fuzzy-lengli",
+        "input": "lengli",
+        "category": "fuzzy",
+        "expected": [
+          "能力"
+        ],
+        "top1": "冷厉"
+      },
+      {
+        "id": "fuzzy-luse",
+        "input": "luse",
+        "category": "fuzzy",
+        "expected": [
+          "绿色"
+        ],
+        "top1": "卢瑟"
+      },
+      {
+        "id": "negative-hello",
+        "input": "hello",
+        "category": "negative",
+        "expected": [
+          "hello"
+        ],
+        "top1": "何鲁丽"
+      },
+      {
+        "id": "longtail-pianxian",
+        "input": "pianxian",
+        "category": "long_tail",
+        "expected": [
+          "翩跹",
+          "蹁跹"
+        ],
+        "top1": "骗线"
+      },
+      {
+        "id": "longtail-ganzhemequ",
+        "input": "ganzhemequ",
+        "category": "long_tail",
+        "expected": [
+          "干什么去"
+        ],
+        "top1": "敢这么去"
+      }
+    ]
+  },
+  "known_limitations": [
+    {
+      "id": "omission-beijin",
+      "input": "beijin",
+      "status": "known-limitation",
+      "detail": "beijin 是合法拼音，可解析为「北进」；当前只对严格非法输入做漏打插入纠错，未强制改为「北京」。must_not_miscorrect=false。"
+    },
+    {
+      "id": "negative-hello",
+      "input": "hello",
+      "status": "informational",
+      "detail": "英文输入返回中文候选（Top-1 何鲁丽）；即使关闭 fuzzy，libime 仍会按 he+l+lo 解析。当前固定集将其标为 informational（must_not_miscorrect=false），不计入护栏。"
+    },
+    {
+      "id": "fuzzy-optional-flags",
+      "category": "fuzzy",
+      "status": "known-limitation",
+      "detail": "fuzzy 10 例 Top-1 命中 3 例（dinwei、zuangtai、jveding），其余 7 例未命中，多数依赖默认未开启的 fuzzy flag（如 EN_ENG、F_H、S_SH、C_CH、AN_ANG、L_N）。默认只开启 VE_UE、CommonTypo+AdvancedTypo、Letter、Inner、InnerShort，PartialFinal 默认关闭。"
+    },
+    {
+      "id": "longtail-pianxian",
+      "input": "pianxian",
+      "status": "ranking-sensitive",
+      "detail": "目标「翩跹/蹁跹」未进 Top-1（当前 Top-1「骗线」），属于生僻词排序敏感项。"
+    },
+    {
+      "id": "longtail-ganzhemequ",
+      "input": "ganzhemequ",
+      "status": "known-limitation",
+      "detail": "青简独有短语「干什么去」未进 Top-1（当前 Top-1「敢这么去」）。"
+    }
+  ]
+}

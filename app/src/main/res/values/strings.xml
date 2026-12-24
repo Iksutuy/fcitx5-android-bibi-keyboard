@@ -362,4 +362,15 @@
     <string name="keyboard_height_percent_base">Keyboard height percent base</string>
     <string name="display_metrics">Display metrics (Resources.getDisplayMetrics)</string>
     <string name="real_size">Real size (Display.getRealSize)</string>
+    <string name="fuzzy_preset_title">Fuzzy pinyin preset</string>
+    <string name="fuzzy_preset_custom">Custom</string>
+    <string name="fuzzy_preset_summary">Current: %1$s. Presets overwrite regional fuzzy switches.</string>
+    <string name="fuzzy_preset_clear_title">Clear regional fuzzy</string>
+    <string name="fuzzy_preset_clear_summary">Turn off all 10 regional fuzzy switches</string>
+    <string name="fuzzy_preset_cleared">Regional fuzzy switches cleared</string>
+    <string name="fuzzy_preset_chuanyu">Sichuan-Chongqing</string>
+    <string name="fuzzy_preset_lianghu">Hubei-Hunan</string>
+    <string name="fuzzy_preset_jiangzhehu">Jiangsu-Zhejiang-Shanghai</string>
+    <string name="fuzzy_preset_mintai">Fujian-Taiwan</string>
+    <string name="fuzzy_preset_guangdong">Guangdong</string>
 </resources>
