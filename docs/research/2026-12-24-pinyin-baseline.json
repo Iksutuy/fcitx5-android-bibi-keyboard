@@ -4,7 +4,7 @@
   "created": "2026-12-24",
   "branch": "feat/pinyin-0.4.5-m2",
   "release_line": "0.4.3",
-  "description": "M0.1 host-harness baseline for the 66-case fixed input set, rebuilt on M0-M1 code with the M2.1 memory-flags harness (selection-memory and typo-alias-memory CLI flags plus input<TAB>selectText scenarios; both memory features off by default). Default metrics are unchanged: Top-1 55/66, Top-5 58/66, guardrail violations 0. PartialFinal remains off.",
+  "description": "M0.1 host-harness baseline for the 66-case fixed input set, rebuilt on M2.2 code with the two-edit harness flag (--typo-two-edit; TypoCorrectionTwoEdit defaults to false and DeleteLetter is enabled with TypoCorrection). Default metrics are unchanged: Top-1 55/66, Top-5 58/66, guardrail violations 0. PartialFinal remains off. Two-edit A/B is recorded in docs/research/2026-12-24-pinyin-m2.2-two-edit.md.",
   "git": {
     "head": "5095c6c5b159ee42c2d7a62cf453c4bc46fa2f0b",
     "origin_master": "5095c6c5b159ee42c2d7a62cf453c4bc46fa2f0b",
@@ -83,9 +83,9 @@
   "harness": {
     "status": "rebuilt",
     "source": "scripts/pinyin_benchmark.py embedded HARNESS_SOURCE",
-    "embedded_source_sha256": "c3d45320e64b02bd2b76655a2c0f55399f8d54d50728d47f46a1beebf11c8894",
-    "built_source_sha256": "c3d45320e64b02bd2b76655a2c0f55399f8d54d50728d47f46a1beebf11c8894",
-    "binary_sha256": "79fa1ba1194e2416aaed0d07944e2ea4fdce0086c85f74345bd5ed5ea2711408",
+    "embedded_source_sha256": "b31df68b0bc3a971baf7a759291adee345587e43b9efd12bda9b14e9d03332c3",
+    "built_source_sha256": "b31df68b0bc3a971baf7a759291adee345587e43b9efd12bda9b14e9d03332c3",
+    "binary_sha256": "616d68d391846970e84b1e0e9596394e19ef871b3bb12cdd5654bbede3b2fa6b",
     "work_dir": "/tmp/qingjian-m2/harness-build",
     "binary": "/tmp/qingjian-m2/harness-build/pinyin_harness",
     "build_command": "python3 scripts/pinyin_benchmark.py build-harness --libime-prefix /tmp/qingjian-m2/native --fcitx-prefix /tmp/fcitx5-install --build-dir /tmp/qingjian-m2/harness-build",
@@ -113,106 +113,106 @@
       "long_word_limit": 4,
       "max_candidates": 15,
       "selection_memory": false,
-      "typo_alias_memory": false
+      "typo_alias_memory": false,
+      "typo_two_edit": false
     },
     "observed_typo_flags": 7135233,
     "dict_load_ms": [
-      49.774,
-      49.775
+      49.634,
+      50.035
     ],
     "lm_load_ms": [
-      0.977,
-      0.98
+      1.124,
+      1.131
     ],
     "fuzzy_preset_cli": true,
-    "memory_flags_cli": true
+    "memory_flags_cli": true,
+    "two_edit_flags_cli": true
   },
   "run": {
-    "command": "python3 scripts/pinyin_benchmark.py run --corpus docs/research/2026-12-23-pinyin-fixed-input-set.json --harness /tmp/qingjian-m2/harness-build/pinyin_harness --dict lib/fcitx5/src/main/cpp/prebuilt/libime/data/sc.dict --extra lib/fcitx5/src/main/cpp/prebuilt/chinese-addons-data/pinyin/chaizi.dict --extra lib/fcitx5/src/main/cpp/prebuilt/libime/data/extb.dict --extra app/src/main/assets/usr/share/fcitx5/pinyin/dictionaries/qingjian.dict --lm lib/fcitx5/src/main/cpp/prebuilt/libime/data/zh_CN.lm --results-out /tmp/qingjian-m2/bench/results{1,2}.jsonl --json-out /tmp/qingjian-m2/bench/report{1,2}.json",
+    "command": "python3 scripts/pinyin_benchmark.py run --corpus docs/research/2026-12-23-pinyin-fixed-input-set.json --harness /tmp/qingjian-m2/harness-build/pinyin_harness --dict lib/fcitx5/src/main/cpp/prebuilt/libime/data/sc.dict --extra lib/fcitx5/src/main/cpp/prebuilt/chinese-addons-data/pinyin/chaizi.dict --extra lib/fcitx5/src/main/cpp/prebuilt/libime/data/extb.dict --extra app/src/main/assets/usr/share/fcitx5/pinyin/dictionaries/qingjian.dict --lm lib/fcitx5/src/main/cpp/prebuilt/libime/data/zh_CN.lm --results-out /tmp/qingjian-m2/bench/m22-default-results{1,2}.jsonl --json-out /tmp/qingjian-m2/bench/m22-default-report{1,2}.json",
     "runs": [
       {
         "run": 1,
         "exit_code": 0,
-        "results_jsonl": "/tmp/qingjian-m2/bench/results1.jsonl",
-        "results_sha256": "473a0697e7a6839e4e207c8c813f4156b5c182780e1582fc87a52df1cdb8335d",
-        "report_json": "/tmp/qingjian-m2/bench/report1.json",
-        "report_sha256": "9bd11dbafcb457aaa91b3b5f91a087c3c00b68095f957f1afd5c32f0c26554f0",
+        "results_jsonl": "/tmp/qingjian-m2/bench/m22-default-results1.jsonl",
+        "results_sha256": "9499c2959302b1c65d69a106d09b5978283c729db23cb33f56805add198ab3b5",
+        "report_json": "/tmp/qingjian-m2/bench/m22-default-report1.json",
+        "report_sha256": "41f87c4c7cb37297fcff02adfc6779bf695111a74623e39d371d3b45128f41dc",
         "latency": {
           "final_key_ms": {
             "n": 66,
-            "p50": 4.08,
-            "p95": 7.27,
-            "mean": 4.244,
-            "max": 8.202
+            "p50": 4.023,
+            "p95": 7.104,
+            "mean": 4.274,
+            "max": 9.921
           },
           "candidate_list_ms": {
             "n": 66,
             "p50": 0.004,
             "p95": 0.004,
             "mean": 0.004,
-            "max": 0.009
+            "max": 0.01
           },
           "final_response_ms": {
             "n": 66,
-            "p50": 4.084,
-            "p95": 7.274,
-            "mean": 4.248,
-            "max": 8.207
+            "p50": 4.027,
+            "p95": 7.108,
+            "mean": 4.278,
+            "max": 9.931
           },
           "typing_total_ms": {
             "n": 66,
-            "p50": 23.816,
-            "p95": 59.841,
-            "mean": 28.372,
-            "max": 107.753
+            "p50": 23.932,
+            "p95": 57.14,
+            "mean": 28.675,
+            "max": 98.661
           }
         }
       },
       {
         "run": 2,
         "exit_code": 0,
-        "results_jsonl": "/tmp/qingjian-m2/bench/results2.jsonl",
-        "results_sha256": "804ded97e44f567df3b45e7f23af8a28953fe55ffbe17725274823ae795ed3ae",
-        "report_json": "/tmp/qingjian-m2/bench/report2.json",
-        "report_sha256": "a062937fc44d57e643c81827380904dd6f2239e5dfbf09bc111e866b0b19e28d",
+        "results_jsonl": "/tmp/qingjian-m2/bench/m22-default-results2.jsonl",
+        "results_sha256": "5f711e9ecbf300c3e9ec3d75d8251257d60ef7355a9cdbe6e890a58e76f8e8a7",
+        "report_json": "/tmp/qingjian-m2/bench/m22-default-report2.json",
+        "report_sha256": "5a4d10b54cd9192b36652d6c40b74fec2057757125c51f5391fd164b4e8e3392",
         "latency": {
           "final_key_ms": {
             "n": 66,
-            "p50": 4.161,
-            "p95": 7.229,
-            "mean": 4.243,
-            "max": 8.278
+            "p50": 4.324,
+            "p95": 7.473,
+            "mean": 4.302,
+            "max": 8.022
           },
           "candidate_list_ms": {
             "n": 66,
             "p50": 0.004,
             "p95": 0.005,
             "mean": 0.004,
-            "max": 0.018
+            "max": 0.01
           },
           "final_response_ms": {
             "n": 66,
-            "p50": 4.166,
-            "p95": 7.233,
-            "mean": 4.247,
-            "max": 8.282
+            "p50": 4.329,
+            "p95": 7.477,
+            "mean": 4.306,
+            "max": 8.027
           },
           "typing_total_ms": {
             "n": 66,
-            "p50": 23.747,
-            "p95": 59.712,
-            "mean": 28.344,
-            "max": 109.547
+            "p50": 24.875,
+            "p95": 57.093,
+            "mean": 29.007,
+            "max": 99.638
           }
         }
       }
     ],
     "metrics_identical_across_runs": true,
     "candidate_order_notes": [
-      "woxiagnqu: 第 3/4 名「我像 / 我向」与第 6/7 名「我乡 / 我象」在两次运行中互换，Top-1 不变。",
-      "sijie: 第 9/10 名「四阶 / 四节」与第 15 名在两次运行中互换，Top-1/Top-5 不变。",
-      "lengli: 第 9 名之后的生僻候选顺序不同，Top-1/Top-5 不变。",
-      "womend: 第 6-8 名「我们大 / 我们多 / 我们得」在两次运行中互换，Top-1/Top-5 不变。"
+      "sijie: 第 9 名之后的生僻候选顺序在两次运行中不同，Top-1/Top-5 不变。",
+      "womend: 第 4/5 名「我们等 / 我们到」与后续「我们大 / 我们多 / 我们得」等在两次运行中互换，Top-1/Top-5 不变。"
     ],
     "preset_doc": "docs/research/2026-12-24-pinyin-fuzzy-presets.md"
   },
@@ -271,10 +271,10 @@
           "violation": false,
           "violation_reasons": [],
           "latency": {
-            "final_key_ms": 4.66008,
-            "candidate_list_ms": 0.004636,
-            "final_response_ms": 4.66472,
-            "typing_total_ms": 22.6555
+            "final_key_ms": 4.59446,
+            "candidate_list_ms": 0.003799,
+            "final_response_ms": 4.59826,
+            "typing_total_ms": 22.374
           }
         },
         {
@@ -298,10 +298,10 @@
           "violation": false,
           "violation_reasons": [],
           "latency": {
-            "final_key_ms": 3.36163,
-            "candidate_list_ms": 0.00364,
-            "final_response_ms": 3.36527,
-            "typing_total_ms": 15.9272
+            "final_key_ms": 3.47833,
+            "candidate_list_ms": 0.003353,
+            "final_response_ms": 3.48168,
+            "typing_total_ms": 16.0433
           }
         },
         {
@@ -325,10 +325,10 @@
           "violation": false,
           "violation_reasons": [],
           "latency": {
-            "final_key_ms": 3.23224,
-            "candidate_list_ms": 0.003443,
-            "final_response_ms": 3.23568,
-            "typing_total_ms": 12.3304
+            "final_key_ms": 3.16802,
+            "candidate_list_ms": 0.003188,
+            "final_response_ms": 3.17121,
+            "typing_total_ms": 12.5696
           }
         },
         {
@@ -352,10 +352,10 @@
           "violation": false,
           "violation_reasons": [],
           "latency": {
-            "final_key_ms": 3.95148,
-            "candidate_list_ms": 0.003824,
-            "final_response_ms": 3.9553,
-            "typing_total_ms": 12.1414
+            "final_key_ms": 3.63987,
+            "candidate_list_ms": 0.003331,
+            "final_response_ms": 3.6432,
+            "typing_total_ms": 11.4637
           }
         },
         {
@@ -379,10 +379,10 @@
           "violation": false,
           "violation_reasons": [],
           "latency": {
-            "final_key_ms": 1.60689,
-            "candidate_list_ms": 0.003828,
-            "final_response_ms": 1.61071,
-            "typing_total_ms": 14.8292
+            "final_key_ms": 1.6451,
+            "candidate_list_ms": 0.003343,
+            "final_response_ms": 1.64845,
+            "typing_total_ms": 15.1693
           }
         },
         {
@@ -415,10 +415,10 @@
           "violation": false,
           "violation_reasons": [],
           "latency": {
-            "final_key_ms": 5.16597,
-            "candidate_list_ms": 0.003296,
-            "final_response_ms": 5.16927,
-            "typing_total_ms": 16.5436
+            "final_key_ms": 5.31572,
+            "candidate_list_ms": 0.003411,
+            "final_response_ms": 5.31913,
+            "typing_total_ms": 16.9379
           }
         },
         {
@@ -442,10 +442,10 @@
           "violation": false,
           "violation_reasons": [],
           "latency": {
-            "final_key_ms": 1.60715,
-            "candidate_list_ms": 0.003961,
-            "final_response_ms": 1.61111,
-            "typing_total_ms": 13.7262
+            "final_key_ms": 1.61147,
+            "candidate_list_ms": 0.003431,
+            "final_response_ms": 1.6149,
+            "typing_total_ms": 14.1629
           }
         }
       ]

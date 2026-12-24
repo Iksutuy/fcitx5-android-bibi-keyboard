@@ -926,6 +926,38 @@ for line in sys.stdin.read().splitlines()[:1]:
         with self.assertRaises(SystemExit):
             parser.parse_args([*base, "--typo", "bogus"])
 
+    def test_harness_arguments_include_typo_two_edit_switch(self):
+        parser = bench.build_parser()
+        base = ["run", "--harness", "h", "--dict", "d", "--lm", "l"]
+        default_cmd = bench.harness_arguments(parser.parse_args(base))
+        self.assertNotIn("--typo-two-edit", default_cmd)
+
+        cmd = bench.harness_arguments(parser.parse_args([*base, "--typo-two-edit"]))
+        self.assertIn("--typo-two-edit", cmd)
+
+        scenario_args = parser.parse_args(
+            [
+                "scenario",
+                "--harness",
+                "h",
+                "--dict",
+                "d",
+                "--lm",
+                "l",
+                "--scenario-file",
+                "s.tsv",
+                "--typo-two-edit",
+            ]
+        )
+        self.assertIn("--typo-two-edit", bench.harness_arguments(scenario_args))
+
+        self.assertIn("--typo-two-edit", bench.HARNESS_SOURCE)
+        self.assertIn("PinyinFuzzyFlag::TypoCorrectionTwoEdit", bench.HARNESS_SOURCE)
+        self.assertIn(
+            "ime.fuzzyFlags().test(PinyinFuzzyFlag::TypoCorrectionTwoEdit)",
+            bench.HARNESS_SOURCE,
+        )
+
 
 class MemoryScenarioTests(unittest.TestCase):
     def parse_run_args(self, *extra):
@@ -1172,6 +1204,8 @@ class BaselineFileTests(unittest.TestCase):
             ["VE_UE", "CommonTypo", "AdvancedTypo", "Letter", "Inner", "InnerShort"],
         )
         self.assertTrue(flags["typo_correction"])
+        self.assertFalse(flags["typo_two_edit"])
+        self.assertTrue(harness["two_edit_flags_cli"])
         self.assertEqual(flags["correction"], "qwerty")
 
     def test_baseline_metrics_and_guardrails(self):

@@ -16,7 +16,9 @@ Results JSONL contract (one object per input line, emitted by the harness)::
 ``#`` and blank lines are ignored. The embedded harness enables libime's
 ``PinyinFuzzyFlag::TypoCorrection`` by default (matching Fcitx5 Pinyin's
 ``TypoCorrection=true``); pass ``--typo off`` to ``run`` for an A/B without
-edit-level typo correction. Its default fuzzy flags mirror the current
+edit-level typo correction. DeleteLetter is part of TypoCorrection; pass
+``--typo-two-edit`` to additionally enable ``TypoCorrectionTwoEdit`` (two
+edits per path, default off). Its default fuzzy flags mirror the current
 fcitx5-chinese-addons Android/iOS ``FuzzyConfig`` (``VE_UE``,
 ``CommonTypo``+``AdvancedTypo``, ``Letter``, ``Inner``, ``InnerShort``;
 ``PartialFinal`` is off after the upstream sync). Pass ``--fuzzy none`` to
@@ -160,6 +162,7 @@ struct Options {
     std::string fuzzyPresetFlags;
     std::string correction = "qwerty";
     std::string typo = "default";
+    bool typoTwoEdit = false;
     bool selectionMemory = false;
     bool typoAliasMemory = false;
     size_t nbest = 2;
@@ -176,6 +179,7 @@ static void usage(const char *argv0) {
                  "[--input FILE] [--fuzzy default|none] "
                  "[--fuzzy-preset-flags NAME,NAME] "
                  "[--correction qwerty|none] [--typo default|off] "
+                 "[--typo-two-edit] "
                  "[--selection-memory] [--typo-alias-memory] [--nbest N] "
                  "[--word-limit N] [--long-word-limit N] "
                  "[--max-candidates N]\n",
@@ -210,6 +214,8 @@ static bool parseArgs(int argc, char **argv, Options &opt) {
             opt.correction = need("--correction");
         } else if (arg == "--typo") {
             opt.typo = need("--typo");
+        } else if (arg == "--typo-two-edit") {
+            opt.typoTwoEdit = true;
         } else if (arg == "--selection-memory") {
             opt.selectionMemory = true;
         } else if (arg == "--typo-alias-memory") {
@@ -309,6 +315,9 @@ int main(int argc, char **argv) {
         if (opt.typo == "default") {
             flags |= PinyinFuzzyFlag::TypoCorrection;
         }
+        if (opt.typoTwoEdit) {
+            flags |= PinyinFuzzyFlag::TypoCorrectionTwoEdit;
+        }
         if (opt.correction == "qwerty") {
             ime.setCorrectionProfile(std::make_shared<PinyinCorrectionProfile>(
                 BuiltinPinyinCorrectionProfile::Qwerty));
@@ -346,6 +355,10 @@ int main(int argc, char **argv) {
             presetStart = presetEnd + 1;
         }
         ime.setFuzzyFlags(flags);
+        // PinyinIME clears the two-edit option when TypoCorrection is off, so
+        // report the effective state rather than the requested flag.
+        const bool typoTwoEditEnabled =
+            ime.fuzzyFlags().test(PinyinFuzzyFlag::TypoCorrectionTwoEdit);
         // Optional opt-in learning memories. Disabled by default so the
         // default fixed-set run is unchanged.
         if (opt.selectionMemory) {
@@ -358,11 +371,12 @@ int main(int argc, char **argv) {
         std::fprintf(stderr,
                      "meta: libime_dict_load_ms=%.3f lm_load_ms=%.3f "
                      "extras=%zu nbest=%zu word_limit=%zu long_word_limit=%zu "
-                     "fuzzy=%s correction=%s typo=%s "
+                     "fuzzy=%s correction=%s typo=%s typo_two_edit=%s "
                      "selection_memory=%s typo_alias_memory=%s\n",
                      dictLoadMs, lmLoadMs, opt.extras.size(), opt.nbest,
                      opt.wordLimit, opt.longWordLimit, opt.fuzzy.c_str(),
                      opt.correction.c_str(), opt.typo.c_str(),
+                     typoTwoEditEnabled ? "on" : "off",
                      opt.selectionMemory ? "on" : "off",
                      opt.typoAliasMemory ? "on" : "off");
 
@@ -1220,6 +1234,8 @@ def harness_arguments(args: argparse.Namespace) -> list[str]:
         "--max-candidates",
         str(args.max_candidates),
     ]
+    if getattr(args, "typo_two_edit", False):
+        harness_args.append("--typo-two-edit")
     if getattr(args, "selection_memory", False):
         harness_args.append("--selection-memory")
     if getattr(args, "typo_alias_memory", False):
@@ -1632,6 +1648,11 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     run_parser.add_argument(
+        "--typo-two-edit",
+        action="store_true",
+        help="allow up to two edit-level typo corrections (TypoCorrectionTwoEdit, default off)",
+    )
+    run_parser.add_argument(
         "--selection-memory",
         action="store_true",
         help="enable libime selection memory for the run (default off)",
@@ -1678,6 +1699,7 @@ def build_parser() -> argparse.ArgumentParser:
     scenario_parser.add_argument(
         "--typo", choices=["default", "off"], default="default"
     )
+    scenario_parser.add_argument("--typo-two-edit", action="store_true")
     scenario_parser.add_argument("--selection-memory", action="store_true")
     scenario_parser.add_argument("--typo-alias-memory", action="store_true")
     scenario_parser.add_argument("--nbest", type=int, default=2)
