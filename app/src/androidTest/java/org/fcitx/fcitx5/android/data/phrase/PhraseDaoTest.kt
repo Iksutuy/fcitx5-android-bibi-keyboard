@@ -147,6 +147,54 @@ class PhraseDaoTest {
         assertNotNull(UUID.fromString(stored.uid))
     }
 
+    /** 搜索词中的反斜杠按字面量匹配；真实 SQLite ESCAPE 行为与 JVM fake 一致。 */
+    @Test
+    fun searchPlainEntriesTreatsBackslashLiterally() = runBlocking {
+        repository.ensureSeedGroups()
+        val plain = defaultPlainId()
+        val pathEntry = repository.addPlainEntry(plain, "路径 C:\\temp\\file", "反斜杠")
+        repository.addPlainEntry(plain, "普通", "无特殊字符")
+
+        assertEquals(listOf(pathEntry), repository.searchPlainEntries(plain, "\\").map { it.id })
+        assertEquals(listOf(pathEntry), repository.searchPlainEntries(plain, "C:\\temp").map { it.id })
+        assertEquals(listOf(pathEntry), repository.searchPlainEntries(plain, "\\temp\\").map { it.id })
+    }
+
+    /** 普通组内存在形态异常条目（直接 DAO 写入）时，搜索校验整组并 fail-closed。 */
+    @Test
+    fun searchPlainEntriesFailsClosedOnMalformedGroupRow() = runBlocking {
+        repository.ensureSeedGroups()
+        val plain = defaultPlainId()
+        repository.addPlainEntry(plain, "正常条目", "正常内容")
+        dao.insertEntry(
+            PhraseEntryEntity(
+                uid = UUID.randomUUID().toString(),
+                groupId = plain,
+                payload = byteArrayOf(1),
+                nonce = byteArrayOf(2),
+                cryptoVersion = 1,
+                createdAt = 1L,
+                updatedAt = 1L,
+            )
+        )
+
+        expectPhraseError(PhraseError.EntryNotPlain) {
+            repository.searchPlainEntries(plain, "不存在")
+        }
+        expectPhraseError(PhraseError.EntryNotPlain) {
+            repository.searchPlainEntries(plain, "")
+        }
+    }
+
+    /** pre-seed 状态下也拒绝普通组使用固定加密组名。 */
+    @Test
+    fun createGroupRejectsEncryptedGroupNameBeforeSeed() = runBlocking {
+        expectPhraseError(PhraseError.DuplicateGroupName) {
+            repository.createGroup("加密分组")
+        }
+        assertTrue(groups().isEmpty())
+    }
+
     /** 加密条目只存密文/nonce/版本，不能按明文更新；包装密钥保存后可读回。 */
     @Test
     fun encryptedEntriesStoreOnlyCiphertextAndPersistWrappedSecret() = runBlocking {

@@ -31,7 +31,8 @@ object PhraseDefaults {
  *
  * @property id 分组主键。
  * @property name 分组名（明文；加密组固定为“加密分组”）。
- * @property encrypted 是否为固定加密分组；true 时条目 title/content 在持久层为密文。
+ * @property encrypted 是否为固定加密分组；true 时条目在持久层 `title`/`content` 为 null，
+ * 密文只存于 `payload`/`nonce`（`cryptoVersion` 记录密文版本）。
  * @property sortOrder 展示排序权重；展示时加密组固定排在普通组之后。
  * @property createdAt 创建时间（Unix 毫秒）。
  * @property updatedAt 最近更新时间（Unix 毫秒）。

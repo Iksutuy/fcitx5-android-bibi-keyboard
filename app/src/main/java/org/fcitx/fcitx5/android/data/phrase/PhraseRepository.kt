@@ -52,25 +52,29 @@ interface PhraseRepository {
      * 幂等初始化内置分组：首次初始化创建普通组“常用语”与固定加密组“加密分组”，
      * 加密组的包装密钥字段保持 null/null/0。
      *
-     * 已有数据时：若加密组缺失则补建；不会复活用户已删除的普通组；若发现多于一个加密组则
-     * fail-closed 抛出 [PhraseException]。
+     * 已有数据时：若加密组缺失则补建；不会复活用户已删除的普通组；若发现多于一个加密组、
+     * 或已有普通组占用固定加密组名时 fail-closed 抛出 [PhraseException]。
      *
-     * @throws PhraseException 错误码 [PhraseError.MultipleEncryptedGroups] 表示数据库被破坏。
+     * @throws PhraseException [PhraseError.MultipleEncryptedGroups] 表示数据库出现多个加密组；
+     * [PhraseError.DuplicateGroupName] 表示已有普通组使用了固定加密组名（seed 不再插入同名加密组）。
      */
     suspend fun ensureSeedGroups()
 
     /**
      * 新建普通分组（只允许普通组；加密组固定唯一，不能通过本方法创建）。
      *
+     * 固定加密组名始终保留：即使尚未执行 [ensureSeedGroups]，trim 后同名（不区分大小写）也会被拒绝，
+     * 避免 pre-seed 状态下建出同名普通组、随后 seed 再插入同名加密组。
+     *
      * @param name 原始分组名；校验并 trim 后保存。
      * @return 新分组 id。
      * @throws PhraseException [PhraseError.GroupNameEmpty]/[PhraseError.GroupNameTooLong] 名称非法；
-     * [PhraseError.DuplicateGroupName] 与已有分组（含固定加密组）trim 后不区分大小写重复。
+     * [PhraseError.DuplicateGroupName] 与已有分组 trim 后不区分大小写重复，或使用了固定加密组名。
      */
     suspend fun createGroup(name: String): Long
 
     /**
-     * 重命名普通分组；固定加密组不可改名。
+     * 重命名普通分组；固定加密组不可改名，普通组也不能改名为固定加密组名。
      *
      * @param id 分组主键。
      * @param name 新分组名；校验并 trim 后保存。
@@ -168,7 +172,8 @@ interface PhraseRepository {
      * @return 包装密钥元数据；初始状态为 `wrappedDek=null, wrapNonce=null, keyVersion=0`，
      * 返回值中的字节数组为防御性拷贝。
      * @throws PhraseException [PhraseError.GroupNotFound]/[PhraseError.GroupNotEncrypted]；
-     * [PhraseError.KeyStateMismatch] 表示包装元数据不成对或初始版本号非法（fail-closed）。
+     * [PhraseError.KeyStateMismatch] 表示包装元数据不成对、wrappedDek/wrapNonce 为空 BLOB、
+     * 无密钥却非零版本、或已有包装密钥但 keyVersion < 1（fail-closed）。
      */
     suspend fun getGroupSecret(groupId: Long): PhraseGroupSecret
 
@@ -184,7 +189,8 @@ interface PhraseRepository {
      * @param keyVersion 新版本号，>= [PhraseLimits.MIN_KEY_VERSION]。
      * @throws PhraseException [PhraseError.GroupNotFound]/[PhraseError.GroupNotEncrypted]/
      * [PhraseError.InvalidWrappedDek]/[PhraseError.InvalidWrapNonce]/[PhraseError.InvalidKeyVersion]；
-     * [PhraseError.KeyStateMismatch] 表示已有条目却无包装密钥、或现有元数据不成对/版本异常。
+     * [PhraseError.KeyStateMismatch] 表示已有条目却无包装密钥、现有元数据不成对/为空 BLOB、
+     * 或已有包装密钥但 keyVersion < 1（fail-closed）。
      */
     suspend fun saveWrappedDek(
         groupId: Long,
@@ -197,13 +203,14 @@ interface PhraseRepository {
      * 在普通分组内按标题或内容做明文搜索（不参与加密组搜索；加密组由 PhraseVaultManager
      * 解锁后在内存中过滤）。
      *
-     * 查询里的 `%`、`_`、`\` 会按字面量转义后再做 LIKE；空查询返回组内全部条目。
+     * 查询里的 `%`、`_`、`\` 会按字面量转义后再做 LIKE；空查询返回组内全部合法条目。
+     * 搜索前会读取并校验组内**全部**条目形态，任一异常即 fail-closed，不会静默跳过异常行。
      *
      * @param groupId 分组主键；必须是普通组。
      * @param query 用户输入的关键词；不会修改大小写。
      * @return 匹配的已解密展示模型，按 `sortOrder`、`id` 升序；不会返回密文字段。
      * @throws PhraseException [PhraseError.GroupNotFound]/[PhraseError.GroupNotPlain]；
-     * [PhraseError.EntryNotPlain] 表示数据库中存在形态异常的明文条目（fail-closed）。
+     * [PhraseError.EntryNotPlain] 表示组内存在形态异常的明文条目（整组 fail-closed）。
      */
     suspend fun searchPlainEntries(groupId: Long, query: String): List<PhraseEntry>
 }
@@ -264,9 +271,10 @@ class DefaultPhraseRepository(
         }
 
     /**
-     * 事务内初始化内置分组；见接口说明。
+     * 事务内初始化内置分组；插入加密组前检查固定加密组名未被普通组占用。
      *
-     * @throws PhraseException 数据库出现多个加密组时抛出 [PhraseError.MultipleEncryptedGroups]。
+     * @throws PhraseException 数据库出现多个加密组时抛出 [PhraseError.MultipleEncryptedGroups]；
+     * 已有普通组使用固定加密组名时抛出 [PhraseError.DuplicateGroupName] 并保持数据库不变。
      */
     override suspend fun ensureSeedGroups() {
         transactionRunner.runInTransaction {
@@ -274,6 +282,9 @@ class DefaultPhraseRepository(
             val encryptedGroups = existing.filter { it.encrypted }
             if (encryptedGroups.size > 1) {
                 throw PhraseException(PhraseError.MultipleEncryptedGroups)
+            }
+            if (encryptedGroups.isEmpty()) {
+                existing.ensureEncryptedNameAvailable()
             }
             val now = clock()
             if (existing.isEmpty()) {
@@ -564,6 +575,9 @@ class DefaultPhraseRepository(
         if (wrappedDek == null || wrapNonce == null) {
             throw PhraseException(PhraseError.KeyStateMismatch)
         }
+        if (wrappedDek.isEmpty() || wrapNonce.isEmpty()) {
+            throw PhraseException(PhraseError.KeyStateMismatch)
+        }
         if (group.keyVersion < PhraseLimits.MIN_KEY_VERSION) {
             throw PhraseException(PhraseError.KeyStateMismatch)
         }
@@ -607,19 +621,25 @@ class DefaultPhraseRepository(
             }
             val existingWrapped = group.wrappedDek
             val existingNonce = group.wrapNonce
-            if ((existingWrapped == null) != (existingNonce == null)) {
-                throw PhraseException(PhraseError.KeyStateMismatch)
-            }
-            if (existingWrapped != null) {
-                if (keyVersion <= group.keyVersion) {
-                    throw PhraseException(PhraseError.InvalidKeyVersion)
-                }
-            } else {
+            if (existingWrapped == null && existingNonce == null) {
                 if (group.keyVersion != PhraseLimits.INITIAL_KEY_VERSION) {
                     throw PhraseException(PhraseError.KeyStateMismatch)
                 }
                 if (dao.countEntriesInGroup(groupId) > 0) {
                     throw PhraseException(PhraseError.KeyStateMismatch)
+                }
+            } else {
+                if (existingWrapped == null || existingNonce == null) {
+                    throw PhraseException(PhraseError.KeyStateMismatch)
+                }
+                if (existingWrapped.isEmpty() || existingNonce.isEmpty()) {
+                    throw PhraseException(PhraseError.KeyStateMismatch)
+                }
+                if (group.keyVersion < PhraseLimits.MIN_KEY_VERSION) {
+                    throw PhraseException(PhraseError.KeyStateMismatch)
+                }
+                if (keyVersion <= group.keyVersion) {
+                    throw PhraseException(PhraseError.InvalidKeyVersion)
                 }
             }
             dao.updateGroup(
@@ -634,12 +654,12 @@ class DefaultPhraseRepository(
     }
 
     /**
-     * 事务内确认分组为普通组后执行转义 LIKE 搜索，并映射为展示模型。
+     * 事务内确认分组为普通组、校验组内全部条目形态后执行转义 LIKE 搜索，并映射为展示模型。
      *
      * @param groupId 普通分组 id。
      * @param query 原始搜索词。
      * @return 匹配的明文条目展示模型。
-     * @throws PhraseException 分组不存在/非普通组/条目形态异常时抛出。
+     * @throws PhraseException 分组不存在/非普通组/组内任一条目形态异常时抛出（整组 fail-closed）。
      */
     override suspend fun searchPlainEntries(groupId: Long, query: String): List<PhraseEntry> {
         val pattern = buildLikePattern(query)
@@ -648,6 +668,7 @@ class DefaultPhraseRepository(
             if (group.encrypted) {
                 throw PhraseException(PhraseError.GroupNotPlain)
             }
+            dao.getEntriesRaw(groupId).forEach { it.toPlainModel() }
             dao.searchPlainEntries(groupId, pattern)
                 .sortedWith(ENTRY_ORDER)
                 .map { it.toPlainModel() }
@@ -684,18 +705,33 @@ class DefaultPhraseRepository(
     }
 
     /**
-     * 校验候选组名在现有分组中未被占用（trim 后不区分大小写，包含固定加密组）。
+     * 校验候选普通组名可用：无条件拒绝固定加密组名（即使尚未 seed），再检查现有分组重名。
      *
      * @param candidate 已 trim 的候选组名。
      * @param ignoreId 重命名时忽略自身 id；新建传 null。
-     * @throws PhraseException 冲突时抛出 [PhraseError.DuplicateGroupName]。
+     * @throws PhraseException 冲突或使用保留名称时抛出 [PhraseError.DuplicateGroupName]。
      */
     private fun List<PhraseGroupEntity>.ensureNameAvailable(candidate: String, ignoreId: Long?) {
         val normalizedCandidate = normalizeGroupName(candidate)
+        if (normalizedCandidate == normalizeGroupName(PhraseDefaults.ENCRYPTED_GROUP_NAME)) {
+            throw PhraseException(PhraseError.DuplicateGroupName)
+        }
         val duplicate = any { group ->
             group.id != ignoreId && normalizeGroupName(group.name) == normalizedCandidate
         }
         if (duplicate) {
+            throw PhraseException(PhraseError.DuplicateGroupName)
+        }
+    }
+
+    /**
+     * 校验 seed 即将插入的固定加密组名未被任何现有分组占用（trim 后不区分大小写）。
+     *
+     * @throws PhraseException 已有同名普通组时抛出 [PhraseError.DuplicateGroupName]，seed fail-closed。
+     */
+    private fun List<PhraseGroupEntity>.ensureEncryptedNameAvailable() {
+        val reserved = normalizeGroupName(PhraseDefaults.ENCRYPTED_GROUP_NAME)
+        if (any { normalizeGroupName(it.name) == reserved }) {
             throw PhraseException(PhraseError.DuplicateGroupName)
         }
     }

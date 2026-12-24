@@ -4,6 +4,9 @@
  */
 package org.fcitx.fcitx5.android.data.phrase
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -11,6 +14,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.yield
 import org.fcitx.fcitx5.android.data.phrase.db.PhraseDao
 import org.fcitx.fcitx5.android.data.phrase.db.PhraseEntryEntity
 import org.fcitx.fcitx5.android.data.phrase.db.PhraseGroupEntity
@@ -164,6 +168,18 @@ class PhraseRepositoryPolicyTest {
         assertEquals(3, groups().size)
     }
 
+    /** pre-seed 状态下也禁止普通组使用固定加密组名，避免随后 seed 产生同名普通/加密组。 */
+    @Test
+    fun createGroupRejectsEncryptedGroupNameBeforeSeed() = runBlocking {
+        expectPhraseError(PhraseError.DuplicateGroupName) {
+            repository.createGroup("加密分组")
+        }
+        expectPhraseError(PhraseError.DuplicateGroupName) {
+            repository.createGroup("  加密分组  ")
+        }
+        assertTrue(groups().isEmpty())
+    }
+
     /** 新建普通组先校验名称，空白或超长都抛对应错误且不写入任何数据。 */
     @Test
     fun createGroupValidatesNameBeforeWriting() = runBlocking {
@@ -212,6 +228,17 @@ class PhraseRepositoryPolicyTest {
 
         assertEquals("Work", groups().single { it.id == workId }.name)
         assertEquals("Study", groups().single { it.id == studyId }.name)
+    }
+
+    /** pre-seed 状态下把普通组改名为固定加密组名同样必须被拒绝。 */
+    @Test
+    fun renameGroupRejectsEncryptedGroupNameBeforeSeed() = runBlocking {
+        val workId = repository.createGroup("工作")
+
+        expectPhraseError(PhraseError.DuplicateGroupName) {
+            repository.renameGroup(workId, "加密分组")
+        }
+        assertEquals("工作", groups().single { it.id == workId }.name)
     }
 
     /** 固定加密组不可改名、不可删除，失败后分组保持原状。 */
@@ -588,6 +615,102 @@ class PhraseRepositoryPolicyTest {
         expectPhraseError(PhraseError.KeyStateMismatch) { repository.getGroupSecret(encrypted) }
     }
 
+    /** wrappedDek 或 wrapNonce 为空 BLOB 属于异常元数据，getGroupSecret 必须 fail-closed。 */
+    @Test
+    fun getGroupSecretRejectsEmptyWrappedBlob() = runBlocking {
+        repository.ensureSeedGroups()
+        val encrypted = encryptedId()
+        val initial = dao.getGroup(encrypted)!!
+
+        dao.updateGroup(
+            initial.copy(
+                wrappedDek = ByteArray(0),
+                wrapNonce = ByteArray(12) { 1 },
+                keyVersion = 1,
+            )
+        )
+        expectPhraseError(PhraseError.KeyStateMismatch) { repository.getGroupSecret(encrypted) }
+
+        dao.updateGroup(
+            initial.copy(
+                wrappedDek = ByteArray(32) { 1 },
+                wrapNonce = ByteArray(0),
+                keyVersion = 1,
+            )
+        )
+        expectPhraseError(PhraseError.KeyStateMismatch) { repository.getGroupSecret(encrypted) }
+    }
+
+    /** 已有包装密钥但 keyVersion=0 属于异常元数据，getGroupSecret 必须 fail-closed。 */
+    @Test
+    fun getGroupSecretRejectsWrappedKeyWithZeroKeyVersion() = runBlocking {
+        repository.ensureSeedGroups()
+        val encrypted = encryptedId()
+        val initial = dao.getGroup(encrypted)!!
+        dao.updateGroup(
+            initial.copy(
+                wrappedDek = ByteArray(32) { 1 },
+                wrapNonce = ByteArray(12) { 2 },
+                keyVersion = 0,
+            )
+        )
+
+        expectPhraseError(PhraseError.KeyStateMismatch) { repository.getGroupSecret(encrypted) }
+    }
+
+    /** 已有包装密钥但 keyVersion=0 时 saveWrappedDek 不得静默覆盖/升级，必须 fail-closed。 */
+    @Test
+    fun saveWrappedDekRejectsExistingWrappedKeyWithZeroKeyVersion() = runBlocking {
+        repository.ensureSeedGroups()
+        val encrypted = encryptedId()
+        val initial = dao.getGroup(encrypted)!!
+        dao.updateGroup(
+            initial.copy(
+                wrappedDek = ByteArray(32) { 1 },
+                wrapNonce = ByteArray(12) { 2 },
+                keyVersion = 0,
+            )
+        )
+
+        expectPhraseError(PhraseError.KeyStateMismatch) {
+            repository.saveWrappedDek(encrypted, ByteArray(32) { 3 }, ByteArray(12) { 4 }, 1)
+        }
+        val unchanged = dao.getGroup(encrypted)!!
+        assertEquals(0, unchanged.keyVersion)
+        assertBytesEquals(ByteArray(32) { 1 }, unchanged.wrappedDek)
+    }
+
+    /** 已有空 wrappedDek/wrapNonce BLOB 时 saveWrappedDek 必须 fail-closed，不得覆盖异常元数据。 */
+    @Test
+    fun saveWrappedDekRejectsExistingEmptyWrappedBlob() = runBlocking {
+        repository.ensureSeedGroups()
+        val encrypted = encryptedId()
+        val initial = dao.getGroup(encrypted)!!
+
+        dao.updateGroup(
+            initial.copy(
+                wrappedDek = ByteArray(0),
+                wrapNonce = ByteArray(12) { 2 },
+                keyVersion = 1,
+            )
+        )
+        expectPhraseError(PhraseError.KeyStateMismatch) {
+            repository.saveWrappedDek(encrypted, ByteArray(32) { 3 }, ByteArray(12) { 4 }, 2)
+        }
+        assertEquals(1, dao.getGroup(encrypted)!!.keyVersion)
+
+        dao.updateGroup(
+            initial.copy(
+                wrappedDek = ByteArray(32) { 1 },
+                wrapNonce = ByteArray(0),
+                keyVersion = 1,
+            )
+        )
+        expectPhraseError(PhraseError.KeyStateMismatch) {
+            repository.saveWrappedDek(encrypted, ByteArray(32) { 3 }, ByteArray(12) { 4 }, 2)
+        }
+    }
+
     /** 数据库被破坏出第二个加密组时，ensureSeedGroups 必须 fail-closed 而不是继续写入。 */
     @Test
     fun seedFailsClosedWhenMultipleEncryptedGroupsExist() = runBlocking {
@@ -605,6 +728,27 @@ class PhraseRepositoryPolicyTest {
         expectPhraseError(PhraseError.MultipleEncryptedGroups) { repository.ensureSeedGroups() }
     }
 
+    /** 数据库已存在名为“加密分组”的普通组时，seed 不得再插入同名加密组，必须 fail-closed。 */
+    @Test
+    fun seedFailsClosedWhenPlainGroupUsesEncryptedGroupName() = runBlocking {
+        val plainId = dao.insertGroup(
+            PhraseGroupEntity(
+                name = "加密分组",
+                encrypted = false,
+                sortOrder = 0,
+                createdAt = 1L,
+                updatedAt = 1L,
+            )
+        )
+
+        expectPhraseError(PhraseError.DuplicateGroupName) { repository.ensureSeedGroups() }
+
+        val list = groups()
+        assertEquals(listOf(plainId), list.map { it.id })
+        assertFalse(list.single().encrypted)
+        assertEquals(0, list.count { it.encrypted })
+    }
+
     /** 明文组内搜索匹配 title/content，转义 %、_ 与反斜杠；加密组与不存在组按策略拒绝。 */
     @Test
     fun searchPlainEntriesEscapesLikeWildcardsAndRejectsEncryptedGroup() = runBlocking {
@@ -613,8 +757,12 @@ class PhraseRepositoryPolicyTest {
         val encrypted = encryptedId()
         val literalPercent = repository.addPlainEntry(plainId, "密码 100%", "普通内容")
         val literalUnderscore = repository.addPlainEntry(plainId, "其他", "内容含 a_b 片段")
-        repository.addPlainEntry(plainId, "普通", "axb 不应被下划线匹配")
+        val underscoreDistractor = repository.addPlainEntry(plainId, "普通", "axb 不应被下划线匹配")
 
+        assertEquals(
+            listOf(literalPercent, literalUnderscore, underscoreDistractor),
+            repository.searchPlainEntries(plainId, "").map { it.id },
+        )
         assertEquals(
             listOf(literalPercent),
             repository.searchPlainEntries(plainId, "100%").map { it.id },
@@ -635,6 +783,84 @@ class PhraseRepositoryPolicyTest {
 
         expectPhraseError(PhraseError.GroupNotPlain) { repository.searchPlainEntries(encrypted, "x") }
         expectPhraseError(PhraseError.GroupNotFound) { repository.searchPlainEntries(9_999L, "x") }
+    }
+
+    /** 搜索词中的反斜杠按字面量处理，不会被当成转义符吞掉或匹配任意内容。 */
+    @Test
+    fun searchPlainEntriesTreatsBackslashLiterally() = runBlocking {
+        repository.ensureSeedGroups()
+        val plainId = defaultPlainId()
+        val pathEntry = repository.addPlainEntry(plainId, "路径 C:\\temp\\file", "反斜杠")
+        repository.addPlainEntry(plainId, "普通", "无特殊字符")
+
+        assertEquals(listOf(pathEntry), repository.searchPlainEntries(plainId, "\\").map { it.id })
+        assertEquals(listOf(pathEntry), repository.searchPlainEntries(plainId, "C:\\temp").map { it.id })
+        assertEquals(listOf(pathEntry), repository.searchPlainEntries(plainId, "\\temp\\").map { it.id })
+    }
+
+    /** 明文组内存在形态异常条目时，搜索必须校验整组并 fail-closed，不能静默跳过异常行。 */
+    @Test
+    fun searchPlainEntriesValidatesWholeGroupShape() = runBlocking {
+        repository.ensureSeedGroups()
+        val plainId = defaultPlainId()
+        val validId = repository.addPlainEntry(plainId, "正常条目", "正常内容")
+        dao.insertEntry(
+            PhraseEntryEntity(
+                uid = UUID.randomUUID().toString(),
+                groupId = plainId,
+                payload = byteArrayOf(1),
+                nonce = byteArrayOf(2),
+                cryptoVersion = 1,
+                sortOrder = 99,
+                createdAt = 1L,
+                updatedAt = 1L,
+            )
+        )
+
+        expectPhraseError(PhraseError.EntryNotPlain) {
+            repository.searchPlainEntries(plainId, "不存在")
+        }
+        expectPhraseError(PhraseError.EntryNotPlain) {
+            repository.searchPlainEntries(plainId, "正常")
+        }
+        expectPhraseError(PhraseError.EntryNotPlain) {
+            repository.searchPlainEntries(plainId, "")
+        }
+        assertEquals(listOf(validId), rawEntries(plainId).filter { it.title != null }.map { it.id })
+    }
+
+    /** 并发创建同名普通组时事务串行化保证只有一个成功，另一个得到 DuplicateGroupName。 */
+    @Test
+    fun concurrentCreateGroupWithSameNameCreatesExactlyOne() = runBlocking {
+        repository.ensureSeedGroups()
+        dao.yieldOnGetGroups = true
+
+        val results = listOf(
+            async(Dispatchers.Default) { runCatching { repository.createGroup("并发组") } },
+            async(Dispatchers.Default) { runCatching { repository.createGroup("并发组") } },
+        ).awaitAll()
+
+        assertEquals(1, results.count { it.isSuccess })
+        val failure = results.single { it.isFailure }.exceptionOrNull()
+        assertEquals(PhraseError.DuplicateGroupName, (failure as? PhraseException)?.error)
+        assertEquals(1, groups().count { it.name == "并发组" })
+        assertEquals(3, groups().size)
+    }
+
+    /** 并发调用 ensureSeedGroups 时事务串行化保证只产生一个加密组与一个默认普通组。 */
+    @Test
+    fun concurrentSeedGroupsCreateExactlyOneEncryptedGroup() = runBlocking {
+        dao.yieldOnGetGroups = true
+
+        val results = listOf(
+            async(Dispatchers.Default) { runCatching { repository.ensureSeedGroups() } },
+            async(Dispatchers.Default) { runCatching { repository.ensureSeedGroups() } },
+        ).awaitAll()
+
+        assertTrue(results.all { it.isSuccess })
+        val list = groups()
+        assertEquals(listOf("常用语", "加密分组"), list.map { it.name })
+        assertEquals(1, list.count { it.encrypted })
     }
 
     /** searchPlainEntries 返回的是展示模型（不含密文字段），内容与标题与存储一致。 */
@@ -737,6 +963,12 @@ private class FakePhraseDao : PhraseDao {
     private val groupsFlow = MutableStateFlow<List<PhraseGroupEntity>>(emptyList())
     private val entriesFlow = MutableStateFlow<List<PhraseEntryEntity>>(emptyList())
 
+    /**
+     * 测试钩子：为 true 时 [getGroups] 在读取前 `yield()`，放大“读-判-写”竞态，
+     * 用于验证仓库把检查与写入放在同一事务执行器内。
+     */
+    var yieldOnGetGroups = false
+
     /** 按 DAO 查询排序生成分组快照：普通组在前，组内 sortOrder/id 升序。 */
     private fun sortedGroups(): List<PhraseGroupEntity> =
         groups.values.sortedWith(compareBy({ it.encrypted }, { it.sortOrder }, { it.id }))
@@ -754,8 +986,13 @@ private class FakePhraseDao : PhraseDao {
     /** 观察全部分组。 */
     override fun observeGroups(): Flow<List<PhraseGroupEntity>> = groupsFlow
 
-    /** 读取分组快照。 */
-    override suspend fun getGroups(): List<PhraseGroupEntity> = sortedGroups()
+    /** 读取分组快照；测试钩子开启时先让出执行权以放大并发竞态。 */
+    override suspend fun getGroups(): List<PhraseGroupEntity> {
+        if (yieldOnGetGroups) {
+            yield()
+        }
+        return sortedGroups()
+    }
 
     /** 按 id 读取分组。 */
     override suspend fun getGroup(id: Long): PhraseGroupEntity? = groups[id]
@@ -792,6 +1029,10 @@ private class FakePhraseDao : PhraseDao {
     /** 观察指定分组的原始条目。 */
     override fun observeEntriesRaw(groupId: Long): Flow<List<PhraseEntryEntity>> =
         entriesFlow.map { list -> list.filter { it.groupId == groupId } }
+
+    /** 一次性读取指定分组的原始条目快照。 */
+    override suspend fun getEntriesRaw(groupId: Long): List<PhraseEntryEntity> =
+        sortedEntries().filter { it.groupId == groupId }
 
     /** 按 id 读取条目。 */
     override suspend fun getEntry(id: Long): PhraseEntryEntity? = entries[id]

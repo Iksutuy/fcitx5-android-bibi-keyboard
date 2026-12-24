@@ -103,6 +103,18 @@ interface PhraseDao {
     fun observeEntriesRaw(groupId: Long): Flow<List<PhraseEntryEntity>>
 
     /**
+     * 一次性读取指定分组的原始条目（含密文），供 Repository 搜索前校验整组条目形态。
+     *
+     * @param groupId 分组主键。
+     * @return 按 `sortOrder ASC, id ASC` 排序的原始条目；分组不存在时返回空列表。
+     */
+    @Query(
+        "SELECT * FROM ${PhraseEntryEntity.TABLE_NAME} WHERE groupId = :groupId " +
+            "ORDER BY sortOrder ASC, id ASC"
+    )
+    suspend fun getEntriesRaw(groupId: Long): List<PhraseEntryEntity>
+
+    /**
      * 按主键读取原始条目。
      *
      * @param id 条目主键。
