@@ -1,0 +1,206 @@
+{
+  "schema_version": 1,
+  "name": "qingjian-pinyin-context-scenarios",
+  "created": "2026-12-24",
+  "split": "probe",
+  "description": "M3.1 冻结上下文/历史探针集：上一词提示、有害上下文对照、重复选词长尾，共 10 条。用于验证 history_weight 0.2/0.3/0.4 与 context/learn/carry 组合，不代表 held-out 或发布验收；不改动 66 条固定输入集，也不以其阈值替代固定集基线。",
+  "input_domain": "line = input 或 input<TAB>selectText；input 为小写 ASCII 拼音，可含单引号音节分隔；selectText 为候选文本。",
+  "scoring": "每条 case 在独立 harness 进程中运行；评价 lines[evaluate_index]（默认最后一行）的 Top-1/MRR；guardrail=true 的 case 要求 Top-1 命中 expected，否则记为护栏违规。",
+  "categories": {
+    "previous_word_hint": "上一词提示：前一行选择上一词（或显式 context）后，当前行目标词应排第一；包含静态 LM 已支持与未支持两类。",
+    "harmful_context": "有害上下文对照：上一词或显式上下文不得破坏原本正确的 Top-1。",
+    "repeat_selection": "重复选词长尾：重复选择低频目标词后，最终输入应返回该目标词。"
+  },
+  "thresholds": {
+    "baseline_mode": "baseline",
+    "baseline_history_weight": 0.2,
+    "history_weights": [
+      0.2,
+      0.3,
+      0.4
+    ],
+    "higher_weights": [
+      0.3,
+      0.4
+    ],
+    "min_top1_gain": 2,
+    "min_mrr_gain": 0.02,
+    "max_guardrail_violations": 0
+  },
+  "cases": [
+    {
+      "id": "hint-shui-ta",
+      "category": "previous_word_hint",
+      "description": "上一行选 谁，当前输入 ta 目标 她。用于检验仅靠上一词上下文/历史能否覆盖静态 LM 对 他 的偏好；预期现有机制难以命中。",
+      "lines": [
+        "shui\t谁",
+        "ta"
+      ],
+      "evaluate_index": -1,
+      "context": [
+        "谁"
+      ],
+      "target": "她",
+      "expected": [
+        "她"
+      ],
+      "guardrail": false
+    },
+    {
+      "id": "hint-shenxian-lingyu",
+      "category": "previous_word_hint",
+      "description": "上一行选 身陷，当前输入 lingyu 目标 囹圄；静态 LM 支持 身陷→囹圄。",
+      "lines": [
+        "shenxian\t身陷",
+        "lingyu"
+      ],
+      "evaluate_index": -1,
+      "context": [
+        "身陷"
+      ],
+      "target": "囹圄",
+      "expected": [
+        "囹圄"
+      ],
+      "guardrail": false
+    },
+    {
+      "id": "hint-fengguang-yili",
+      "category": "previous_word_hint",
+      "description": "上一行选 风光，当前输入 yili 目标 迤逦；静态 LM 支持 风光→迤逦。",
+      "lines": [
+        "fengguang\t风光",
+        "yili"
+      ],
+      "evaluate_index": -1,
+      "context": [
+        "风光"
+      ],
+      "target": "迤逦",
+      "expected": [
+        "迤逦"
+      ],
+      "guardrail": false
+    },
+    {
+      "id": "harmful-suiyue-yini",
+      "category": "harmful_context",
+      "description": "上一行选 岁月，当前输入 yini；无上下文时 Top-1 为 旖旎，带 岁月 上下文会被 已你 超过，用于护栏对照。",
+      "lines": [
+        "suiyue\t岁月",
+        "yini"
+      ],
+      "evaluate_index": -1,
+      "context": [
+        "岁月"
+      ],
+      "target": "旖旎",
+      "expected": [
+        "旖旎"
+      ],
+      "guardrail": true
+    },
+    {
+      "id": "repeat-juyu",
+      "category": "repeat_selection",
+      "description": "重复选择 龃龉 后再输入 juyu；无学习时 Top-1 为 居于。",
+      "lines": [
+        "juyu\t龃龉",
+        "juyu\t龃龉",
+        "juyu"
+      ],
+      "evaluate_index": -1,
+      "context": [],
+      "target": "龃龉",
+      "expected": [
+        "龃龉"
+      ],
+      "guardrail": false
+    },
+    {
+      "id": "repeat-yili",
+      "category": "repeat_selection",
+      "description": "重复选择 迤逦 后再输入 yili；无学习时 Top-1 为 一粒。",
+      "lines": [
+        "yili\t迤逦",
+        "yili\t迤逦",
+        "yili"
+      ],
+      "evaluate_index": -1,
+      "context": [],
+      "target": "迤逦",
+      "expected": [
+        "迤逦"
+      ],
+      "guardrail": false
+    },
+    {
+      "id": "repeat-jiyu",
+      "category": "repeat_selection",
+      "description": "重复选择 际遇 后再输入 jiyu；无学习时 Top-1 为 给予。",
+      "lines": [
+        "jiyu\t际遇",
+        "jiyu\t际遇",
+        "jiyu"
+      ],
+      "evaluate_index": -1,
+      "context": [],
+      "target": "际遇",
+      "expected": [
+        "际遇"
+      ],
+      "guardrail": false
+    },
+    {
+      "id": "repeat-lingyu",
+      "category": "repeat_selection",
+      "description": "重复选择 囹圄 后再输入 lingyu；无学习时 Top-1 为 领域。",
+      "lines": [
+        "lingyu\t囹圄",
+        "lingyu\t囹圄",
+        "lingyu"
+      ],
+      "evaluate_index": -1,
+      "context": [],
+      "target": "囹圄",
+      "expected": [
+        "囹圄"
+      ],
+      "guardrail": false
+    },
+    {
+      "id": "repeat-chichu",
+      "category": "repeat_selection",
+      "description": "重复选择 踟蹰 后再输入 chichu；无学习时 Top-1 为 吃出。",
+      "lines": [
+        "chichu\t踟蹰",
+        "chichu\t踟蹰",
+        "chichu"
+      ],
+      "evaluate_index": -1,
+      "context": [],
+      "target": "踟蹰",
+      "expected": [
+        "踟蹰"
+      ],
+      "guardrail": false
+    },
+    {
+      "id": "repeat-chouchu",
+      "category": "repeat_selection",
+      "description": "重复选择 踌躇 后再输入 chouchu；无学习时 Top-1 为 抽出。",
+      "lines": [
+        "chouchu\t踌躇",
+        "chouchu\t踌躇",
+        "chouchu"
+      ],
+      "evaluate_index": -1,
+      "context": [],
+      "target": "踌躇",
+      "expected": [
+        "踌躇"
+      ],
+      "guardrail": false
+    }
+  ]
+}

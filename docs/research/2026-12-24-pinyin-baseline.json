@@ -2,13 +2,13 @@
   "schema_version": 1,
   "name": "qingjian-pinyin-baseline",
   "created": "2026-12-24",
-  "branch": "feat/pinyin-0.4.5-m2",
-  "release_line": "0.4.3",
-  "description": "M2 host-harness baseline for the 66-case fixed input set after M2.1 opt-in memory and M2.2 two-edit/DeleteLetter, with PartialFinal off by default; default metrics unchanged.",
+  "branch": "feat/pinyin-0.4.6-m3",
+  "release_line": "0.4.5",
+  "description": "M3.1 host-harness baseline for the 66-case fixed input set after adding history-weight/context/learn/carry-context/user-dict CLI support; default metrics unchanged (SelectionMemory/TypoAliasMemory and TypoCorrectionTwoEdit remain off).",
   "git": {
-    "head": "19d9785b8ca2a16d158a52f2418fcadbbe7ce246",
-    "origin_master": "5095c6c5b159ee42c2d7a62cf453c4bc46fa2f0b",
-    "upstream_sync": "5095c6c5b159ee42c2d7a62cf453c4bc46fa2f0b",
+    "head": "255b9425082e8668bd4dd55fd1a6e146c59ea73e",
+    "origin_master": "8fa0bf4685b7e5da7f40cb6727b1a72a0fbee85f",
+    "upstream_sync": "8fa0bf4685b7e5da7f40cb6727b1a72a0fbee85f",
     "submodules": {
       "libime": {
         "path": "lib/libime/src/main/cpp/libime",
@@ -18,8 +18,8 @@
       },
       "fcitx5-chinese-addons": {
         "path": "lib/fcitx5-chinese-addons/src/main/cpp/fcitx5-chinese-addons",
-        "worktree_commit": "60089d88aa9d42261f11adc1462f5ddc1456af62",
-        "gitlink_commit": "60089d88aa9d42261f11adc1462f5ddc1456af62",
+        "worktree_commit": "082fbd455a48a84b71887b8f33e9b3b2c73bada4",
+        "gitlink_commit": "082fbd455a48a84b71887b8f33e9b3b2c73bada4",
         "fork_branch": "fcitx5-android-0.4.2",
         "note": "Includes the M1.2 typo ? comment marker; not used by the libime-only host harness."
       },
@@ -27,7 +27,7 @@
         "path": "lib/fcitx5/src/main/cpp/fcitx5",
         "worktree_commit": "1e00551899f9d0fa5418d899f468b6e421401adf",
         "gitlink_commit": "2ad804ce557cc65fdfc289ab3a1d1df3ff13b18e",
-        "note": "The host harness was built from the checked-out worktree commit 1e005518; the parent gitlink currently records 2ad804c."
+        "note": "The host harness was built from the checked-out worktree commit; the parent gitlink currently records 2ad804c."
       },
       "kenlm": {
         "path": "lib/libime/src/main/cpp/libime/src/libime/core/kenlm",
@@ -35,7 +35,8 @@
         "nested": true
       }
     },
-    "measured_on_commit": "19d9785b8ca2a16d158a52f2418fcadbbe7ce246"
+    "measured_on_commit": "255b9425082e8668bd4dd55fd1a6e146c59ea73e",
+    "upstream_master": "df8e03243e3f310645af55b111fa38c1c787a3b6"
   },
   "corpus": {
     "path": "docs/research/2026-12-23-pinyin-fixed-input-set.json",
@@ -83,14 +84,14 @@
   "harness": {
     "status": "rebuilt",
     "source": "scripts/pinyin_benchmark.py embedded HARNESS_SOURCE",
-    "embedded_source_sha256": "b31df68b0bc3a971baf7a759291adee345587e43b9efd12bda9b14e9d03332c3",
-    "built_source_sha256": "b31df68b0bc3a971baf7a759291adee345587e43b9efd12bda9b14e9d03332c3",
-    "binary_sha256": "616d68d391846970e84b1e0e9596394e19ef871b3bb12cdd5654bbede3b2fa6b",
-    "work_dir": "/tmp/qingjian-m2/harness-build",
-    "binary": "/tmp/qingjian-m2/harness-build/pinyin_harness",
-    "build_command": "python3 scripts/pinyin_benchmark.py build-harness --libime-prefix /tmp/qingjian-m2/native --fcitx-prefix /tmp/fcitx5-install --build-dir /tmp/qingjian-m2/harness-build",
+    "embedded_source_sha256": "4b92b0d3d5814a63dc897167b670bf11629235e705462c7ced43f4aeeeea1b14",
+    "built_source_sha256": "4b92b0d3d5814a63dc897167b670bf11629235e705462c7ced43f4aeeeea1b14",
+    "binary_sha256": "77a33b662da715fc7e7bcd45cbd1cb7e6cc05e80ebee46054dfb366789ca260c",
+    "work_dir": "/tmp/qingjian-m3/harness-build",
+    "binary": "/tmp/qingjian-m3/harness-build/pinyin_harness",
+    "build_command": "python3 scripts/pinyin_benchmark.py build-harness --libime-prefix /tmp/qingjian-m2/native --fcitx-prefix /tmp/fcitx5-install --build-dir /tmp/qingjian-m3/harness-build",
     "build_exit_code": 0,
-    "bootstrap_seconds": 153.0,
+    "bootstrap_seconds": null,
     "compiler": "g++ (Debian 14.2.0-19) 14.2.0",
     "cmake": "3.31.6",
     "ninja": "1.12.1",
@@ -114,97 +115,111 @@
       "max_candidates": 15,
       "selection_memory": false,
       "typo_alias_memory": false,
-      "typo_two_edit": false
+      "typo_two_edit": false,
+      "history_weight": 0.2,
+      "context_words": 0,
+      "learn": false,
+      "carry_context": false,
+      "user_dict": null
     },
     "observed_typo_flags": 7135233,
     "dict_load_ms": [
-      49.634,
-      50.035
+      162.455,
+      104.804
     ],
     "lm_load_ms": [
-      1.124,
-      1.131
+      1.13,
+      1.161
     ],
     "fuzzy_preset_cli": true,
     "memory_flags_cli": true,
-    "two_edit_flags_cli": true
+    "two_edit_flags_cli": true,
+    "prefix_reused": true,
+    "prefix_note": "Reused /tmp/qingjian-m2/native (libime) and /tmp/fcitx5-install (Fcitx5Utils); no bootstrap rerun for M3.1.",
+    "context_cli": true,
+    "learn_cli": true,
+    "carry_context_cli": true,
+    "user_dict_cli": true,
+    "history_weight_cli": true,
+    "bootstrap_skipped": true,
+    "bootstrap_note": "M3.1 reused the M2 native prefixes (/tmp/qingjian-m2/native, /tmp/fcitx5-install); bootstrap was not rerun."
   },
   "run": {
-    "command": "python3 scripts/pinyin_benchmark.py run --corpus docs/research/2026-12-23-pinyin-fixed-input-set.json --harness /tmp/qingjian-m2/harness-build/pinyin_harness --dict lib/fcitx5/src/main/cpp/prebuilt/libime/data/sc.dict --extra lib/fcitx5/src/main/cpp/prebuilt/chinese-addons-data/pinyin/chaizi.dict --extra lib/fcitx5/src/main/cpp/prebuilt/libime/data/extb.dict --extra app/src/main/assets/usr/share/fcitx5/pinyin/dictionaries/qingjian.dict --lm lib/fcitx5/src/main/cpp/prebuilt/libime/data/zh_CN.lm --results-out /tmp/qingjian-m2/bench/m22-default-results{1,2}.jsonl --json-out /tmp/qingjian-m2/bench/m22-default-report{1,2}.json",
+    "command": "python3 scripts/pinyin_benchmark.py run --corpus docs/research/2026-12-23-pinyin-fixed-input-set.json --harness /tmp/qingjian-m3/harness-build/pinyin_harness --dict lib/fcitx5/src/main/cpp/prebuilt/libime/data/sc.dict --extra lib/fcitx5/src/main/cpp/prebuilt/chinese-addons-data/pinyin/chaizi.dict --extra lib/fcitx5/src/main/cpp/prebuilt/libime/data/extb.dict --extra app/src/main/assets/usr/share/fcitx5/pinyin/dictionaries/qingjian.dict --lm lib/fcitx5/src/main/cpp/prebuilt/libime/data/zh_CN.lm --results-out /tmp/qingjian-m3/bench/m31-default-results{1,2}.jsonl --json-out /tmp/qingjian-m3/bench/m31-default-report{1,2}.json",
     "runs": [
       {
         "run": 1,
         "exit_code": 0,
-        "results_jsonl": "/tmp/qingjian-m2/bench/m22-default-results1.jsonl",
-        "results_sha256": "9499c2959302b1c65d69a106d09b5978283c729db23cb33f56805add198ab3b5",
-        "report_json": "/tmp/qingjian-m2/bench/m22-default-report1.json",
-        "report_sha256": "41f87c4c7cb37297fcff02adfc6779bf695111a74623e39d371d3b45128f41dc",
+        "results_jsonl": "/tmp/qingjian-m3/bench/m31-default-results1.jsonl",
+        "results_sha256": "65e4f52ce1d1a07eae32e7b24ac2d737ddd01032af1166c7822d0d15ff78e94e",
+        "report_json": "/tmp/qingjian-m3/bench/m31-default-report1.json",
+        "report_sha256": "622ff6d5dc7762d918a831241e8f74f66bb3daa037f46a9d66db60a946684035",
         "latency": {
           "final_key_ms": {
             "n": 66,
-            "p50": 4.023,
-            "p95": 7.104,
-            "mean": 4.274,
-            "max": 9.921
+            "p50": 11.543,
+            "p95": 17.946,
+            "mean": 11.155,
+            "max": 23.236
           },
           "candidate_list_ms": {
             "n": 66,
-            "p50": 0.004,
-            "p95": 0.004,
-            "mean": 0.004,
-            "max": 0.01
+            "p50": 0.005,
+            "p95": 0.008,
+            "mean": 0.005,
+            "max": 0.012
           },
           "final_response_ms": {
             "n": 66,
-            "p50": 4.027,
-            "p95": 7.108,
-            "mean": 4.278,
-            "max": 9.931
+            "p50": 11.549,
+            "p95": 17.951,
+            "mean": 11.16,
+            "max": 23.242
           },
           "typing_total_ms": {
             "n": 66,
-            "p50": 23.932,
-            "p95": 57.14,
-            "mean": 28.675,
-            "max": 98.661
+            "p50": 66.528,
+            "p95": 147.625,
+            "mean": 77.35,
+            "max": 351.236
           }
         }
       },
       {
         "run": 2,
         "exit_code": 0,
-        "results_jsonl": "/tmp/qingjian-m2/bench/m22-default-results2.jsonl",
-        "results_sha256": "5f711e9ecbf300c3e9ec3d75d8251257d60ef7355a9cdbe6e890a58e76f8e8a7",
-        "report_json": "/tmp/qingjian-m2/bench/m22-default-report2.json",
-        "report_sha256": "5a4d10b54cd9192b36652d6c40b74fec2057757125c51f5391fd164b4e8e3392",
+        "results_jsonl": "/tmp/qingjian-m3/bench/m31-default-results2.jsonl",
+        "results_sha256": "db907dd3556805661c6c145b2a2b32f90943d726b3d53d17857daec6244d8c18",
+        "report_json": "/tmp/qingjian-m3/bench/m31-default-report2.json",
+        "report_sha256": "406c88099002f5ee266368b98e3f23193b80c1484c9522e231e861198968a85c",
         "latency": {
           "final_key_ms": {
             "n": 66,
-            "p50": 4.324,
-            "p95": 7.473,
-            "mean": 4.302,
-            "max": 8.022
+            "p50": 9.602,
+            "p95": 16.852,
+            "mean": 9.721,
+            "max": 17.661
           },
           "candidate_list_ms": {
             "n": 66,
-            "p50": 0.004,
-            "p95": 0.005,
-            "mean": 0.004,
-            "max": 0.01
+            "p50": 0.005,
+            "p95": 0.008,
+            "mean": 0.005,
+            "max": 0.012
           },
           "final_response_ms": {
             "n": 66,
-            "p50": 4.329,
-            "p95": 7.477,
-            "mean": 4.306,
-            "max": 8.027
+            "p50": 9.607,
+            "p95": 16.859,
+            "mean": 9.726,
+            "max": 17.666
           },
           "typing_total_ms": {
             "n": 66,
-            "p50": 24.875,
-            "p95": 57.093,
-            "mean": 29.007,
-            "max": 99.638
+            "p50": 54.874,
+            "p95": 136.155,
+            "mean": 66.99,
+            "max": 235.459
           }
         }
       }
@@ -271,10 +286,10 @@
           "violation": false,
           "violation_reasons": [],
           "latency": {
-            "final_key_ms": 4.59446,
-            "candidate_list_ms": 0.003799,
-            "final_response_ms": 4.59826,
-            "typing_total_ms": 22.374
+            "final_key_ms": 13.1533,
+            "candidate_list_ms": 0.004517,
+            "final_response_ms": 13.1578,
+            "typing_total_ms": 82.7017
           }
         },
         {
@@ -298,10 +313,10 @@
           "violation": false,
           "violation_reasons": [],
           "latency": {
-            "final_key_ms": 3.47833,
-            "candidate_list_ms": 0.003353,
-            "final_response_ms": 3.48168,
-            "typing_total_ms": 16.0433
+            "final_key_ms": 9.96354,
+            "candidate_list_ms": 0.004612,
+            "final_response_ms": 9.96815,
+            "typing_total_ms": 55.6516
           }
         },
         {
@@ -325,10 +340,10 @@
           "violation": false,
           "violation_reasons": [],
           "latency": {
-            "final_key_ms": 3.16802,
-            "candidate_list_ms": 0.003188,
-            "final_response_ms": 3.17121,
-            "typing_total_ms": 12.5696
+            "final_key_ms": 15.7297,
+            "candidate_list_ms": 0.006387,
+            "final_response_ms": 15.7361,
+            "typing_total_ms": 46.6703
           }
         },
         {
@@ -352,10 +367,10 @@
           "violation": false,
           "violation_reasons": [],
           "latency": {
-            "final_key_ms": 3.63987,
-            "candidate_list_ms": 0.003331,
-            "final_response_ms": 3.6432,
-            "typing_total_ms": 11.4637
+            "final_key_ms": 16.1348,
+            "candidate_list_ms": 0.004785,
+            "final_response_ms": 16.1395,
+            "typing_total_ms": 40.0048
           }
         },
         {
@@ -379,10 +394,10 @@
           "violation": false,
           "violation_reasons": [],
           "latency": {
-            "final_key_ms": 1.6451,
-            "candidate_list_ms": 0.003343,
-            "final_response_ms": 1.64845,
-            "typing_total_ms": 15.1693
+            "final_key_ms": 8.00855,
+            "candidate_list_ms": 0.004303,
+            "final_response_ms": 8.01285,
+            "typing_total_ms": 51.5627
           }
         },
         {
@@ -415,10 +430,10 @@
           "violation": false,
           "violation_reasons": [],
           "latency": {
-            "final_key_ms": 5.31572,
-            "candidate_list_ms": 0.003411,
-            "final_response_ms": 5.31913,
-            "typing_total_ms": 16.9379
+            "final_key_ms": 18.0625,
+            "candidate_list_ms": 0.004266,
+            "final_response_ms": 18.0667,
+            "typing_total_ms": 59.5386
           }
         },
         {
@@ -442,10 +457,10 @@
           "violation": false,
           "violation_reasons": [],
           "latency": {
-            "final_key_ms": 1.61147,
-            "candidate_list_ms": 0.003431,
-            "final_response_ms": 1.6149,
-            "typing_total_ms": 14.1629
+            "final_key_ms": 1.76215,
+            "candidate_list_ms": 0.004476,
+            "final_response_ms": 1.76662,
+            "typing_total_ms": 33.5345
           }
         }
       ]
@@ -718,5 +733,696 @@
         ]
       }
     }
+  },
+  "updated": "2026-12-24",
+  "history_weight_sweep": {
+    "weights": [
+      0.2,
+      0.3,
+      0.4
+    ],
+    "command": "python3 scripts/pinyin_benchmark.py run --corpus docs/research/2026-12-23-pinyin-fixed-input-set.json --harness /tmp/qingjian-m3/harness-build/pinyin_harness --dict lib/fcitx5/src/main/cpp/prebuilt/libime/data/sc.dict --extra lib/fcitx5/src/main/cpp/prebuilt/chinese-addons-data/pinyin/chaizi.dict --extra lib/fcitx5/src/main/cpp/prebuilt/libime/data/extb.dict --extra app/src/main/assets/usr/share/fcitx5/pinyin/dictionaries/qingjian.dict --lm lib/fcitx5/src/main/cpp/prebuilt/libime/data/zh_CN.lm --history-weight {0.2,0.3,0.4} --results-out /tmp/qingjian-m3/bench/m31-w{0.2,0.3,0.4}-results.jsonl --json-out /tmp/qingjian-m3/bench/m31-w{0.2,0.3,0.4}-report.json",
+    "runs": [
+      {
+        "weight": 0.2,
+        "exit_code": 0,
+        "results_jsonl": "/tmp/qingjian-m3/bench/m31-w0.2-results.jsonl",
+        "results_sha256": "159d1cb00f0acf500446657c64935f8368c19597befbd78f2df2f7f86e85dd55",
+        "report_json": "/tmp/qingjian-m3/bench/m31-w0.2-report.json",
+        "report_sha256": "90dccf301858cbab6faf28e1e33e6987dbfa2a346f7f30bcf0eaf2cc9a33e48a",
+        "metrics": {
+          "overall": {
+            "cases": 66,
+            "top1_hits": 55,
+            "top1_rate": 0.8333333333333334,
+            "top5_hits": 58,
+            "top5_rate": 0.8787878787878788,
+            "mrr": 0.8535353535353536,
+            "mrr_at_5": 0.8535353535353536
+          },
+          "guardrails": {
+            "total": 7,
+            "violation_count": 0,
+            "violation_rate": 0.0,
+            "violations": [],
+            "cases": [
+              {
+                "id": "negative-jinni",
+                "input": "jinni",
+                "category": "negative",
+                "expected": [
+                  "金妮"
+                ],
+                "must_not_miscorrect": true,
+                "top1": "金妮",
+                "rank": 1,
+                "candidates_top5": [
+                  "金妮",
+                  "金泥",
+                  "金猊",
+                  "进你",
+                  "斤呢"
+                ],
+                "forbidden_hits": [],
+                "violation": false,
+                "violation_reasons": [],
+                "latency": {
+                  "final_key_ms": 14.4433,
+                  "candidate_list_ms": 0.005018,
+                  "final_response_ms": 14.4483,
+                  "typing_total_ms": 81.2136
+                }
+              },
+              {
+                "id": "negative-fannao",
+                "input": "fannao",
+                "category": "negative",
+                "expected": [
+                  "烦恼"
+                ],
+                "must_not_miscorrect": true,
+                "top1": "烦恼",
+                "rank": 1,
+                "candidates_top5": [
+                  "烦恼",
+                  "繁闹",
+                  "反",
+                  "饭",
+                  "番"
+                ],
+                "forbidden_hits": [],
+                "violation": false,
+                "violation_reasons": [],
+                "latency": {
+                  "final_key_ms": 10.9744,
+                  "candidate_list_ms": 0.004239,
+                  "final_response_ms": 10.9787,
+                  "typing_total_ms": 55.7467
+                }
+              },
+              {
+                "id": "negative-nhao",
+                "input": "nhao",
+                "category": "negative",
+                "expected": [
+                  "你好"
+                ],
+                "must_not_miscorrect": true,
+                "top1": "你好",
+                "rank": 1,
+                "candidates_top5": [
+                  "你好",
+                  "能耗",
+                  "能好",
+                  "年号",
+                  "弄好"
+                ],
+                "forbidden_hits": [],
+                "violation": false,
+                "violation_reasons": [],
+                "latency": {
+                  "final_key_ms": 8.64753,
+                  "candidate_list_ms": 0.004495,
+                  "final_response_ms": 8.65203,
+                  "typing_total_ms": 41.1895
+                }
+              },
+              {
+                "id": "negative-womend",
+                "input": "womend",
+                "category": "negative",
+                "expected": [
+                  "我们的"
+                ],
+                "must_not_miscorrect": true,
+                "top1": "我们的",
+                "rank": 1,
+                "candidates_top5": [
+                  "我们的",
+                  "我们都",
+                  "我们对",
+                  "我们等",
+                  "我们到"
+                ],
+                "forbidden_hits": [],
+                "violation": false,
+                "violation_reasons": [],
+                "latency": {
+                  "final_key_ms": 10.4033,
+                  "candidate_list_ms": 0.00438,
+                  "final_response_ms": 10.4077,
+                  "typing_total_ms": 36.2028
+                }
+              },
+              {
+                "id": "negative-shabi",
+                "input": "shabi",
+                "category": "negative",
+                "expected": [
+                  "傻逼"
+                ],
+                "must_not_miscorrect": true,
+                "top1": "傻逼",
+                "rank": 1,
+                "candidates_top5": [
+                  "傻逼",
+                  "煞笔",
+                  "傻比",
+                  "傻屄",
+                  "杀"
+                ],
+                "forbidden_hits": [],
+                "violation": false,
+                "violation_reasons": [],
+                "latency": {
+                  "final_key_ms": 7.87539,
+                  "candidate_list_ms": 0.004584,
+                  "final_response_ms": 7.87997,
+                  "typing_total_ms": 54.3713
+                }
+              },
+              {
+                "id": "negative-xian",
+                "input": "xian",
+                "category": "negative",
+                "expected": [
+                  "先",
+                  "现",
+                  "线",
+                  "县",
+                  "见",
+                  "显",
+                  "闲",
+                  "险",
+                  "贤",
+                  "限"
+                ],
+                "must_not_miscorrect": true,
+                "top1": "见",
+                "rank": 1,
+                "candidates_top5": [
+                  "见",
+                  "先",
+                  "县",
+                  "现",
+                  "线"
+                ],
+                "forbidden_hits": [],
+                "violation": false,
+                "violation_reasons": [],
+                "latency": {
+                  "final_key_ms": 21.106,
+                  "candidate_list_ms": 0.004912,
+                  "final_response_ms": 21.1109,
+                  "typing_total_ms": 58.2589
+                }
+              },
+              {
+                "id": "negative-xian-apostrophe",
+                "input": "xi'an",
+                "category": "negative",
+                "expected": [
+                  "西安"
+                ],
+                "must_not_miscorrect": true,
+                "top1": "西安",
+                "rank": 1,
+                "candidates_top5": [
+                  "西安",
+                  "西岸",
+                  "锡安",
+                  "醯胺",
+                  "系"
+                ],
+                "forbidden_hits": [],
+                "violation": false,
+                "violation_reasons": [],
+                "latency": {
+                  "final_key_ms": 7.32819,
+                  "candidate_list_ms": 0.004472,
+                  "final_response_ms": 7.33266,
+                  "typing_total_ms": 51.4078
+                }
+              }
+            ]
+          }
+        }
+      },
+      {
+        "weight": 0.3,
+        "exit_code": 0,
+        "results_jsonl": "/tmp/qingjian-m3/bench/m31-w0.3-results.jsonl",
+        "results_sha256": "91b818b724ba59c95425959e44ae5fa85c83cf214cb81af52c2ba14fd2748506",
+        "report_json": "/tmp/qingjian-m3/bench/m31-w0.3-report.json",
+        "report_sha256": "fa036ec421ce9f121f20849f8432e38a208cfe8e861211dc58a87f25c4c23b88",
+        "metrics": {
+          "overall": {
+            "cases": 66,
+            "top1_hits": 55,
+            "top1_rate": 0.8333333333333334,
+            "top5_hits": 58,
+            "top5_rate": 0.8787878787878788,
+            "mrr": 0.8535353535353536,
+            "mrr_at_5": 0.8535353535353536
+          },
+          "guardrails": {
+            "total": 7,
+            "violation_count": 0,
+            "violation_rate": 0.0,
+            "violations": [],
+            "cases": [
+              {
+                "id": "negative-jinni",
+                "input": "jinni",
+                "category": "negative",
+                "expected": [
+                  "金妮"
+                ],
+                "must_not_miscorrect": true,
+                "top1": "金妮",
+                "rank": 1,
+                "candidates_top5": [
+                  "金妮",
+                  "金泥",
+                  "金猊",
+                  "进你",
+                  "斤呢"
+                ],
+                "forbidden_hits": [],
+                "violation": false,
+                "violation_reasons": [],
+                "latency": {
+                  "final_key_ms": 11.6301,
+                  "candidate_list_ms": 0.004941,
+                  "final_response_ms": 11.635,
+                  "typing_total_ms": 53.4201
+                }
+              },
+              {
+                "id": "negative-fannao",
+                "input": "fannao",
+                "category": "negative",
+                "expected": [
+                  "烦恼"
+                ],
+                "must_not_miscorrect": true,
+                "top1": "烦恼",
+                "rank": 1,
+                "candidates_top5": [
+                  "烦恼",
+                  "繁闹",
+                  "反",
+                  "饭",
+                  "番"
+                ],
+                "forbidden_hits": [],
+                "violation": false,
+                "violation_reasons": [],
+                "latency": {
+                  "final_key_ms": 9.91856,
+                  "candidate_list_ms": 0.004661,
+                  "final_response_ms": 9.92322,
+                  "typing_total_ms": 37.7823
+                }
+              },
+              {
+                "id": "negative-nhao",
+                "input": "nhao",
+                "category": "negative",
+                "expected": [
+                  "你好"
+                ],
+                "must_not_miscorrect": true,
+                "top1": "你好",
+                "rank": 1,
+                "candidates_top5": [
+                  "你好",
+                  "能耗",
+                  "能好",
+                  "年号",
+                  "弄好"
+                ],
+                "forbidden_hits": [],
+                "violation": false,
+                "violation_reasons": [],
+                "latency": {
+                  "final_key_ms": 8.577,
+                  "candidate_list_ms": 0.008949,
+                  "final_response_ms": 8.58595,
+                  "typing_total_ms": 28.4926
+                }
+              },
+              {
+                "id": "negative-womend",
+                "input": "womend",
+                "category": "negative",
+                "expected": [
+                  "我们的"
+                ],
+                "must_not_miscorrect": true,
+                "top1": "我们的",
+                "rank": 1,
+                "candidates_top5": [
+                  "我们的",
+                  "我们都",
+                  "我们对",
+                  "我们等",
+                  "我们到"
+                ],
+                "forbidden_hits": [],
+                "violation": false,
+                "violation_reasons": [],
+                "latency": {
+                  "final_key_ms": 8.05272,
+                  "candidate_list_ms": 0.00449,
+                  "final_response_ms": 8.05721,
+                  "typing_total_ms": 26.8119
+                }
+              },
+              {
+                "id": "negative-shabi",
+                "input": "shabi",
+                "category": "negative",
+                "expected": [
+                  "傻逼"
+                ],
+                "must_not_miscorrect": true,
+                "top1": "傻逼",
+                "rank": 1,
+                "candidates_top5": [
+                  "傻逼",
+                  "煞笔",
+                  "傻比",
+                  "傻屄",
+                  "杀"
+                ],
+                "forbidden_hits": [],
+                "violation": false,
+                "violation_reasons": [],
+                "latency": {
+                  "final_key_ms": 1.80632,
+                  "candidate_list_ms": 0.004437,
+                  "final_response_ms": 1.81076,
+                  "typing_total_ms": 34.3291
+                }
+              },
+              {
+                "id": "negative-xian",
+                "input": "xian",
+                "category": "negative",
+                "expected": [
+                  "先",
+                  "现",
+                  "线",
+                  "县",
+                  "见",
+                  "显",
+                  "闲",
+                  "险",
+                  "贤",
+                  "限"
+                ],
+                "must_not_miscorrect": true,
+                "top1": "见",
+                "rank": 1,
+                "candidates_top5": [
+                  "见",
+                  "先",
+                  "县",
+                  "现",
+                  "线"
+                ],
+                "forbidden_hits": [],
+                "violation": false,
+                "violation_reasons": [],
+                "latency": {
+                  "final_key_ms": 11.4426,
+                  "candidate_list_ms": 0.004274,
+                  "final_response_ms": 11.4469,
+                  "typing_total_ms": 36.5156
+                }
+              },
+              {
+                "id": "negative-xian-apostrophe",
+                "input": "xi'an",
+                "category": "negative",
+                "expected": [
+                  "西安"
+                ],
+                "must_not_miscorrect": true,
+                "top1": "西安",
+                "rank": 1,
+                "candidates_top5": [
+                  "西安",
+                  "西岸",
+                  "锡安",
+                  "醯胺",
+                  "系"
+                ],
+                "forbidden_hits": [],
+                "violation": false,
+                "violation_reasons": [],
+                "latency": {
+                  "final_key_ms": 4.8714,
+                  "candidate_list_ms": 0.004282,
+                  "final_response_ms": 4.87568,
+                  "typing_total_ms": 34.9148
+                }
+              }
+            ]
+          }
+        }
+      },
+      {
+        "weight": 0.4,
+        "exit_code": 0,
+        "results_jsonl": "/tmp/qingjian-m3/bench/m31-w0.4-results.jsonl",
+        "results_sha256": "01f3eccca57c7a04b3572706a811b46395e9ceef1bdbf34ca8f89734ae6dc61a",
+        "report_json": "/tmp/qingjian-m3/bench/m31-w0.4-report.json",
+        "report_sha256": "0bf2a820443c73365004d75bd5d80a9d153e6bde3566cd088a144f604e54d385",
+        "metrics": {
+          "overall": {
+            "cases": 66,
+            "top1_hits": 55,
+            "top1_rate": 0.8333333333333334,
+            "top5_hits": 58,
+            "top5_rate": 0.8787878787878788,
+            "mrr": 0.8535353535353536,
+            "mrr_at_5": 0.8535353535353536
+          },
+          "guardrails": {
+            "total": 7,
+            "violation_count": 0,
+            "violation_rate": 0.0,
+            "violations": [],
+            "cases": [
+              {
+                "id": "negative-jinni",
+                "input": "jinni",
+                "category": "negative",
+                "expected": [
+                  "金妮"
+                ],
+                "must_not_miscorrect": true,
+                "top1": "金妮",
+                "rank": 1,
+                "candidates_top5": [
+                  "金妮",
+                  "金泥",
+                  "金猊",
+                  "进你",
+                  "斤呢"
+                ],
+                "forbidden_hits": [],
+                "violation": false,
+                "violation_reasons": [],
+                "latency": {
+                  "final_key_ms": 10.3257,
+                  "candidate_list_ms": 0.004593,
+                  "final_response_ms": 10.3303,
+                  "typing_total_ms": 49.9105
+                }
+              },
+              {
+                "id": "negative-fannao",
+                "input": "fannao",
+                "category": "negative",
+                "expected": [
+                  "烦恼"
+                ],
+                "must_not_miscorrect": true,
+                "top1": "烦恼",
+                "rank": 1,
+                "candidates_top5": [
+                  "烦恼",
+                  "繁闹",
+                  "反",
+                  "饭",
+                  "番"
+                ],
+                "forbidden_hits": [],
+                "violation": false,
+                "violation_reasons": [],
+                "latency": {
+                  "final_key_ms": 6.82071,
+                  "candidate_list_ms": 0.004678,
+                  "final_response_ms": 6.82538,
+                  "typing_total_ms": 33.7629
+                }
+              },
+              {
+                "id": "negative-nhao",
+                "input": "nhao",
+                "category": "negative",
+                "expected": [
+                  "你好"
+                ],
+                "must_not_miscorrect": true,
+                "top1": "你好",
+                "rank": 1,
+                "candidates_top5": [
+                  "你好",
+                  "能耗",
+                  "能好",
+                  "年号",
+                  "弄好"
+                ],
+                "forbidden_hits": [],
+                "violation": false,
+                "violation_reasons": [],
+                "latency": {
+                  "final_key_ms": 6.58589,
+                  "candidate_list_ms": 0.004408,
+                  "final_response_ms": 6.5903,
+                  "typing_total_ms": 28.5689
+                }
+              },
+              {
+                "id": "negative-womend",
+                "input": "womend",
+                "category": "negative",
+                "expected": [
+                  "我们的"
+                ],
+                "must_not_miscorrect": true,
+                "top1": "我们的",
+                "rank": 1,
+                "candidates_top5": [
+                  "我们的",
+                  "我们都",
+                  "我们对",
+                  "我们到",
+                  "我们等"
+                ],
+                "forbidden_hits": [],
+                "violation": false,
+                "violation_reasons": [],
+                "latency": {
+                  "final_key_ms": 7.37392,
+                  "candidate_list_ms": 0.00465,
+                  "final_response_ms": 7.37857,
+                  "typing_total_ms": 24.5239
+                }
+              },
+              {
+                "id": "negative-shabi",
+                "input": "shabi",
+                "category": "negative",
+                "expected": [
+                  "傻逼"
+                ],
+                "must_not_miscorrect": true,
+                "top1": "傻逼",
+                "rank": 1,
+                "candidates_top5": [
+                  "傻逼",
+                  "煞笔",
+                  "傻比",
+                  "傻屄",
+                  "杀"
+                ],
+                "forbidden_hits": [],
+                "violation": false,
+                "violation_reasons": [],
+                "latency": {
+                  "final_key_ms": 5.16189,
+                  "candidate_list_ms": 0.00448,
+                  "final_response_ms": 5.16637,
+                  "typing_total_ms": 36.3577
+                }
+              },
+              {
+                "id": "negative-xian",
+                "input": "xian",
+                "category": "negative",
+                "expected": [
+                  "先",
+                  "现",
+                  "线",
+                  "县",
+                  "见",
+                  "显",
+                  "闲",
+                  "险",
+                  "贤",
+                  "限"
+                ],
+                "must_not_miscorrect": true,
+                "top1": "见",
+                "rank": 1,
+                "candidates_top5": [
+                  "见",
+                  "先",
+                  "县",
+                  "现",
+                  "线"
+                ],
+                "forbidden_hits": [],
+                "violation": false,
+                "violation_reasons": [],
+                "latency": {
+                  "final_key_ms": 10.6099,
+                  "candidate_list_ms": 0.004821,
+                  "final_response_ms": 10.6147,
+                  "typing_total_ms": 47.7488
+                }
+              },
+              {
+                "id": "negative-xian-apostrophe",
+                "input": "xi'an",
+                "category": "negative",
+                "expected": [
+                  "西安"
+                ],
+                "must_not_miscorrect": true,
+                "top1": "西安",
+                "rank": 1,
+                "candidates_top5": [
+                  "西安",
+                  "西岸",
+                  "锡安",
+                  "醯胺",
+                  "系"
+                ],
+                "forbidden_hits": [],
+                "violation": false,
+                "violation_reasons": [],
+                "latency": {
+                  "final_key_ms": 5.84451,
+                  "candidate_list_ms": 0.004813,
+                  "final_response_ms": 5.84933,
+                  "typing_total_ms": 49.8074
+                }
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "candidate_order_notes": [
+      "0.2/0.3/0.4 的 Top-1 55/66、Top-5 58/66、MRR 0.8535 与护栏 0 完全一致。",
+      "0.3/0.4 仅改变低排名候选顺序：例如 nihooma 第 2/3 名、jintian 与 jintiann 第 8 名之后、beijin、dinwei、sijie、lengli、womend、zhongdengqiangdu；Top-1/Top-5/MRR 不变。",
+      "低排名生僻候选存在运行间顺序抖动（sijie、lengli、womend），与历史权重变化叠加；指标与护栏不受影响。"
+    ]
   }
 }

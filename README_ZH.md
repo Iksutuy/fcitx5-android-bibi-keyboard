@@ -29,6 +29,14 @@
 
 本分支只维护 GitHub Release 产物。请使用上方链接下载；不支持本地构建的未签名 Release。
 
+## 拼音 0.4.6
+
+- opt-in 学习记忆：`SelectionMemory` 与 `TypoAliasMemory`（默认关闭）记录重复选择/纠错；Android 备份排除四类学习文件，词典页提供独立“清除学习数据”入口。
+- 实验性纠错：单编辑 `DeleteLetter` 随 `TypoCorrection` 开启；`TypoCorrectionTwoEdit` 为 opt-in（默认关闭），启用后可得到 `nnihooma → 你好吗`、`shhangnni → 上你`。默认固定集保持 Top-1 55/66、Top-5 58/66、MRR 0.8535、护栏 0。
+- opt-in 英文透传：`EnglishPassthrough`（默认关闭）仅对非完整拼音音节序列的纯小写 ASCII，精确命中英文词典时置 Top-1（如 `hello`、`ok`、`thanks`）；任意 ASCII 仍使用 `keyboard-us`，不支持中英混输。
+- 上下文/历史实验：冻结探针与 harness A/B 显示 0.3/0.4 权重无增量收益，context/carry 模式会触发护栏回退；**新增 HistoryWeight hook/配置判定为 No-Go**，保留现有 history/context 行为。
+- 私有 30 条 held-out 验收延后到维护者提供私有集；不提交伪造 held-out。见 [held-out 状态](docs/research/2026-12-24-pinyin-m3.3-heldout.md)。
+
 ## 拼音 0.4.4
 
 - 拼音模糊设置新增区域预设（[实测结果](docs/research/2026-12-24-pinyin-fuzzy-presets.md)）：川渝/两湖/江浙沪/闽台/广东。预设只覆盖 10 个区域开关，不动 `L_R`、`U_OU`、`V_U` 及非区域选项；提供“自定义”和“清除区域模糊音”，默认配置不变。由于 `L_N` 本身是模糊音，包含它的预设会让部分精确输入的排序变化（例如 `jinni` → 经历、`nhao` → 良好），这是用户主动启用预设后的预期取舍，不影响默认模式。
