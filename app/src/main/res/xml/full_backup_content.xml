@@ -12,4 +12,40 @@
     <exclude
         domain="file"
         path="README.md" />
+    <exclude
+        domain="external"
+        path="data/pinyin/user.dict" />
+    <exclude
+        domain="external"
+        path="data/pinyin/user.history" />
+    <exclude
+        domain="external"
+        path="data/pinyin/user.selection" />
+    <exclude
+        domain="external"
+        path="data/pinyin/user.typo_alias" />
+    <exclude
+        domain="file"
+        path="data/pinyin/user.dict" />
+    <exclude
+        domain="file"
+        path="data/pinyin/user.history" />
+    <exclude
+        domain="file"
+        path="data/pinyin/user.selection" />
+    <exclude
+        domain="file"
+        path="data/pinyin/user.typo_alias" />
+    <exclude
+        domain="device_file"
+        path="data/pinyin/user.dict" />
+    <exclude
+        domain="device_file"
+        path="data/pinyin/user.history" />
+    <exclude
+        domain="device_file"
+        path="data/pinyin/user.selection" />
+    <exclude
+        domain="device_file"
+        path="data/pinyin/user.typo_alias" />
 </full-backup-content>

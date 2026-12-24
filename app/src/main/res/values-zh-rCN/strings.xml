@@ -373,4 +373,9 @@
     <string name="fuzzy_preset_jiangzhehu">江浙沪</string>
     <string name="fuzzy_preset_mintai">闽台</string>
     <string name="fuzzy_preset_guangdong">广东</string>
+    <string name="pinyin_clear_learning_data">清除学习数据</string>
+    <string name="pinyin_clear_learning_data_confirm_title">清除学习数据？</string>
+    <string name="pinyin_clear_learning_data_confirm_message">将清除已学习的用户词典、词频历史、选择记忆和错音别名记忆，且无法恢复。</string>
+    <string name="pinyin_clear_learning_data_done">学习数据已清除</string>
+    <string name="pinyin_clear_learning_data_failed">清除学习数据失败</string>
 </resources>

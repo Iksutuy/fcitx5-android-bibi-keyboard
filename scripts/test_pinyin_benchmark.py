@@ -926,6 +926,215 @@ for line in sys.stdin.read().splitlines()[:1]:
         with self.assertRaises(SystemExit):
             parser.parse_args([*base, "--typo", "bogus"])
 
+    def test_harness_arguments_include_typo_two_edit_switch(self):
+        parser = bench.build_parser()
+        base = ["run", "--harness", "h", "--dict", "d", "--lm", "l"]
+        default_cmd = bench.harness_arguments(parser.parse_args(base))
+        self.assertNotIn("--typo-two-edit", default_cmd)
+
+        cmd = bench.harness_arguments(parser.parse_args([*base, "--typo-two-edit"]))
+        self.assertIn("--typo-two-edit", cmd)
+
+        scenario_args = parser.parse_args(
+            [
+                "scenario",
+                "--harness",
+                "h",
+                "--dict",
+                "d",
+                "--lm",
+                "l",
+                "--scenario-file",
+                "s.tsv",
+                "--typo-two-edit",
+            ]
+        )
+        self.assertIn("--typo-two-edit", bench.harness_arguments(scenario_args))
+
+        self.assertIn("--typo-two-edit", bench.HARNESS_SOURCE)
+        self.assertIn("PinyinFuzzyFlag::TypoCorrectionTwoEdit", bench.HARNESS_SOURCE)
+        self.assertIn(
+            "ime.fuzzyFlags().test(PinyinFuzzyFlag::TypoCorrectionTwoEdit)",
+            bench.HARNESS_SOURCE,
+        )
+
+
+class MemoryScenarioTests(unittest.TestCase):
+    def parse_run_args(self, *extra):
+        parser = bench.build_parser()
+        argv = [
+            "run",
+            "--harness",
+            "harness",
+            "--dict",
+            "sc.dict",
+            "--lm",
+            "zh_CN.lm",
+            *extra,
+        ]
+        return parser.parse_args(argv)
+
+    def test_memory_flags_default_off_and_opt_in(self):
+        default_args = self.parse_run_args()
+        self.assertEqual(
+            bench.harness_arguments(default_args),
+            [
+                "--dict",
+                "sc.dict",
+                "--lm",
+                "zh_CN.lm",
+                "--fuzzy",
+                "default",
+                "--correction",
+                "qwerty",
+                "--typo",
+                "default",
+                "--nbest",
+                "2",
+                "--word-limit",
+                "15",
+                "--long-word-limit",
+                "4",
+                "--max-candidates",
+                "15",
+            ],
+        )
+        enabled = self.parse_run_args(
+            "--selection-memory", "--typo-alias-memory"
+        )
+        harness_args = bench.harness_arguments(enabled)
+        self.assertIn("--selection-memory", harness_args)
+        self.assertIn("--typo-alias-memory", harness_args)
+
+    def test_parse_scenario_allows_repeated_inputs_and_validates_fields(self):
+        records = bench.parse_scenario_text(
+            '{"input":"kaifa","candidates":["开发","楷法"],"selected":"楷法",'
+            '"selection_found":true,"learned":true,"scores":[-12.1,-6.1]}\n'
+            '{"input":"kaifa","candidates":["开发","楷法"],"selected":"开法",'
+            '"selection_found":true,"learned":true}\n'
+            '{"input":"kaifa","candidates":["开发","开法"]}\n'
+        )
+        self.assertEqual(len(records), 3)
+        self.assertTrue(records[0]["learned"])
+        self.assertEqual(records[0]["scores"], [-12.1, -6.1])
+        self.assertEqual(records[1]["selected"], "开法")
+        self.assertNotIn("selected", records[2])
+
+    def test_parse_scenario_rejects_malformed_records(self):
+        for text in [
+            "",
+            "not json\n",
+            '{"candidates":["a"]}\n',
+            '{"input":"a","candidates":"a"}\n',
+            '{"input":"a","candidates":["a"],"learned":"yes"}\n',
+            '{"input":"a","candidates":["a"],"selected":1}\n',
+            '{"input":"a","candidates":["a"],"scores":["bad"]}\n',
+        ]:
+            with self.subTest(text=text):
+                with self.assertRaises(bench.BenchmarkError):
+                    bench.parse_scenario_text(text)
+
+    def test_scenario_cli_runs_harness_with_repeated_lines(self):
+        fake = """#!/usr/bin/env python3
+import json
+import sys
+
+for line in sys.stdin.read().splitlines():
+    if "\\t" in line:
+        input_text, select_text = line.split("\\t", 1)
+        print(json.dumps({
+            "input": input_text,
+            "candidates": [select_text, "other"],
+            "selected": select_text,
+            "selection_found": True,
+            "learned": True,
+        }))
+    else:
+        print(json.dumps({"input": line, "candidates": ["other", "x"]}))
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            harness = tmp_path / "fake_harness.py"
+            scenario_file = tmp_path / "scenario.tsv"
+            json_out = tmp_path / "scenario.json"
+            harness.write_text(fake, encoding="utf-8")
+            harness.chmod(0o755)
+            scenario_file.write_text(
+                "# repeated selection lines are allowed\n"
+                "kaifa\t开法\n"
+                "kaifa\t开法\n"
+                "kaifa\n",
+                encoding="utf-8",
+            )
+            out = io.StringIO()
+            err = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                code = bench.main(
+                    [
+                        "scenario",
+                        "--harness",
+                        str(harness),
+                        "--dict",
+                        "unused.dict",
+                        "--lm",
+                        "unused.lm",
+                        "--scenario-file",
+                        str(scenario_file),
+                        "--selection-memory",
+                        "--typo-alias-memory",
+                        "--json-out",
+                        str(json_out),
+                    ]
+                )
+            self.assertEqual(code, 0, err.getvalue())
+            records = json.loads(out.getvalue())
+            self.assertEqual(len(records), 3)
+            self.assertTrue(records[0]["learned"])
+            self.assertTrue(records[1]["learned"])
+            self.assertEqual(records[2]["candidates"], ["other", "x"])
+            self.assertEqual(json.loads(json_out.read_text(encoding="utf-8")), records)
+
+    def test_scenario_cli_fails_when_selection_or_learn_fails(self):
+        fake = """#!/usr/bin/env python3
+import json
+import sys
+
+for line in sys.stdin.read().splitlines():
+    input_text, select_text = line.split("\\t", 1)
+    print(json.dumps({
+        "input": input_text,
+        "candidates": ["other"],
+        "selected": select_text,
+        "selection_found": False,
+        "learned": False,
+    }))
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            harness = tmp_path / "fake_harness.py"
+            scenario_file = tmp_path / "scenario.tsv"
+            harness.write_text(fake, encoding="utf-8")
+            harness.chmod(0o755)
+            scenario_file.write_text("kaifa\t开法\n", encoding="utf-8")
+            out = io.StringIO()
+            err = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                code = bench.main(
+                    [
+                        "scenario",
+                        "--harness",
+                        str(harness),
+                        "--dict",
+                        "unused.dict",
+                        "--lm",
+                        "unused.lm",
+                        "--scenario-file",
+                        str(scenario_file),
+                    ]
+                )
+        self.assertEqual(code, 1)
+        self.assertIn("scenario selection/learn failed", err.getvalue())
+
 
 class BaselineFileTests(unittest.TestCase):
     @classmethod
@@ -961,11 +1170,11 @@ class BaselineFileTests(unittest.TestCase):
             self.assertRegex(git[key], r"^[0-9a-f]{40}$", key)
         submodules = git["submodules"]
         self.assertTrue(
-            submodules["libime"]["worktree_commit"].startswith("74e644c")
+            submodules["libime"]["worktree_commit"].startswith("2303028")
         )
         self.assertTrue(
             submodules["fcitx5-chinese-addons"]["worktree_commit"].startswith(
-                "0c8374a"
+                "60089d8"
             )
         )
         self.assertEqual(
@@ -995,6 +1204,8 @@ class BaselineFileTests(unittest.TestCase):
             ["VE_UE", "CommonTypo", "AdvancedTypo", "Letter", "Inner", "InnerShort"],
         )
         self.assertTrue(flags["typo_correction"])
+        self.assertFalse(flags["typo_two_edit"])
+        self.assertTrue(harness["two_edit_flags_cli"])
         self.assertEqual(flags["correction"], "qwerty")
 
     def test_baseline_metrics_and_guardrails(self):
@@ -1112,6 +1323,15 @@ class EmbeddedHarnessSourceTests(unittest.TestCase):
             "--dict",
             "--extra",
             "--lm",
+            "--selection-memory",
+            "--typo-alias-memory",
+            "selectionMemory().setEnabled",
+            "typoAliasMemory().setEnabled",
+            "selectText",
+            "selection_found",
+            "context.selectCandidatesToCursor",
+            "context.learnMemory()",
+            "learned",
         ]:
             self.assertIn(fragment, source, fragment)
 

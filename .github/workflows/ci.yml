@@ -188,7 +188,8 @@ jobs:
             "$NATIVE_PREFIX/share/libime/zh_CN.lm.predict"
           LIBIME_MODEL_DIRS="$NATIVE_PREFIX/share/libime" \
             ctest --test-dir "$RUNNER_TEMP/libime-build" \
-              -R '^(testpinyinencoder|testpinyincontext)$' --output-on-failure
+              -R '^(testpinyinencoder|testpinyincontext|testpinyinmemory)$' \
+              --output-on-failure
 
       # ENABLE_DATA=On builds chaizi.dict; PinyinEngine::loadBuiltInDict
       # requires it in addition to libime's extb.dict. Disable GUI/OpenCC/
@@ -212,7 +213,8 @@ jobs:
           cmake --install "$RUNNER_TEMP/addon-build"
           LIBIME_MODEL_DIRS="$NATIVE_PREFIX/share/libime" \
             ctest --test-dir "$RUNNER_TEMP/addon-build" \
-              -R '^testpinyin$' --output-on-failure
+              -R '^(testpinyin|testpinyinmemory|testpinyinengine)$' \
+              --output-on-failure
 
       - name: Build host pinyin benchmark harness
         run: |
@@ -221,6 +223,17 @@ jobs:
             --libime-prefix "$NATIVE_PREFIX" \
             --fcitx-prefix "$NATIVE_PREFIX" \
             --build-dir "$RUNNER_TEMP/pinyin-harness-build"
+
+      - name: Run pinyin memory scenario regression
+        run: |
+          PREBUILT=lib/fcitx5/src/main/cpp/prebuilt
+          python3 scripts/check_pinyin_memory_scenario.py \
+            --harness "$RUNNER_TEMP/pinyin-harness-build/pinyin_harness" \
+            --dict "$PREBUILT/libime/data/sc.dict" \
+            --extra "$PREBUILT/chinese-addons-data/pinyin/chaizi.dict" \
+            --extra "$PREBUILT/libime/data/extb.dict" \
+            --extra app/src/main/assets/usr/share/fcitx5/pinyin/dictionaries/qingjian.dict \
+            --lm "$PREBUILT/libime/data/zh_CN.lm"
 
       - name: Run pinyin fixed-set benchmark
         run: |
@@ -279,6 +292,7 @@ jobs:
             --tests "*BibiRecognitionServiceResolverTest*" \
             --tests "*StringEscapeTest*" \
             --tests "*PinyinFuzzyPresetsTest*" \
+            --tests "*PinyinLearningBackupRulesTest*" \
             --tests "*FcitxRawConfigStoreTest*" \
             --no-daemon --console=plain
 
