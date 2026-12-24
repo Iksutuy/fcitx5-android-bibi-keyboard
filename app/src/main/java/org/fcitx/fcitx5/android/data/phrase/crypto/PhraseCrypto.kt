@@ -23,6 +23,12 @@ object PhraseCryptoConstants {
     /** AES-256 密钥字节数（32 字节）。 */
     const val KEY_SIZE_BYTES: Int = 32
 
+    /** GCM block mode 名称；与 `KeyProperties.BLOCK_MODE_GCM` 及 `KeyInfo.blockModes` 的取值一致。 */
+    const val BLOCK_MODE_GCM: String = "GCM"
+
+    /** 无填充加密填充名；与 `KeyProperties.ENCRYPTION_PADDING_NONE` 及 `KeyInfo.encryptionPaddings` 一致。 */
+    const val ENCRYPTION_PADDING_NONE: String = "NoPadding"
+
     /** GCM nonce 字节数（96-bit）。 */
     const val NONCE_SIZE_BYTES: Int = 12
 

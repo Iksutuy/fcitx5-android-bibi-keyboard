@@ -327,6 +327,63 @@ object PhraseVaultPolicy {
         apiLevel >= MIN_BIOMETRIC_INVALIDATION_API
 
     /**
+     * 判断已有 KEK 的安全参数是否与当前实现兼容（决定 `createKey()` 能否复用）。
+     *
+     * 兼容条件：
+     * - 算法必须为 AES、密钥必须为 256-bit；
+     * - block modes 必须包含 [PhraseCryptoConstants.BLOCK_MODE_GCM]，加密填充必须包含
+     *   [PhraseCryptoConstants.ENCRYPTION_PADDING_NONE]；
+     * - 必须要求用户认证，且必须是 auth-per-use（`authenticationValidityDurationSeconds <= 0`）；
+     * - API 30+ 还必须同时包含强生物识别与设备凭据认证类型：`userAuthenticationType` 需覆盖
+     *   `requiredAuthenticationTypeMask`（由调用方按 `KeyProperties.AUTH_*` 组合提供，通常为
+     *   `AUTH_BIOMETRIC_STRONG or AUTH_DEVICE_CREDENTIAL`）。API 23–29 的 `KeyInfo` 无法区分认证
+     *   类型，忽略该两项检查，只要求 auth-per-use。
+     *
+     * 旧 KEK 兼容策略（fail-closed）：旧版本可能创建过仅强生物识别、带正时间窗口、非 AES-256
+     * 或缺少设备凭据位的 KEK。此类 KEK 一律判定不兼容，由 `AndroidPhraseKeyProvider.createKey()`
+     * 抛 `PhraseKeyError.KEY_UNAVAILABLE`；不会自动删除、覆盖或“升级”旧 KEK（旧 DEK 包装数据
+     * 可能仍依赖它）。只有用户确认清空加密条目并走显式重置流程（`invalidateIfNeeded` + 重建）
+     * 后，才允许替换 KEK。
+     *
+     * @param apiLevel 当前 `Build.VERSION.SDK_INT`。
+     * @param algorithm 密钥算法名（`SecretKey.algorithm`/`KeyInfo` 对应值）。
+     * @param keySizeBits 密钥位数（`KeyInfo.keySize`）。
+     * @param blockModes 支持的 block modes（`KeyInfo.blockModes`）。
+     * @param encryptionPaddings 支持的加密填充（`KeyInfo.encryptionPaddings`）。
+     * @param userAuthenticationRequired 是否要求用户认证（`KeyInfo.isUserAuthenticationRequired`）。
+     * @param authenticationValidityDurationSeconds 认证有效期秒数（`KeyInfo` 对应值）；`<= 0`
+     * 表示按次认证（auth-per-use），正数表示时间窗口认证，不兼容。
+     * @param userAuthenticationType `KeyInfo.userAuthenticationType`（API 30+ 有效；低版本可传 0）。
+     * @param requiredAuthenticationTypeMask API 30+ 要求的认证类型位掩码；API 30+ 传 0 视为不兼容。
+     * @return 兼容可复用返回 true；不兼容返回 false。纯函数、线程安全、无副作用。
+     */
+    fun isCompatibleKek(
+        apiLevel: Int,
+        algorithm: String,
+        keySizeBits: Int,
+        blockModes: Array<String>,
+        encryptionPaddings: Array<String>,
+        userAuthenticationRequired: Boolean,
+        authenticationValidityDurationSeconds: Int,
+        userAuthenticationType: Int,
+        requiredAuthenticationTypeMask: Int,
+    ): Boolean {
+        if (algorithm != PhraseCryptoConstants.KEY_ALGORITHM) return false
+        if (keySizeBits != PhraseCryptoConstants.KEY_SIZE_BYTES * 8) return false
+        if (blockModes.none { it == PhraseCryptoConstants.BLOCK_MODE_GCM }) return false
+        if (encryptionPaddings.none { it == PhraseCryptoConstants.ENCRYPTION_PADDING_NONE }) return false
+        if (!userAuthenticationRequired) return false
+        if (authenticationValidityDurationSeconds > 0) return false
+        if (apiLevel >= MIN_DEVICE_CREDENTIAL_API) {
+            if (requiredAuthenticationTypeMask == 0) return false
+            if ((userAuthenticationType and requiredAuthenticationTypeMask) != requiredAuthenticationTypeMask) {
+                return false
+            }
+        }
+        return true
+    }
+
+    /**
      * 把 `BiometricPrompt.AuthenticationCallback.onAuthenticationError` 的错误码映射为稳定错误码。
      *
      * 取消类错误（用户取消/取消按钮/系统取消）统一映射为 [PhraseVaultError.CANCELLED]；锁定、

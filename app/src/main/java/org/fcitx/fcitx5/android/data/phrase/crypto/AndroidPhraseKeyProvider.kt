@@ -65,13 +65,21 @@ class AndroidPhraseKeyProvider(context: Context) : PhraseKeyProvider {
     /**
      * 获取或创建 KEK。
      *
-     * alias 已存在时检查其算法、密钥长度、GCM/NoPadding、按次认证要求与认证类型是否兼容：
-     * 兼容则复用（避免上次认证取消后无谓重建），不兼容则 fail-closed 抛出
-     * [PhraseKeyError.KEY_UNAVAILABLE]，不会静默覆盖已有 KEK。不存在时按当前 API 生成。
+     * alias 已存在时按 [PhraseVaultPolicy.isCompatibleKek] 检查算法、密钥长度、GCM/NoPadding、按次
+     * 认证要求与认证类型是否兼容：兼容则复用（避免上次认证取消后无谓重建），不兼容则 fail-closed
+     * 抛出 [PhraseKeyError.KEY_UNAVAILABLE]，不会静默覆盖、删除或升级旧 KEK。旧 KEK 兼容策略：
+     * 仅强生物识别/带正时间窗口/非 AES-256/缺少设备凭据位等旧配置一律不兼容；旧 DEK 包装可能仍
+     * 依赖旧 KEK，只有在用户确认清空加密条目并走显式重置流程（[invalidateIfNeeded] + 重建）后
+     * 才能替换。不存在时按当前 API 生成。
+     *
+     * 失效映射与 [beginUnwrap] 的 `loadKek` 保持一致：`UnrecoverableKeyException` 的 cause 为
+     * `KeyPermanentlyInvalidatedException` 时统一抛 [PhraseKeyError.KEY_INVALIDATED]；其它 Keystore
+     * 读取失败在 create 路径映射为 [PhraseKeyError.KEY_CREATION_FAILED]，不会误报为“密钥失效”。
      *
      * @return Android Keystore 中的 AES-256 KEK 引用。
-     * @throws PhraseKeyException [PhraseKeyError.KEY_UNAVAILABLE]/[PhraseKeyError.KEY_INVALIDATED]/
-     * [PhraseKeyError.KEY_CREATION_FAILED]。
+     * @throws PhraseKeyException [PhraseKeyError.KEY_UNAVAILABLE] 旧 KEK 不兼容/Alias 类型异常；
+     * [PhraseKeyError.KEY_INVALIDATED] 已有 KEK 已永久失效；
+     * [PhraseKeyError.KEY_CREATION_FAILED] 创建/读取失败。
      */
     override fun createKey(): SecretKey {
         val keyStore = loadKeyStore()
@@ -88,6 +96,11 @@ class AndroidPhraseKeyProvider(context: Context) : PhraseKeyProvider {
             return generator.generateKey()
         } catch (e: PhraseKeyException) {
             throw e
+        } catch (e: UnrecoverableKeyException) {
+            if (e.cause is KeyPermanentlyInvalidatedException) {
+                throw PhraseKeyException(PhraseKeyError.KEY_INVALIDATED, e)
+            }
+            throw PhraseKeyException(PhraseKeyError.KEY_CREATION_FAILED, e)
         } catch (e: KeyPermanentlyInvalidatedException) {
             throw PhraseKeyException(PhraseKeyError.KEY_INVALIDATED, e)
         } catch (e: GeneralSecurityException) {
@@ -356,27 +369,36 @@ class AndroidPhraseKeyProvider(context: Context) : PhraseKeyProvider {
     }
 
     /**
-     * 校验已有 KEK 是否与当前安全参数兼容。
+     * 校验已有 KEK 是否与当前安全参数兼容（委托 [PhraseVaultPolicy.isCompatibleKek]）。
      *
-     * 要求：AES、256-bit、GCM/NoPadding、必须用户认证、auth-per-use（时长 <= 0）；API 30+ 还要求
-     * 认证类型同时包含强生物识别与设备凭据。不兼容时由调用方 fail-closed。
+     * 仅当 AES-256、GCM/NoPadding、必须用户认证、auth-per-use，且 API 30+ 的认证类型同时包含强
+     * 生物识别与设备凭据时兼容。旧 KEK（例如仅强生物识别、带正时间窗口或缺少设备凭据位）一律
+     * 返回 false，由 [createKey] fail-closed 抛 [PhraseKeyError.KEY_UNAVAILABLE]；不会删除/覆盖旧
+     * KEK（旧 DEK 包装可能仍依赖它），必须经用户确认后的显式重置流程处理。
      *
      * @param key 已有 KEK。
-     * @return 兼容可复用返回 true。
+     * @return 兼容可复用返回 true；KeyInfo 读取失败返回 false。
      */
     private fun isCompatibleKek(key: SecretKey): Boolean {
         if (key.algorithm != KeyProperties.KEY_ALGORITHM_AES) return false
         val info = keyInfoOf(key) ?: return false
-        if (!info.isUserAuthenticationRequired) return false
-        if (info.keySize != PhraseCryptoConstants.KEY_SIZE_BYTES * 8) return false
-        if (info.blockModes.none { it == KeyProperties.BLOCK_MODE_GCM }) return false
-        if (info.encryptionPaddings.none { it == KeyProperties.ENCRYPTION_PADDING_NONE }) return false
-        if (info.userAuthenticationValidityDurationSeconds > 0) return false
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val expected = KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL
-            if ((info.userAuthenticationType and expected) != expected) return false
+        val apiLevel = Build.VERSION.SDK_INT
+        val requiredMask = if (apiLevel >= Build.VERSION_CODES.R) {
+            KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL
+        } else {
+            0
         }
-        return true
+        return PhraseVaultPolicy.isCompatibleKek(
+            apiLevel = apiLevel,
+            algorithm = key.algorithm,
+            keySizeBits = info.keySize,
+            blockModes = info.blockModes,
+            encryptionPaddings = info.encryptionPaddings,
+            userAuthenticationRequired = info.isUserAuthenticationRequired,
+            authenticationValidityDurationSeconds = info.userAuthenticationValidityDurationSeconds,
+            userAuthenticationType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) info.userAuthenticationType else 0,
+            requiredAuthenticationTypeMask = requiredMask,
+        )
     }
 
     /**

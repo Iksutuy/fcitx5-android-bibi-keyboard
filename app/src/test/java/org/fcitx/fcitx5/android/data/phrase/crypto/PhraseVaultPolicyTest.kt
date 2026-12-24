@@ -234,6 +234,72 @@ class PhraseVaultPolicyTest {
         }
     }
 
+    /** 旧 KEK 兼容策略：仅完全匹配当前安全参数才复用，旧配置一律 fail-closed 不静默升级/覆盖。 */
+    @Test
+    fun legacyKekCompatibilityIsFailClosed() {
+        // KeyProperties.AUTH_BIOMETRIC_STRONG(2) or AUTH_DEVICE_CREDENTIAL(1)
+        val requiredMask = 3
+        fun compatible(
+            apiLevel: Int = 30,
+            algorithm: String = "AES",
+            keySizeBits: Int = 256,
+            blockModes: Array<String> = arrayOf("GCM"),
+            encryptionPaddings: Array<String> = arrayOf("NoPadding"),
+            userAuthenticationRequired: Boolean = true,
+            authenticationValidityDurationSeconds: Int = 0,
+            userAuthenticationType: Int = requiredMask,
+            requiredAuthenticationTypeMask: Int = requiredMask,
+        ): Boolean = PhraseVaultPolicy.isCompatibleKek(
+            apiLevel = apiLevel,
+            algorithm = algorithm,
+            keySizeBits = keySizeBits,
+            blockModes = blockModes,
+            encryptionPaddings = encryptionPaddings,
+            userAuthenticationRequired = userAuthenticationRequired,
+            authenticationValidityDurationSeconds = authenticationValidityDurationSeconds,
+            userAuthenticationType = userAuthenticationType,
+            requiredAuthenticationTypeMask = requiredAuthenticationTypeMask,
+        )
+
+        assertTrue(compatible())
+        assertTrue(compatible(apiLevel = 36))
+        assertTrue(
+            compatible(
+                apiLevel = 23,
+                userAuthenticationType = 0,
+                requiredAuthenticationTypeMask = 0,
+            )
+        )
+        assertTrue(
+            compatible(
+                apiLevel = 29,
+                userAuthenticationType = 2,
+                requiredAuthenticationTypeMask = requiredMask,
+            )
+        )
+
+        // 旧 KEK：仅强生物、仅设备凭据、缺少认证类型位。
+        assertFalse(compatible(userAuthenticationType = 2))
+        assertFalse(compatible(userAuthenticationType = 1))
+        assertFalse(compatible(userAuthenticationType = 0))
+        assertFalse(
+            compatible(
+                apiLevel = 30,
+                requiredAuthenticationTypeMask = 0,
+                userAuthenticationType = requiredMask,
+            )
+        )
+        // 旧 KEK：时间窗口认证、非 auth-per-use、非 AES-256、非 GCM/NoPadding、未要求认证。
+        assertFalse(compatible(authenticationValidityDurationSeconds = 30))
+        assertFalse(compatible(userAuthenticationRequired = false))
+        assertFalse(compatible(algorithm = "RSA"))
+        assertFalse(compatible(keySizeBits = 128))
+        assertFalse(compatible(blockModes = arrayOf("CBC")))
+        assertFalse(compatible(encryptionPaddings = arrayOf("PKCS7Padding")))
+        assertFalse(compatible(blockModes = emptyArray<String>()))
+        assertFalse(compatible(encryptionPaddings = emptyArray<String>()))
+    }
+
     /** BiometricPrompt 错误码必须映射为明确的取消/锁定/无硬件/无凭据/失败结果，未知码 fail-closed。 */
     @Test
     fun biometricErrorsMapToStableVaultErrors() {

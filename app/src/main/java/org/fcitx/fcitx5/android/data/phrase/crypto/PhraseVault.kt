@@ -86,6 +86,24 @@ class PhraseVault(
     }
 
     /**
+     * 查询指定分组当前剩余的会话 TTL。
+     *
+     * 只读、不续期；会话不存在或已过期时返回 0，并移除过期会话（丢弃 DEK 引用）。控制器可据此
+     * 统一判断 60 秒超时并在剩余为 0 时清空界面明文；`touch` 才会刷新活动时间。
+     *
+     * @param groupId 加密分组 id。
+     * @return 剩余毫秒，范围 `[0, timeoutMs]`；0 表示未解锁/已过期。
+     */
+    fun remainingTtlMs(groupId: Long): Long = lock.withLock {
+        val session = sessions[groupId] ?: return 0L
+        val remaining = PhraseVaultPolicy.remainingTtlMs(clock(), session.lastActivityMs, timeoutMs)
+        if (remaining == 0L) {
+            sessions.remove(groupId)
+        }
+        remaining
+    }
+
+    /**
      * 建立或替换指定分组的解锁会话。
      *
      * 新会话的最近活动时间设为当前时钟并覆盖旧 DEK；旧 key 引用被丢弃等待 GC。仅接受 AES-256 key，

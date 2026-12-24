@@ -51,7 +51,14 @@ sealed class PhraseUnlockPrepare {
      * @property cipher 已初始化且绑定本次操作（首次包装或解包）的 Cipher；必须交给
      * `BiometricPrompt.CryptoObject`，认证成功后原样传给 `completeUnlock`。
      */
-    data class Authenticate(val handle: String, val cipher: Cipher) : PhraseUnlockPrepare()
+    data class Authenticate(val handle: String, val cipher: Cipher) : PhraseUnlockPrepare() {
+        /**
+         * 返回不包含 handle/Cipher 细节的调试字符串，避免 handle 进入日志或崩溃报告。
+         *
+         * @return 已脱敏描述。
+         */
+        override fun toString(): String = "Authenticate(handle=<redacted>, cipher=<redacted>)"
+    }
 }
 
 /**
@@ -253,9 +260,10 @@ class PhraseVaultManagerHolder {
  * 面板必须共用 [getInstance] 返回的同一实例，禁止各自 new Cipher 或缓存 DEK/明文。
  *
  * 首次初始化流程：`prepareUnlock` 检测无 wrappedDek → 检查是否有异常遗留条目（有则
- * fail-closed）→ 复用/创建 KEK 并返回绑定包装 AAD 的 Cipher → 用户认证成功 → `completeUnlock`
- * 重读数据库状态、生成随机 DEK、包装并原子写入 wrappedDek/wrapNonce/keyVersion → 同一 DEK 入会话。
- * DEK 只在认证成功后生成，绝不持久化/导出/记录。
+ * fail-closed）→ 复用/创建 KEK（仅用于初始化 auth-per-use CryptoObject，此时不生成 DEK）并返回
+ * 绑定包装 AAD 的 Cipher → 用户认证成功 → `completeUnlock` 重读数据库状态、生成随机 DEK、包装并
+ * 原子写入 wrappedDek/wrapNonce/keyVersion → 同一 DEK 入会话。即 KEK 可能早于认证被创建/复用，
+ * 但 DEK 只在认证成功后生成、包装、落库；DEK 绝不持久化/导出/记录。
  *
  * 安全边界：
  * - 不信任调用方布尔：`completeUnlock` 只接受一次性 handle + 原 Cipher，并重读
@@ -265,9 +273,16 @@ class PhraseVaultManagerHolder {
  * - 不记录标题/内容/密码/密钥/密文/查询词，不写剪贴板/网络/Intent。
  *
  * 线程模型：`prepareUnlock`/`completeUnlock` 由 [operationMutex] 串行化（跨 suspend 的“读-判-写”
- * 不会并发覆盖 wrappedDek）；pending 表与入会话提交由 [stateLock] 保护；[PhraseVault] 自身线程安全。
- * 非 suspend 的 `lock`/`lockAll` 可在任意线程调用，并与进行中的 `completeUnlock` 原子竞争：
- * 若锁定先发生，complete 在提交会话前检测到 pending 被清而失败，不会复活会话。
+ * 不会并发覆盖 wrappedDek）；pending 表、[lockEpoch] 与入会话提交由 [stateLock] 保护；[PhraseVault]
+ * 自身线程安全。非 suspend 的 `lock`/`lockAll` 可在任意线程调用并递增 [lockEpoch]：`prepareUnlock`
+ * 开始时记录纪元，登记 pending 或 complete 提交前发现纪元变化一律 fail-closed（STATE_CHANGED），
+ * 确保锁定事件后不会登记新 pending 或复活会话（包括 saveWrappedDek 已落库、UNWRAP 解包中）。
+ *
+ * 锁定/超时清理契约：manager 本身不保存明文；`lock`/`lockAll` 清空 pending 与 DEK 引用，`sweepExpired`
+ * 清理过期 pending/DEK，`remainingTtlMs(groupId)` 返回剩余 TTL（0=未解锁/已过期）。Task 3/5 必须在
+ * 面板关闭/IME 隐藏/锁屏/屏幕关闭时调用 `lockAll()`，在用 `remainingTtlMs`/`sweepExpired` 发现超时或
+ * `isUnlocked` 为 false 时清空 adapter、输入框等界面明文（`entries` 在锁定/过期时只发空列表）。
+ * `isKeyHardwareBacked()` 转发 provider 查询，供 Task 4 在软件 Keystore 设备上展示警告。
  *
  * 加密组搜索必须由调用方在解锁后使用 `entries` 的内存结果过滤，禁止对密文做 LIKE。
  *
@@ -290,11 +305,21 @@ class PhraseVaultManager(
     /** 串行化 prepare/complete 的互斥锁；不用于非 suspend 的 lock/lockAll。 */
     private val operationMutex = Mutex()
 
-    /** 保护 [pendingUnlocks] 与“提交会话”临界区的短锁；不跨 suspend 持有。 */
+    /** 保护 [pendingUnlocks]、[lockEpoch] 与“提交会话”临界区的短锁；不跨 suspend 持有。 */
     private val stateLock = Any()
 
     /** handle -> 未完成的解锁上下文；一次性使用，认证失败/取消/锁定/过期即移除。 */
     private val pendingUnlocks = mutableMapOf<String, PendingUnlock>()
+
+    /**
+     * 锁定纪元：每次 `lock`/`lockAll`（以及全局 `cancelUnlock(null)`）在 [stateLock] 内递增。
+     *
+     * `prepareUnlock` 开始时记录纪元；`registerPending` 与 complete 的 pending 校验/提交都要求纪元
+     * 未变化，否则说明期间发生过锁定/全局取消，必须 fail-closed（STATE_CHANGED），不得在锁定后
+     * 登记 pending 或建立会话。`lock(groupId)` 也递增全局纪元：锁定任一加密组会保守地使全部在途
+     * pending 失效（最多让用户重新认证一次，换取锁定语义简单可靠）。
+     */
+    private var lockEpoch: Long = 0L
 
     /**
      * 当前 pending 解锁的用途。
@@ -317,6 +342,8 @@ class PhraseVaultManager(
      * @property cipher 与 handle 绑定的 Cipher；complete 必须传入同一实例。
      * @property wrappedDek 解包模式下 prepare 时读取的 wrapped 数据副本，用于检测状态变化。
      * @property createdAtMs pending 创建时间（单调毫秒）。
+     * @property lockEpoch 创建该 pending 时的 [PhraseVaultManager.lockEpoch]；complete 校验/提交前
+     * 必须与当前纪元一致，否则说明发生锁定/全局取消，必须 fail-closed（STATE_CHANGED）。
      */
     private class PendingUnlock(
         val handle: String,
@@ -326,7 +353,17 @@ class PhraseVaultManager(
         val cipher: Cipher,
         val wrappedDek: WrappedDek?,
         val createdAtMs: Long,
-    )
+        val lockEpoch: Long,
+    ) {
+        /**
+         * 返回不包含 handle/Cipher/wrappedDek 细节的调试字符串，避免敏感值进入日志。
+         *
+         * @return 已脱敏描述。
+         */
+        override fun toString(): String =
+            "PendingUnlock(handle=<redacted>, groupId=$groupId, mode=$mode, keyVersion=$keyVersion, " +
+                "wrappedDek=<redacted>, createdAtMs=$createdAtMs, lockEpoch=$lockEpoch)"
+    }
 
     /**
      * 判断指定加密分组当前是否处于未过期解锁会话。
@@ -348,14 +385,55 @@ class PhraseVaultManager(
     }
 
     /**
+     * 查询指定加密分组剩余会话 TTL（统一 60 秒超时感知入口）。
+     *
+     * 只读、不续期；0 表示未解锁或已过期。Task 3/5 控制器可据此在每次渲染/定时检查时判断是否
+     * 需要清空 adapter、输入框等界面明文并调用 [lock]/[lockAll]；manager 本身不保存明文，DEK 在
+     * 查询到 0 时由 [PhraseVault] 移除。会话活动时间只在解锁成功或调用 [touch] 时更新。
+     *
+     * @param groupId 加密分组 id。
+     * @return 剩余毫秒，范围 `[0, PhraseVaultPolicy.SESSION_TIMEOUT_MS]`；0 表示锁定/过期。
+     */
+    fun remainingTtlMs(groupId: Long): Long = vault.remainingTtlMs(groupId)
+
+    /**
+     * 清理已过期的解锁会话与 pending 解锁上下文。
+     *
+     * 可在任意线程调用；幂等、不影响未过期会话。用于 Task 3/5 在面板恢复/定时检查时统一清理
+     * 60 秒超时状态：过期 DEK 与 pending handle 会被移除，之后 `isUnlocked`/`remainingTtlMs` 返回
+     * 锁定态。调用方观察到超时后仍必须清空界面明文（manager 不持有明文，`entries` 只在下次发射时
+     * 检查会话；不会主动重发）。
+     */
+    fun sweepExpired() {
+        sweepExpiredPending()
+        vault.sweepExpired()
+    }
+
+    /**
+     * 查询当前 KEK 是否由安全硬件（TEE/StrongBox）保护（转发 provider）。
+     *
+     * 用于 Task 4 在软件 Keystore/无 TEE 设备上展示明确警告；KEK 尚未创建、读取失败或仅软件保护
+     * 时返回 false。只查询元数据，不返回/记录密钥内容，不触发认证。
+     *
+     * @return 当前 KEK 位于安全硬件时返回 true；否则 false。
+     */
+    fun isKeyHardwareBacked(): Boolean = keyProvider.isKeyHardwareBacked()
+
+    /**
      * 准备解锁加密分组。
      *
      * 流程（在 [operationMutex] 内串行执行）：
+     * 0. 在 `stateLock` 内记录当前 [lockEpoch]；
      * 1. 清理过期 pending；若会话仍有效返回 [PhraseUnlockPrepare.AlreadyUnlocked]；
      * 2. 读取 `wrappedDek/wrapNonce/keyVersion`（失败/不一致由仓库 fail-closed）；
      * 3. 无 wrappedDek：若组内已有条目则抛 [PhraseError.KeyStateMismatch]（不生成 KEK/DEK）；
-     * 4. 无 wrappedDek：复用/创建 KEK 并 `beginWrap`；返回一次性 handle + 包装 Cipher；
-     * 5. 有 wrappedDek：`beginUnwrap`；返回一次性 handle + 解包 Cipher。
+     * 4. 无 wrappedDek：复用/创建 KEK 并 `beginWrap`；登记 pending 并返回一次性 handle + 包装 Cipher；
+     * 5. 有 wrappedDek：`beginUnwrap`；登记 pending 并返回一次性 handle + 解包 Cipher。
+     *
+     * 锁定竞态：若 prepare 期间发生 `lock`/`lockAll`/`cancelUnlock(null)`（[lockEpoch] 递增），
+     * 在 `registerPending` 前（以及 KEK/Cipher 准备前后）检测到纪元变化即抛
+     * `PhraseVaultException(STATE_CHANGED)`，不会在锁定后登记 pending 或返回可用 Cipher；调用方应
+     * 视为锁定/取消，不再拉起认证。失败时不会生成/包装/落库 DEK。
      *
      * 认证成功前不会生成/包装/落库 DEK；pending handle 由 `completeUnlock`、`cancelUnlock`、
      * `lock`/`lockAll` 或超时清理，不写入磁盘。
@@ -367,6 +445,7 @@ class PhraseVaultManager(
      * @throws PhraseVaultException 状态在内部检查间变化时的 fail-closed 错误。
      */
     suspend fun prepareUnlock(groupId: Long): PhraseUnlockPrepare = operationMutex.withLock {
+        val epochAtStart = synchronized(stateLock) { lockEpoch }
         sweepExpiredPending()
         if (vault.isUnlocked(groupId)) {
             return@withLock PhraseUnlockPrepare.AlreadyUnlocked
@@ -381,8 +460,10 @@ class PhraseVaultManager(
             if (repository.entriesRaw(groupId).first().isNotEmpty()) {
                 throw PhraseException(PhraseError.KeyStateMismatch)
             }
+            ensureEpochCurrent(epochAtStart)
             val keyVersion = PhraseLimits.MIN_KEY_VERSION
             val kek = keyProvider.createKey()
+            ensureEpochCurrent(epochAtStart)
             val cipher = keyProvider.beginWrap(kek, PhraseAad.wrap(groupId, keyVersion))
             registerPending(
                 groupId = groupId,
@@ -390,11 +471,13 @@ class PhraseVaultManager(
                 keyVersion = keyVersion,
                 cipher = cipher,
                 wrappedDek = null,
+                expectedEpoch = epochAtStart,
             )
         } else {
             if (wrapNonce == null || secret.keyVersion < PhraseLimits.MIN_KEY_VERSION) {
                 throw PhraseException(PhraseError.KeyStateMismatch)
             }
+            ensureEpochCurrent(epochAtStart)
             val wrapped = WrappedDek(wrappedDek.copyOf(), wrapNonce.copyOf())
             val cipher = keyProvider.beginUnwrap(wrapped, PhraseAad.wrap(groupId, secret.keyVersion))
             registerPending(
@@ -403,6 +486,7 @@ class PhraseVaultManager(
                 keyVersion = secret.keyVersion,
                 cipher = cipher,
                 wrappedDek = wrapped,
+                expectedEpoch = epochAtStart,
             )
         }
     }
@@ -416,9 +500,11 @@ class PhraseVaultManager(
      *   （事务内再次校验无条目/无 wrapped），再在 [stateLock] 内确认 pending 仍有效后入会话；
      * - 解包：wrapped/keyVersion 必须未变化；`finishUnwrap` 成功且 DEK 为 AES-256 后入会话。
      *
-     * handle 无论成功失败都会被消费（一次性）；过期、被取消、被锁定清理或 cipher/group 不匹配
-     * 时返回失败且不建立会话。若在写库后、提交会话前发生锁定，则不会加入会话（已持久化的
-     * wrappedDek 可导致下次需重新解锁，但不会泄露明文/DEK）。
+     * handle 无论成功失败都会被消费（一次性）；过期、被取消、被锁定清理、锁定纪元变化
+     * （`lockEpoch`，见 [lock]/[lockAll]）或 cipher/group 不匹配时返回失败且不建立会话。
+     * 若在写库后、提交会话前发生锁定（含 `saveWrappedDek` 已成功返回、UNWRAP 解包过程中），
+     * 提交前会检测到纪元/pending 变化而失败，不会加入会话（已持久化的 wrappedDek 可导致下次需
+     * 重新解锁，但不会泄露明文/DEK）。
      *
      * @param groupId 目标加密分组 id（必须与 pending 匹配）。
      * @param handle `prepareUnlock` 返回的一次性 handle。
@@ -431,6 +517,10 @@ class PhraseVaultManager(
         operationMutex.withLock {
             val pending = synchronized(stateLock) { pendingUnlocks[handle] }
                 ?: return@withLock Result.failure(PhraseVaultException(PhraseVaultError.HANDLE_INVALID))
+            if (synchronized(stateLock) { pending.lockEpoch != lockEpoch }) {
+                removePending(handle, pending)
+                return@withLock Result.failure(PhraseVaultException(PhraseVaultError.STATE_CHANGED))
+            }
             if (pending.groupId != groupId || pending.cipher !== cipher) {
                 removePending(handle, pending)
                 return@withLock Result.failure(PhraseVaultException(PhraseVaultError.HANDLE_INVALID))
@@ -458,13 +548,16 @@ class PhraseVaultManager(
      * 取消一个或全部未完成的 pending 解锁上下文。
      *
      * 仅清 pending（丢弃 Cipher 引用），不会锁定已解锁会话；锁定请调用 [lock]/[lockAll]。
-     * 取消后对应 handle 的 `completeUnlock` 将失败。
+     * 取消后对应 handle 的 `completeUnlock` 将失败。`handle == null` 表示全局取消：同时递增
+     * [lockEpoch]，使进行中的 `prepareUnlock` 在登记 pending 前失败（STATE_CHANGED），避免取消后
+     * 又出现新的待认证上下文；定向取消单个 handle 不影响其它 pending 或会话。
      *
-     * @param handle 要取消的 handle；null 表示清空全部 pending（例如退出解锁流程/锁屏事件）。
+     * @param handle 要取消的 handle；null 表示清空全部 pending 并阻止进行中的 prepare 登记。
      */
     fun cancelUnlock(handle: String? = null) {
         synchronized(stateLock) {
             if (handle == null) {
+                lockEpoch++
                 pendingUnlocks.clear()
             } else {
                 pendingUnlocks.remove(handle)
@@ -479,8 +572,10 @@ class PhraseVaultManager(
      * - 加密组：会话未解锁/已过期时发射空列表并结束；解锁时在内存中逐条解密（失败 fail-closed
      *   抛 [PhraseCryptoException]）；若收集期间会话过期，则下一次发射为空。
      *
-     * 注意：加密组锁定期间本 Flow 不会自行感知后续解锁/锁定事件（不会重新发射），控制器必须在
-     * 解锁/锁定后重新收集或清空适配器，并在用户交互时调用 [touch] 续期。绝不返回密文字段。
+     * 注意：加密组锁定期间本 Flow 不会自行感知后续解锁/锁定/超时事件（不会重新发射），控制器必须
+     * 在解锁/锁定后重新收集或清空适配器，并在用户交互时调用 [touch] 续期；用 [remainingTtlMs] 或
+     * [sweepExpired] 统一感知 60 秒超时，超时/锁定时清空 adapter、输入框等界面明文。绝不返回密文
+     * 字段。
      *
      * @param groupId 分组 id。
      * @return [PhraseEntry] Flow；分组不存在抛 [PhraseException]。
@@ -587,12 +682,17 @@ class PhraseVaultManager(
     }
 
     /**
-     * 立即锁定指定加密分组：清空其 pending 解锁上下文与会话 DEK。
+     * 立即锁定指定加密分组：清空其 pending 解锁上下文与会话 DEK，并递增 [lockEpoch]。
+     *
+     * `lockEpoch` 递增使所有在途 `prepareUnlock`/`completeUnlock` 在登记/提交前 fail-closed
+     * （STATE_CHANGED），避免锁定后重新建立 pending 或会话（含 UNWRAP 解包与 saveWrappedDek 后
+     * 的提交窗口）。manager 不持有明文；调用方还须清空 adapter/输入框等界面明文。
      *
      * @param groupId 加密分组 id。
      */
     fun lock(groupId: Long) {
         synchronized(stateLock) {
+            lockEpoch++
             val iterator = pendingUnlocks.values.iterator()
             while (iterator.hasNext()) {
                 if (iterator.next().groupId == groupId) {
@@ -604,13 +704,19 @@ class PhraseVaultManager(
     }
 
     /**
-     * 立即锁定全部加密分组：清空所有 pending 解锁上下文与会话 DEK。
+     * 立即锁定全部加密分组：清空所有 pending 解锁上下文与会话 DEK，并递增 [lockEpoch]。
      *
-     * 用于面板关闭、键盘隐藏、屏幕关闭、设备锁定、用户主动锁定与认证失败；可在任意线程调用，
-     * 并与进行中的 `completeUnlock` 原子竞争，锁定后不会复活会话。
+     * 用于面板关闭、键盘隐藏、屏幕关闭、设备锁定、用户主动锁定与认证失败；可在任意线程调用。
+     * `lockEpoch` 递增使进行中的 `prepareUnlock`（登记前）/`completeUnlock`（提交前）fail-closed
+     * （STATE_CHANGED），即使锁定发生在 prepare 的仓库读取、`saveWrappedDek` 已落库之后或 UNWRAP
+     * 解包过程中，也不会在锁定后登记 pending 或复活会话。
+     *
+     * 锁定会丢弃 DEK 引用并清空 pending；manager 不保存明文，调用方必须同时清空 adapter/输入框/
+     * 搜索框等界面明文，并停止把旧列表当作已解锁数据展示。
      */
     fun lockAll() {
         synchronized(stateLock) {
+            lockEpoch++
             pendingUnlocks.clear()
             vault.lockAll()
         }
@@ -695,7 +801,8 @@ class PhraseVaultManager(
     /**
      * 清理过期的 pending 解锁上下文。
      *
-     * 调用方应已持有 [operationMutex]；内部短持 [stateLock]。
+     * 线程安全（内部短持 [stateLock]），可被 `prepareUnlock` 与公开的 `sweepExpired` 调用；
+     * 不递增 [lockEpoch]，不改变有效 pending/会话。
      */
     private fun sweepExpiredPending() {
         val now = clock()
@@ -712,7 +819,12 @@ class PhraseVaultManager(
     /**
      * 创建并登记 pending 解锁上下文，返回一次性 handle 与 Cipher。
      *
+     * 在 [stateLock] 内再次校验 [lockEpoch] 未变化：若 prepare 开始后发生过 `lock`/`lockAll`/
+     * 全局取消，则 fail-closed 抛 `PhraseVaultException(STATE_CHANGED)`，不登记 pending。
+     *
+     * @param expectedEpoch prepare 开始时记录的锁定纪元。
      * @return [PhraseUnlockPrepare.Authenticate]。
+     * @throws PhraseVaultException 纪元已变化（STATE_CHANGED）时抛出。
      */
     private fun registerPending(
         groupId: Long,
@@ -720,9 +832,13 @@ class PhraseVaultManager(
         keyVersion: Int,
         cipher: Cipher,
         wrappedDek: WrappedDek?,
+        expectedEpoch: Long,
     ): PhraseUnlockPrepare.Authenticate {
         val handle: String
         synchronized(stateLock) {
+            if (lockEpoch != expectedEpoch) {
+                throw PhraseVaultException(PhraseVaultError.STATE_CHANGED)
+            }
             var candidate = newRandomHandle()
             while (pendingUnlocks.containsKey(candidate)) {
                 candidate = newRandomHandle()
@@ -736,26 +852,49 @@ class PhraseVaultManager(
                 cipher = cipher,
                 wrappedDek = wrappedDek,
                 createdAtMs = clock(),
+                lockEpoch = expectedEpoch,
             )
         }
         return PhraseUnlockPrepare.Authenticate(handle, cipher)
     }
 
     /**
-     * 检查 pending 仍存在且未过期；供非 suspend 提交前使用。
+     * 校验当前 [lockEpoch] 仍等于 prepare 开始时记录的纪元。
      *
-     * @throws PhraseVaultException pending 已被取消/锁定清除或已过期时抛出。
+     * @param expectedEpoch prepare 开始时记录的锁定纪元。
+     * @throws PhraseVaultException 纪元已变化（期间发生锁定/全局取消）时抛出 STATE_CHANGED。
+     */
+    private fun ensureEpochCurrent(expectedEpoch: Long) {
+        synchronized(stateLock) {
+            if (lockEpoch != expectedEpoch) {
+                throw PhraseVaultException(PhraseVaultError.STATE_CHANGED)
+            }
+        }
+    }
+
+    /**
+     * 检查 pending 仍存在、纪元未变化且未过期；供非 suspend 提交前使用。
+     *
+     * @throws PhraseVaultException pending 已被取消/锁定清除、纪元变化（STATE_CHANGED）或
+     * 已过期（HANDLE_EXPIRED）时抛出。
      */
     private fun ensurePendingActive(pending: PendingUnlock) {
         synchronized(stateLock) { ensurePendingActiveLocked(pending) }
     }
 
     /**
-     * 在已持 [stateLock] 时检查 pending 仍存在且未过期。
+     * 在已持 [stateLock] 时检查 pending 仍存在、纪元未变化且未过期。
      *
-     * @throws PhraseVaultException pending 已被取消/锁定清除或已过期时抛出。
+     * 先检查 [lockEpoch]：锁定时会同时清 pending 并递增纪元，若纪元变化一律返回 STATE_CHANGED
+     * （即使 pending 已被移除，与锁定竞态的期望错误码一致）；定向取消不改纪元，走 pending 缺失
+     * 分支同样返回 STATE_CHANGED。
+     *
+     * @throws PhraseVaultException pending 已被取消/锁定清除、纪元变化或已过期时抛出。
      */
     private fun ensurePendingActiveLocked(pending: PendingUnlock) {
+        if (lockEpoch != pending.lockEpoch) {
+            throw PhraseVaultException(PhraseVaultError.STATE_CHANGED)
+        }
         if (pendingUnlocks[pending.handle] !== pending) {
             throw PhraseVaultException(PhraseVaultError.STATE_CHANGED)
         }

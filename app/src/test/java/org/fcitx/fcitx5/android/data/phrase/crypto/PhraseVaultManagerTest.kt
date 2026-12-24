@@ -43,8 +43,10 @@ import javax.crypto.spec.SecretKeySpec
  * 使用 fake repository（仅实现管理器使用的加密路径）、[FakePhraseKeyProvider] 与
  * [FakePhraseCrypto]（真实 AES-GCM + 调用记录）覆盖：首次初始化只在认证成功后生成/包装/落库
  * DEK、重启读取 wrappedDek、并发首解串行化且不覆盖 wrappedDek、pending handle 一次性/取消/过期/
- * 状态变化、锁定与 lockAll 清空、AAD 绑定、条目 roundtrip/篡改 fail-closed、已有条目无 wrapped
- * fail-closed、Activity/IME 共用同一 manager 持有器。
+ * 状态变化、锁定与 lockAll 清空、lockEpoch 锁定竞态（prepare/lockAll、saveWrappedDek 后、UNWRAP
+ * prepare/complete）、统一 60s 超时入口（remainingTtlMs/sweepExpired）、硬件保护转发、handle/输出
+ * toString 脱敏、AAD 绑定、条目 roundtrip/篡改 fail-closed、已有条目无 wrapped fail-closed、
+ * Activity/IME 共用同一 manager 持有器。
  */
 class PhraseVaultManagerTest {
 
@@ -711,6 +713,200 @@ class PhraseVaultManagerTest {
         assertTrue(instances.all { it === instances.first() })
     }
 
+    /** 首次初始化 prepare 期间发生 lockAll：纪元变化使 prepare fail-closed，不登记 pending/不生成 DEK。 */
+    @Test
+    fun lockAllDuringPrepareRejectsStateChangeAndRegistersNoPending() = runBlocking {
+        repository.addEncryptedGroup(1L)
+        val enteredGate = CompletableDeferred<Unit>()
+        val releaseGate = CompletableDeferred<Unit>()
+        repository.getGroupSecretGate = {
+            enteredGate.complete(Unit)
+            releaseGate.await()
+        }
+        coroutineScope {
+            val prepareDeferred = async(Dispatchers.Default) { manager.prepareUnlock(1L) }
+            enteredGate.await()
+            manager.lockAll()
+            releaseGate.complete(Unit)
+            val thrown = runCatching { prepareDeferred.await() }.exceptionOrNull()
+            assertTrue("expected PhraseVaultException but was $thrown", thrown is PhraseVaultException)
+            assertEquals(PhraseVaultError.STATE_CHANGED, (thrown as PhraseVaultException).error)
+        }
+        repository.getGroupSecretGate = null
+
+        assertFalse(manager.isUnlocked(1L))
+        assertNull(vault.get(1L))
+        assertEquals(0, keyProvider.createKeyCalls.get())
+        assertEquals(0, keyProvider.beginWrapCalls.get())
+        assertEquals(0, keyProvider.finishWrapCalls.get())
+        assertEquals(0, repository.saveWrappedDekCalls.get())
+        val secret = repository.getGroupSecret(1L)
+        assertNull(secret.wrappedDek)
+        assertEquals(0, secret.keyVersion)
+    }
+
+    /** UNWRAP prepare 期间发生 lockAll：纪元变化使 prepare fail-closed，不登记 pending/不调用 beginUnwrap。 */
+    @Test
+    fun lockAllDuringUnwrapPrepareRejectsStateChange() = runBlocking {
+        repository.addEncryptedGroup(1L)
+        unlock(1L)
+        manager.lock(1L)
+        val enteredGate = CompletableDeferred<Unit>()
+        val releaseGate = CompletableDeferred<Unit>()
+        repository.getGroupSecretGate = {
+            enteredGate.complete(Unit)
+            releaseGate.await()
+        }
+        coroutineScope {
+            val prepareDeferred = async(Dispatchers.Default) { manager.prepareUnlock(1L) }
+            enteredGate.await()
+            manager.lockAll()
+            releaseGate.complete(Unit)
+            val thrown = runCatching { prepareDeferred.await() }.exceptionOrNull()
+            assertTrue("expected PhraseVaultException but was $thrown", thrown is PhraseVaultException)
+            assertEquals(PhraseVaultError.STATE_CHANGED, (thrown as PhraseVaultException).error)
+        }
+        repository.getGroupSecretGate = null
+
+        assertFalse(manager.isUnlocked(1L))
+        assertNull(vault.get(1L))
+        assertEquals(0, keyProvider.beginUnwrapCalls.get())
+        assertEquals(1, repository.saveWrappedDekCalls.get())
+        assertNotNull(repository.getGroupSecret(1L).wrappedDek)
+    }
+
+    /** saveWrappedDek 已落库但会话尚未提交时 lockAll：complete 失败、不建会话，wrapped 仍可后续解锁。 */
+    @Test
+    fun lockAllAfterSaveWrappedDekRejectsSessionButKeepsRecoverableWrappedState() = runBlocking {
+        repository.addEncryptedGroup(1L)
+        val auth = manager.prepareUnlock(1L) as PhraseUnlockPrepare.Authenticate
+        val enteredGate = CompletableDeferred<Unit>()
+        val releaseGate = CompletableDeferred<Unit>()
+        repository.afterSaveWrappedDekGate = {
+            enteredGate.complete(Unit)
+            releaseGate.await()
+        }
+        coroutineScope {
+            val completeDeferred = async(Dispatchers.Default) {
+                manager.completeUnlock(1L, auth.handle, auth.cipher)
+            }
+            enteredGate.await()
+            // saveWrappedDek 已写完 wrappedDek，但 complete 尚未提交会话；此时锁定。
+            val midSecret = repository.getGroupSecret(1L)
+            assertNotNull(midSecret.wrappedDek)
+            assertEquals(1, midSecret.keyVersion)
+            manager.lockAll()
+            releaseGate.complete(Unit)
+            val result = completeDeferred.await()
+            expectVaultFailure(result, PhraseVaultError.STATE_CHANGED)
+        }
+        repository.afterSaveWrappedDekGate = null
+
+        assertFalse(manager.isUnlocked(1L))
+        assertNull(vault.get(1L))
+        assertEquals(1, keyProvider.finishWrapCalls.get())
+        assertEquals(1, repository.saveWrappedDekCalls.get())
+        val secret = repository.getGroupSecret(1L)
+        assertNotNull(secret.wrappedDek)
+        assertEquals(1, secret.keyVersion)
+
+        // 已持久化的 wrappedDek 仍可用于后续解锁（锁定不会破坏数据）。
+        val reauth = manager.prepareUnlock(1L) as PhraseUnlockPrepare.Authenticate
+        assertTrue(manager.completeUnlock(1L, reauth.handle, reauth.cipher).isSuccess)
+        assertTrue(manager.isUnlocked(1L))
+    }
+
+    /** UNWRAP complete 的仓库读取期间发生 lockAll：纪元变化使 complete 失败，不调用 finishUnwrap/不建会话。 */
+    @Test
+    fun lockAllDuringUnwrapCompleteRejectsSession() = runBlocking {
+        repository.addEncryptedGroup(1L)
+        unlock(1L)
+        manager.lockAll()
+        val auth = manager.prepareUnlock(1L) as PhraseUnlockPrepare.Authenticate
+        val enteredGate = CompletableDeferred<Unit>()
+        val releaseGate = CompletableDeferred<Unit>()
+        repository.getGroupSecretGate = {
+            enteredGate.complete(Unit)
+            releaseGate.await()
+        }
+        coroutineScope {
+            val completeDeferred = async(Dispatchers.Default) {
+                manager.completeUnlock(1L, auth.handle, auth.cipher)
+            }
+            enteredGate.await()
+            manager.lockAll()
+            releaseGate.complete(Unit)
+            val result = completeDeferred.await()
+            expectVaultFailure(result, PhraseVaultError.STATE_CHANGED)
+        }
+        repository.getGroupSecretGate = null
+
+        assertFalse(manager.isUnlocked(1L))
+        assertNull(vault.get(1L))
+        assertEquals(0, keyProvider.finishUnwrapCalls.get())
+        assertEquals(1, repository.saveWrappedDekCalls.get())
+        assertNotNull(repository.getGroupSecret(1L).wrappedDek)
+    }
+
+    /** manager 暴露统一 60s 超时入口：remainingTtlMs 查询剩余时间，sweepExpired 清理过期 pending/DEK。 */
+    @Test
+    fun remainingTtlAndSweepExpiredExposeUnifiedTimeoutState() = runBlocking {
+        repository.addEncryptedGroup(1L)
+        assertEquals(0L, manager.remainingTtlMs(1L))
+        unlock(1L)
+        assertEquals(PhraseVaultPolicy.SESSION_TIMEOUT_MS, manager.remainingTtlMs(1L))
+
+        clock.advance(20_000)
+        assertEquals(40_000L, manager.remainingTtlMs(1L))
+        assertTrue(manager.isUnlocked(1L))
+        manager.touch(1L)
+        assertEquals(60_000L, manager.remainingTtlMs(1L))
+        clock.advance(60_000)
+        assertEquals(0L, manager.remainingTtlMs(1L))
+        assertFalse(manager.isUnlocked(1L))
+        assertNull(vault.get(1L))
+
+        // 过期 pending 由公开 sweepExpired 清理（不必等下一次 prepare）。
+        val auth = manager.prepareUnlock(1L) as PhraseUnlockPrepare.Authenticate
+        clock.advance(PhraseVaultPolicy.PENDING_UNLOCK_TIMEOUT_MS)
+        manager.sweepExpired()
+        val expiredResult = manager.completeUnlock(1L, auth.handle, auth.cipher)
+        expectVaultFailure(expiredResult, PhraseVaultError.HANDLE_INVALID)
+        assertFalse(manager.isUnlocked(1L))
+
+        // sweepExpired 不得清理仍有效的会话；超过 60s 后再次 sweep 才清理。
+        unlock(1L)
+        clock.advance(30_000)
+        manager.sweepExpired()
+        assertTrue(manager.isUnlocked(1L))
+        clock.advance(30_000)
+        manager.sweepExpired()
+        assertFalse(manager.isUnlocked(1L))
+        assertNull(vault.get(1L))
+    }
+
+    /** manager 转发 provider 的硬件保护查询，Task 4 可据此提示软件 Keystore 风险。 */
+    @Test
+    fun managerForwardsKeyHardwareBackedFromProvider() {
+        keyProvider.hardwareBacked = false
+        assertFalse(manager.isKeyHardwareBacked())
+        keyProvider.hardwareBacked = true
+        assertTrue(manager.isKeyHardwareBacked())
+        keyProvider.hardwareBacked = false
+        assertFalse(manager.isKeyHardwareBacked())
+    }
+
+    /** PhraseUnlockPrepare.Authenticate 的 toString 必须脱敏 handle/Cipher，避免进入日志。 */
+    @Test
+    fun unlockPrepareToStringRedactsHandle() = runBlocking {
+        repository.addEncryptedGroup(1L)
+        val auth = manager.prepareUnlock(1L) as PhraseUnlockPrepare.Authenticate
+        val text = auth.toString()
+        assertTrue(text.contains("<redacted>"))
+        assertFalse(text.contains(auth.handle))
+        assertTrue(text.contains("cipher=<redacted>"))
+    }
+
     /** 条目载荷编解码：保留内容空白/换行/emoji，标题按校验规则 trim，拒绝畸形字节。 */
     @Test
     fun entryPayloadCodecRoundTripsAndRejectsMalformedBytes() {
@@ -806,6 +1002,10 @@ private class FakePhraseRepository(
     /** 测试注入的 getGroupSecret 挂起 gate；用于制造并发/锁定竞态。 */
     @Volatile
     var getGroupSecretGate: (suspend () -> Unit)? = null
+
+    /** 测试注入的“saveWrappedDek 已写入后”挂起 gate；用于制造锁定发生在写库后/提交会话前的竞态。 */
+    @Volatile
+    var afterSaveWrappedDekGate: (suspend () -> Unit)? = null
 
     /**
      * 添加一个加密分组。
@@ -996,6 +1196,8 @@ private class FakePhraseRepository(
             )
             saveWrappedDekCalls.incrementAndGet()
         }
+        // 写入已完成但尚未返回；测试可在此挂起并注入 lockAll，覆盖“saveWrappedDek 后、提交会话前”竞态。
+        afterSaveWrappedDekGate?.invoke()
     }
 
     /** 新增密文条目（校验参数与分组类型）。 */

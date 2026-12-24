@@ -107,6 +107,32 @@ class PhraseVaultTest {
         assertNull(vault.get(1L))
     }
 
+    /** remainingTtlMs 报告剩余时间、不续期，并在 0 时移除过期会话；未解锁返回 0。 */
+    @Test
+    fun remainingTtlMsReportsAndClearsExpiredSessionWithoutRefreshing() {
+        val clock = FakeClock()
+        val vault = PhraseVault(clock = clock::now)
+        assertEquals(0L, vault.remainingTtlMs(1L))
+
+        vault.put(1L, key(1))
+        assertEquals(PhraseVaultPolicy.SESSION_TIMEOUT_MS, vault.remainingTtlMs(1L))
+
+        clock.advance(20_000)
+        assertEquals(40_000L, vault.remainingTtlMs(1L))
+        assertTrue(vault.isUnlocked(1L))
+        clock.advance(40_000)
+        assertEquals(0L, vault.remainingTtlMs(1L))
+        assertFalse(vault.isUnlocked(1L))
+        assertNull(vault.get(1L))
+
+        vault.put(2L, key(2))
+        clock.advance(30_000)
+        assertEquals(30_000L, vault.remainingTtlMs(2L))
+        clock.advance(30_000)
+        assertEquals(0L, vault.remainingTtlMs(2L))
+        assertNull(vault.get(2L))
+    }
+
     /** lock 只清除指定分组；lockAll 清除全部会话。 */
     @Test
     fun lockAndLockAllClearSessions() {
