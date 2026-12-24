@@ -6,5 +6,8 @@
   "buildFile": null,
   "tagPrefix": "v",
   "versionLine": "0.4",
-  "bumpCeiling": "patch"
+  "bumpCeiling": "patch",
+  "translationOverrides": {
+    "c190bae9ffa250d74c7689dd685793f60d1a627d": "同步官方上游 fcitx5 子模块与 prebuilt，以引入新的拼写词典。"
+  }
 }

@@ -90,6 +90,15 @@ class TranslationTests(unittest.TestCase):
             auto_release.extract_zh(body), "Note: 这是中文说明 第二行"
         )
 
+    def test_group_commits_accepts_configured_translation_override(self):
+        groups = auto_release.group_commits(
+            [commit("Update fcitx5 submodules and prebuilt", zh=None)],
+            "example/repo",
+            {"a" * 40: "同步官方上游子模块。"},
+        )
+        notes = auto_release.render_release_notes("0.4.4", "2026-12-24", groups, "example/repo")
+        self.assertIn("同步官方上游子模块。", notes)
+
     def test_group_commits_rejects_missing_translation(self):
         with self.assertRaises(auto_release.MissingTranslationError) as ctx:
             auto_release.group_commits(
