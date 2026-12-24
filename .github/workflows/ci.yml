@@ -74,6 +74,9 @@ jobs:
       - name: Validate pinyin baseline gate
         run: python3 scripts/test_check_pinyin_baseline.py
 
+      - name: Validate pinyin context scenario checker
+        run: python3 scripts/test_check_pinyin_context_scenario.py
+
       # Native/addon tests and the fixed-set benchmark live in this required
       # `test` job so they block PRs without a new branch-protection context.
       - name: Install native build dependencies
@@ -151,6 +154,11 @@ jobs:
             -DEVENT_LOOP_BACKEND=libuv
           cmake --build "$RUNNER_TEMP/fcitx5-build" -j "$(nproc)"
           cmake --install "$RUNNER_TEMP/fcitx5-build"
+          # BUILD_SPELL_DICT=Off skips the downloaded spell dictionary, but
+          # the opt-in English passthrough addon tests need the pinned en_dict.
+          mkdir -p "$NATIVE_PREFIX/share/fcitx5/spell"
+          cp lib/fcitx5/src/main/cpp/prebuilt/spell-dict/en_dict.fscd \
+            "$NATIVE_PREFIX/share/fcitx5/spell/en_dict.fscd"
 
       # ENABLE_DATA=On defines/install sc.dict, extb.dict, table dicts and
       # zh_CN.lm (built as sc.lm). ENABLE_TOOLS=On is required because the
@@ -234,6 +242,18 @@ jobs:
             --extra "$PREBUILT/libime/data/extb.dict" \
             --extra app/src/main/assets/usr/share/fcitx5/pinyin/dictionaries/qingjian.dict \
             --lm "$PREBUILT/libime/data/zh_CN.lm"
+
+      - name: Run pinyin context scenario experiments
+        run: |
+          PREBUILT=lib/fcitx5/src/main/cpp/prebuilt
+          python3 scripts/check_pinyin_context_scenario.py \
+            --harness "$RUNNER_TEMP/pinyin-harness-build/pinyin_harness" \
+            --dict "$PREBUILT/libime/data/sc.dict" \
+            --extra "$PREBUILT/chinese-addons-data/pinyin/chaizi.dict" \
+            --extra "$PREBUILT/libime/data/extb.dict" \
+            --extra app/src/main/assets/usr/share/fcitx5/pinyin/dictionaries/qingjian.dict \
+            --lm "$PREBUILT/libime/data/zh_CN.lm" \
+            --json-out "$RUNNER_TEMP/pinyin-benchmark/context-report.json"
 
       - name: Run pinyin fixed-set benchmark
         run: |

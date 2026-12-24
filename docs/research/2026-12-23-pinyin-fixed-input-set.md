@@ -11,8 +11,8 @@
 
 - 固定输入集已落盘：`docs/research/2026-12-23-pinyin-fixed-input-set.json`（sha256 `4860d440…`），dev 集 **66 条 / 9 类**，另有 held-out 预留政策（不放入本文件）。
 - 评测入口已落盘：`scripts/pinyin_benchmark.py`（仅标准库；内嵌 C++ 宿主 harness 源码，可选构建；可只消费 JSONL 结果）；默认 fuzzy flags 已与上游同步后的 Android 默认一致（`PartialFinal` 关闭）。
-- 单元测试：`scripts/test_pinyin_benchmark.py`，**70 个测试通过**（命令见 §6）；另有 `scripts/test_check_pinyin_baseline.py` 等门禁测试。
-- 当前 HEAD 基线**已实际重建并运行**：宿主 C++ harness 从当前子模块工作树 `bootstrap` 构建，加载 sc.dict + chaizi.dict + extb.dict + qingjian.dict（sha256 `21d33ad0…`，4,939,613 bytes）+ zh_CN.lm；两次运行指标一致：**Top-1 55/66、Top-5 58/66、MRR 0.8535、护栏 7/7**。详见 §5 与 `docs/research/2026-12-24-pinyin-baseline.json`。
+- 单元测试：`scripts/test_pinyin_benchmark.py`，**84 个测试通过**（命令见 §6）；另有 `scripts/test_check_pinyin_baseline.py`、`scripts/test_check_pinyin_context_scenario.py` 等门禁/矩阵测试。
+- 当前 HEAD 基线**已实际刷新并运行（M3.1）**：新增 history/context/learn/carry/user-dict harness 能力后重建宿主 C++ harness，仍加载 sc.dict + chaizi.dict + extb.dict + qingjian.dict（sha256 `21d33ad0…`，4,939,613 bytes）+ zh_CN.lm；两次默认运行与 0.2/0.3/0.4 权重扫描指标一致：**Top-1 55/66、Top-5 58/66、MRR 0.8535、护栏 7/7**。详见 §5、`docs/research/2026-12-24-pinyin-baseline.json` 与 `docs/research/2026-12-24-pinyin-m3.1-context.md`。
 - v0.4.1 历史基线见 §4；其数字来自旧 corpus 修订版（8 类、`hello` 当时仍计入护栏），与当前 JSON 不可直接按类别/护栏对比。
 
 ## 2. 固定输入集
@@ -50,6 +50,7 @@
 - 以计划中的样例为骨架，并为同一目标词补充最小对照（如 `aishangni`/`aishangnni`、`shangni`/`shangnni`、`womende`/`womend`）。
 - 目标词均在青简或内置 `sc.dict` 中有依据，或由可验证的词典分段组成（如 `上你`）；不凭空编造候选。
 - 反例护栏覆盖：合法跨音节双字母（`jinni`/`fannao`）、合法简拼（`nhao`/`womend`）、原样优先（`shabi`）、分段边界（`xian`/`xi'an`）。英文 `hello` 保留为 informational 观察项，不再计入护栏。
+- 英文透传（`PinyinEngineConfig.EnglishPassthrough`，默认 false）是 opt-in 的 addon 行为，由 addon `testpinyin` 的 `testEnglishPassthrough` 覆盖；host harness 与固定集基线不开启该开关，`hello` 仍保持 informational。
 - 长尾词区分“生僻词”（如 `饕餮`、`魑魅魍魉`）与“青简独有短语”（如 `坚持住`、`高速通信`、`干什么去`），用于观察词频权重对低频排序的影响。
 - 预期目标来自语言/词典事实与明确护栏策略，不依据某一次运行结果倒推；基线未命中的条目如实保留并记录。
 
@@ -72,6 +73,7 @@
 - `validate`：校验收据 JSON schema 与唯一性。
 - `report`：读取已保存的 JSONL 候选结果，输出 Top-1/Top-5/MRR/MRR@5、分类明细、误纠报告、延迟统计与 Top-1 misses。
 - `run`：调用宿主 harness（stdin 输入、stdout JSONL），校验每个输入都有结果，然后评分。
+- `scenario`：按 `input` 或 `input<TAB>selectText` 行运行 harness，用于记忆/上下文 A/B；支持 `--history-weight/--context/--learn/--carry-context/--user-dict`（默认关闭，见 `docs/research/2026-12-24-pinyin-m3.1-context.md`）。
 - `build-harness`：将内嵌的 C++ harness 写入构建目录并编译（不写仓库）。
 - `bootstrap`：从当前子模块工作树构建 Fcitx5Utils + libime 到 `/tmp`，再编译 harness。**注意：它构建的是当前子模块工作树，不是历史提交快照。**
 
@@ -90,12 +92,12 @@
 harness 源码内嵌于脚本，加载顺序与 Fcitx5 Pinyin 一致：
 
 - 字典层：`PinyinDictionary::SystemDict` 加载 `sc.dict`，随后 add/set `chaizi.dict`、`extb.dict`、`qingjian.dict`（对应 `loadBuiltInDict()` + `loadExtraDict()`）。
-- 语言模型：`UserLanguageModel(zh_CN.lm)`；无 `user.dict`、无历史、无上下文词。
+- 语言模型：`UserLanguageModel(zh_CN.lm)`；默认无 `user.dict`、无历史、无上下文词。可选实验 flag：`--history-weight W`（默认 0.2，校验 `0<W<=1`）、`--context WORD`（每行 `setContextWords`）、`--learn`（选中后 `learn()` 而非 `learnMemory()`）、`--carry-context`（跨行保留 `selectedWordsWithPinyin()`）、`--user-dict PATH`（加载 `PinyinDictionary::UserDict`）。固定集默认运行全部保持关闭。
 - `PinyinIME`：`setNBest(2)`、`setWordCandidateLimit(15)`、`setPartialLongWordLimit(4)`、`setScoreFilter(1.0F)`。
 - `PinyinCorrectionProfile(Qwerty)` + `Correction` flag（Android/iOS 默认）。
 - fuzzy flags：`VE_UE`、`CommonTypo`、`AdvancedTypo`、`Letter`、`Inner`、`InnerShort`（`fcitx5-chinese-addons` 的 Android 默认 `FuzzyConfig`，`commonTypo` 同时开启 `CommonTypo` 与 `AdvancedTypo`）。上游同步后 `PartialFinal` 默认已为 false，harness 默认不再启用；`--fuzzy none` 会关闭上述默认 flags（`TypoCorrection` 仍由 `--typo` 独立控制）。
 - 编辑级纠错：`TypoCorrection` 默认开启（对应 Fcitx `FuzzyConfig.typoCorrection` 默认 true，独立于其他 fuzzy 项）。`run --typo off` 仅关闭该 flag，保持其余默认配置用于 A/B；`run --typo default` 为默认。
-- 每个输入新建 `PinyinContext`，`setMaxSentenceLength(35)`；逐字符 `type`，最后取 `candidatesToCursor()`（去重，最多 15 个）。
+- 每个输入新建 `PinyinContext`，`setMaxSentenceLength(35)`；逐字符 `type`，最后取 `candidatesToCursor()`（去重，最多 15 个）。场景行可选 `input<TAB>selectText`；启用 `--carry-context` 时下一行会用上一行成功选择的词/拼音作为上下文。
 
 延迟定义：
 
@@ -160,7 +162,7 @@ python3 scripts/pinyin_benchmark.py report \
 
 - `bootstrap` 默认构建的是**当前子模块工作树**；如果本地正在开发 native 改动，编译失败可能来自未完成的工作树，而不是评测脚本。基线复现应使用上面的干净提交快照（并包含 libime 的嵌套子模块 `src/libime/core/kenlm`，`git archive` 不会自动带上它）。
 - 历史 v0.4.1 基线实际构建前缀位于 `/tmp/qingjian-bench/libime-prefix`、`/tmp/qingjian-bench/fcitx5-prefix`，harness 位于 `/tmp/qingjian-bench/harness-script-build/pinyin_harness`（该构建早于并发的 libime native 改动）。
-- **当前 M0-M1 基线（2026-12-24）**：先以 `bootstrap --work-dir /tmp/qingjian-pinyin-bench-m0 --jobs 8` 从当前子模块工作树重建 Fcitx5Utils+libime，再用当前脚本的 `build-harness` 重新编译 harness（产物 `/tmp/qingjian-m0m1-harness/pinyin_harness`，binary sha256 `728c2be7…`，source sha256 `db0cc4d5…`）；构建命令、binary/source sha、两次运行结果与延迟见 §5 和 `docs/research/2026-12-24-pinyin-baseline.json`。
+- **当前 M3.1 基线（2026-12-24）**：复用 M2 的 native 前缀 `/tmp/qingjian-m2/native` 与 `/tmp/fcitx5-install`，用当前脚本 `build-harness` 重新编译 harness（产物 `/tmp/qingjian-m3/harness-build/pinyin_harness`，binary sha256 `77a33b66…`，source sha256 `4b92b0d3…`）；构建命令、binary/source sha、两次默认运行、0.2/0.3/0.4 权重扫描与延迟见 §5 和 `docs/research/2026-12-24-pinyin-baseline.json`。历史 M0-M1 构建记录保留在 git 历史与旧版 §5 中。
 - **干净快照上的 `bootstrap` 已验证（加入 TypoCorrection 之前）**：以 `/tmp/qingjian-clean-repo`（fcitx5 `1e00551`、libime `ecd23795`、嵌套 kenlm `4cb443e` 的 archive 快照）运行 `bootstrap --repo-root /tmp/qingjian-clean-repo --work-dir /tmp/qingjian-pinyin-bench-clean` 成功，产物在 `/tmp/qingjian-pinyin-bench-clean/`。用该 harness 与原始 `qingjian.dict` 重跑固定集，66 条候选 Top-5 与基线逐条一致，指标完全一致（Top-1 42/66、Top-5 49/66、MRR 0.6811）。当前脚本默认引用 `TypoCorrection`，对这些旧快照会按预期编译失败；旧 harness 产物仍可用于复现基线。
 - **v0.4.1 历史基线必须使用 `HEAD` 原始 `qingjian.dict`**：当时工作树中的 `app/src/main/assets/.../qingjian.dict` 曾被另一任务临时替换为带权重版本（5,633,925 bytes）。v0.4.1 基线命令应把 `--extra` 指向 `/tmp/qingjian-bench/qingjian-v0.4.1.dict`（从 `git show HEAD:app/src/main/assets/usr/share/fcitx5/pinyin/dictionaries/qingjian.dict` 提取，sha256 `21d33ad09cfe156965c482b70d82578fe2e383f3583c52ffd88061844d31f712`）。当前工作树已恢复该原始文件（4,939,613 bytes）。
 - `--extra` 的顺序即字典层顺序：chaizi → extb → qingjian。若只测青简权重，不要省略 sc.dict，否则与 Android 候选环境不一致。
@@ -228,35 +230,23 @@ python3 scripts/pinyin_benchmark.py report \
 
 三次重复运行：Top-1/Top-5/MRR 指标完全一致（42/66、49/66、0.6811、0.6773）；仅 `womend` 的等分低排名候选在第 2 次运行中顺序互换，不影响排名与指标。延迟波动较大（同机并发构建/负载导致 run3 明显更快），只能作为宿主参考，不能当作 Android 真机延迟。
 
-## 5. 当前基线（2026-12-24，M0-M1 实测）
+## 5. 当前基线（2026-12-24，M3.1 刷新）
 
 机器可读记录：`docs/research/2026-12-24-pinyin-baseline.json`。
 
-- 代码：分支 `feat/pinyin-0.4.4-m0-m1` @ `3a55b6c6a`（基于 `origin/master` `8f2ae2dde`，0.4.3 + 官方上游同步）；libime worktree/gitlink `74e644cb…`，fcitx5-chinese-addons worktree/gitlink `0c8374a…`（含 M1.2 标记），嵌套 kenlm `4cb443e6…`。harness 实际使用 fcitx5 worktree `1e005518…`（父仓 gitlink 为 `2ad804c…`，差异记录在基线 JSON）。
+- 代码：分支 `feat/pinyin-0.4.6-m3` @ `8fa0bf468`（基于 `origin/master` v0.4.5）；libime worktree/gitlink `2303028…`，fcitx5-chinese-addons worktree/gitlink `60089d8…`，嵌套 kenlm `4cb443e…`；harness 实际使用 fcitx5 worktree `1e005518…`（父仓 gitlink 为 `2ad804c…`，差异记录在基线 JSON）。
 - 固定集：`docs/research/2026-12-23-pinyin-fixed-input-set.json`，sha256 `4860d440492d108fe0c77b1dd17ae34ffe12b3e46e3f7b9e007cbff218f4b4eb`，66 条 / 9 类。
 - 资产：`sc.dict` `38b9ca9a…`、`chaizi.dict` `c4b77dc5…`、`extb.dict` `4bb85351…`、`qingjian.dict` `21d33ad0…`（4,939,613 bytes）、`zh_CN.lm` `3588b394…`。
-- harness 重建：`bootstrap --work-dir /tmp/qingjian-pinyin-bench-m0 --jobs 8`（约 2m33s），再执行 `build-harness --libime-prefix /tmp/qingjian-pinyin-bench-m0/libime-prefix --fcitx-prefix /tmp/qingjian-pinyin-bench-m0/fcitx5-prefix --build-dir /tmp/qingjian-m0m1-harness`；built source sha256 与当前脚本内嵌 `HARNESS_SOURCE` 一致（`db0cc4d5…`），binary sha256 `728c2be7…`。默认 fuzzy flags 已去掉 `PartialFinal`（typo flags 日志由 `7200769` 变为 `7135233`）。
-- 运行命令（两次运行，均 exit 0；结果在 `/tmp/m0m1-bench-final/`，未提交）：
-  ```bash
-  python3 scripts/pinyin_benchmark.py run \
-    --corpus docs/research/2026-12-23-pinyin-fixed-input-set.json \
-    --harness /tmp/qingjian-m0m1-harness/pinyin_harness \
-    --dict app/src/main/assets/usr/share/libime/sc.dict \
-    --extra app/src/main/assets/usr/share/fcitx5/pinyin/chaizi.dict \
-    --extra app/src/main/assets/usr/share/libime/extb.dict \
-    --extra app/src/main/assets/usr/share/fcitx5/pinyin/dictionaries/qingjian.dict \
-    --lm app/src/main/assets/usr/share/libime/zh_CN.lm \
-    --results-out /tmp/m0m1-bench-final/default-1.jsonl \
-    --json-out /tmp/m0m1-bench-final/default-1.json
-  ```
-  第二次仅将输出文件名改为 `run2`；原始结果与报告在 `/tmp/m0m1-bench-final/`（未提交），sha256 记录在基线 JSON。
-- 结果（两次运行指标完全一致）：
+- harness 重建：`build-harness --libime-prefix /tmp/qingjian-m2/native --fcitx-prefix /tmp/fcitx5-install --build-dir /tmp/qingjian-m3/harness-build`（复用 M2 native 前缀，未重跑 bootstrap）；内嵌/构建 source sha256 一致（`4b92b0d3…`），binary sha256 `77a33b66…`。默认 fuzzy flags 未变（typo flags 日志仍为 `7135233`）。
+- 运行命令（两次默认运行 + 0.2/0.3/0.4 权重扫描，均 exit 0；结果在 `/tmp/qingjian-m3/bench/`，未提交）；完整命令见 `docs/research/2026-12-24-pinyin-m3.1-context.md` §2，sha256 记录在基线 JSON。
+- 结果（两次默认运行与 0.2/0.3/0.4 扫描指标一致）：
   - 全部：**Top-1 55/66（83.3%）、Top-5 58/66（87.9%）、MRR 0.8535、MRR@5 0.8535**；
   - 非护栏：59 例，Top-1 48/59（81.4%）、Top-5 51/59（86.4%）、MRR 0.8362；
   - 护栏（7 条 `must_not_miscorrect=true`）：**7/7**，违规 0，`violations=[]`。
 - 分类（Top-1 / Top-5）：`exact` 13/13、`repeat_delete` 9/9、`substitution` 1/1、`omission` 3/4、`transposition` 5/5、`neighbor_key` 4/4、`fuzzy` 3/10（Top-5 5/10）、`negative` 7/8（含 informational 的 `hello`）、`long_tail` 10/12（Top-5 11/12）。
-- 延迟（宿主，两次运行范围，ms）：final-key decode p50 4.126–4.213 / p95 7.479–7.554；candidate-list p50 0.004 / p95 0.004–0.005；final response p50 4.130–4.217 / p95 7.484–7.558；full typing p50 24.079–24.580 / p95 61.937–62.484。完整分位数见基线 JSON；宿主延迟仅作对比参考。
-- 两次运行的候选列表仅在低排名同分候选顺序上不同（`woxiagnqu` 第 3/4、`sijie` 第 9/10、`lengli` 第 9 名之后、`womend` 第 6–8）；Top-1/Top-5/MRR 与护栏一致。
+- 历史权重扫描（`--history-weight 0.2/0.3/0.4`）：Top-1/Top-5/MRR/护栏完全一致；仅低排名顺序变化（如 `nihooma` 第 2/3 名，`jintian`/`jintiann` 第 8 名之后，`beijin`、`dinwei`、`sijie`、`lengli`、`womend`、`zhongdengqiangdu` 等），详见 `history_weight_sweep` 与 M3.1 文档。
+- 延迟（宿主，M3.1 两次默认运行，ms）：final-key decode p50 9.602–11.543 / p95 16.852–17.946；candidate-list p50 0.005 / p95 0.008；final response p50 9.607–11.549 / p95 16.859–17.951；full typing p50 54.874–66.528 / p95 136.155–147.625。完整分位数见基线 JSON；宿主延迟受并发负载影响，仅作对比参考。
+- 两次默认运行的候选列表仅在低排名同分候选顺序上不同（`sijie` 第 9 名之后、`womend` 第 4/5 名及之后）；Top-1/Top-5/MRR 与护栏一致。
 - 已知限制：`beijin` 是合法拼音，当前 Top-1「北进」而非「北京」，`must_not_miscorrect=false`；`hello` 为 informational（`must_not_miscorrect=false`），当前 Top-1「何鲁丽」，即使关闭 fuzzy 仍会按 `he+l+lo` 解析；`fuzzy` 10 例仅 3 例 Top-1 命中，其余依赖默认未开启的 fuzzy flag 或编辑能力不足。详见 §7 与基线 JSON 的 `known_limitations`。
 
 ## 6. 自测
@@ -265,15 +255,15 @@ python3 scripts/pinyin_benchmark.py report \
 python3 scripts/test_pinyin_benchmark.py -v
 ```
 
-本次结果：`Ran 69 tests ... OK`。测试覆盖：
+本次结果：`Ran 84 tests ... OK`。测试覆盖：
 
 - 固定集 schema/字段/类别/最小规模/计划必需输入/held-out 政策/最小对照；当前固定集显式校验为 66 条 / 9 类，`hello` 为 informational，`beijin` 为 known-limitation；
 - schema 负例（重复 id/input、未知类别、空 expected、forbidden 与 expected 重叠、非法 input、未知 fuzzy flag、非 fuzzy 类携带 flag、held-out 缺失等）；
 - JSONL 解析（空行/注释、非法 JSON、字段类型、重复输入、计时字段、空结果）；
 - Top-1/Top-5/MRR/MRR@5、护栏误纠、forbidden 仅检查 Top-5、passthrough 空候选、缺失结果、候选去重、延迟统计与不可用时为 null；
 - 人类可读报告与 JSON 输出；
-- CLI `validate/report/run`（含 fake harness、缺失输入、非可执行 harness、`--results-out`/`--json-out`）；`run --typo default|off`、`run --fuzzy default|none` 透传与非法值拒绝；
-- 内嵌 harness 源码关键配置契约（默认 fuzzy flags 不含 `PartialFinal`、`PinyinFuzzyFlag::TypoCorrection` 与 `--typo`、`--fuzzy` 帮助说明）与 `build-harness` 命令拼接；
+- CLI `validate/report/run/scenario`（含 fake harness、缺失输入、非可执行 harness、`--results-out`/`--json-out`）；`run --typo default|off`、`run --fuzzy default|none` 透传与非法值拒绝；M3.1 上下文 flag 解析/旧 Namespace 兼容/场景 timing 保留；
+- 内嵌 harness 源码关键配置契约（默认 fuzzy flags 不含 `PartialFinal`、`PinyinFuzzyFlag::TypoCorrection` 与 `--typo`、`--fuzzy` 帮助说明、M3.1 的 `--history-weight/--context/--learn/--carry-context/--user-dict`）与 `build-harness` 命令拼接；
 - 基线文件 `docs/research/2026-12-24-pinyin-baseline.json` 的 corpus sha/分类数、git/submodule sha、harness 重建信息、指标/护栏/两次运行/延迟与 known limitation 记录一致性；
 - 文档 `docs/research/2026-12-23-pinyin-fixed-input-set.md` 与当前 JSON/基线一致（66 条 / 9 类、当前指标、护栏、`must_not_miscorrect=false`、`beijin`/`hello` 说明）。
 
@@ -306,8 +296,11 @@ python3 scripts/test_pinyin_benchmark.py -v
 - 评测脚本：`scripts/pinyin_benchmark.py`
 - 自测：`scripts/test_pinyin_benchmark.py`
 - 本说明：`docs/research/2026-12-23-pinyin-fixed-input-set.md`
-- 当前基线原始结果（临时）：`/tmp/m0m1-bench-final/default-1.jsonl`、`default-2.jsonl`、`default-1.json`、`default-2.json`
-- 当前基线 harness（临时）：`/tmp/qingjian-pinyin-bench-m0/harness-build-correct/pinyin_harness`
+- 当前基线原始结果（临时）：`/tmp/qingjian-m3/bench/m31-default-results{1,2}.jsonl`、`m31-default-report{1,2}.json`、`m31-w{0.2,0.3,0.4}-*`
+- 当前基线 harness（临时）：`/tmp/qingjian-m3/harness-build/pinyin_harness`
+- M3.1 上下文场景集：`docs/research/2026-12-24-pinyin-context-scenarios.json`
+- M3.1 上下文矩阵检查：`scripts/check_pinyin_context_scenario.py`、`scripts/test_check_pinyin_context_scenario.py`
+- M3.1 实验记录：`docs/research/2026-12-24-pinyin-m3.1-context.md`
 - 历史 v0.4.1 基线原始结果（临时）：`/tmp/qingjian-bench/baseline-v0.4.1-original.jsonl`、`/tmp/qingjian-bench/baseline-v0.4.1-original.json`
 - 历史 v0.4.1 原始青简词典（临时）：`/tmp/qingjian-bench/qingjian-v0.4.1.dict`
 - 历史 v0.4.1 harness（临时）：`/tmp/qingjian-bench/harness-script-build/pinyin_harness`

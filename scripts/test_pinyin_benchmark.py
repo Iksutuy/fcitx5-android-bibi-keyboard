@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import copy
 import io
 import json
@@ -1136,6 +1137,154 @@ for line in sys.stdin.read().splitlines():
         self.assertIn("scenario selection/learn failed", err.getvalue())
 
 
+class ContextHarnessTests(unittest.TestCase):
+    def parse_run_args(self, *extra):
+        parser = bench.build_parser()
+        argv = [
+            "run",
+            "--harness",
+            "harness",
+            "--dict",
+            "sc.dict",
+            "--lm",
+            "zh_CN.lm",
+            *extra,
+        ]
+        return parser.parse_args(argv)
+
+    def legacy_namespace(self):
+        return argparse.Namespace(
+            dict="sc.dict",
+            lm="zh_CN.lm",
+            extra=[],
+            fuzzy="default",
+            correction="qwerty",
+            typo="default",
+            nbest=2,
+            word_limit=15,
+            long_word_limit=4,
+            max_candidates=15,
+            selection_memory=False,
+            typo_alias_memory=False,
+            fuzzy_preset=None,
+            harness_arg=[],
+        )
+
+    def test_context_flags_default_off_and_opt_in(self):
+        default_args = self.parse_run_args()
+        default_cmd = bench.harness_arguments(default_args)
+        for flag in (
+            "--history-weight",
+            "--context",
+            "--learn",
+            "--carry-context",
+            "--user-dict",
+        ):
+            self.assertNotIn(flag, default_cmd)
+
+        args = self.parse_run_args(
+            "--history-weight",
+            "0.3",
+            "--context",
+            "谁",
+            "--context",
+            "风光",
+            "--learn",
+            "--carry-context",
+            "--user-dict",
+            "/tmp/user.dict",
+        )
+        cmd = bench.harness_arguments(args)
+        self.assertEqual(cmd[cmd.index("--history-weight") + 1], "0.3")
+        contexts = [
+            cmd[index + 1]
+            for index, item in enumerate(cmd)
+            if item == "--context"
+        ]
+        self.assertEqual(contexts, ["谁", "风光"])
+        self.assertIn("--learn", cmd)
+        self.assertIn("--carry-context", cmd)
+        self.assertEqual(cmd[cmd.index("--user-dict") + 1], "/tmp/user.dict")
+
+    def test_explicit_default_history_weight_is_emitted(self):
+        args = self.parse_run_args("--history-weight", "0.2")
+        cmd = bench.harness_arguments(args)
+        self.assertEqual(cmd[cmd.index("--history-weight") + 1], "0.2")
+
+    def test_history_weight_rejects_out_of_range(self):
+        for value in ("0", "-0.1", "1.1", "nan", "inf", "abc"):
+            with self.subTest(value=value):
+                with self.assertRaises(SystemExit):
+                    self.parse_run_args("--history-weight", value)
+        with self.assertRaises(bench.BenchmarkError):
+            bench.harness_arguments(
+                argparse.Namespace(**{**vars(self.legacy_namespace()),
+                                      "history_weight": 0.0})
+            )
+
+    def test_harness_arguments_accepts_legacy_namespace(self):
+        cmd = bench.harness_arguments(self.legacy_namespace())
+        self.assertEqual(cmd[0:2], ["--dict", "sc.dict"])
+        for flag in (
+            "--history-weight",
+            "--context",
+            "--learn",
+            "--carry-context",
+            "--user-dict",
+        ):
+            self.assertNotIn(flag, cmd)
+
+    def test_scenario_parser_accepts_context_flags(self):
+        parser = bench.build_parser()
+        args = parser.parse_args(
+            [
+                "scenario",
+                "--harness",
+                "h",
+                "--dict",
+                "d",
+                "--lm",
+                "l",
+                "--scenario-file",
+                "scenario.tsv",
+                "--history-weight",
+                "0.4",
+                "--context",
+                "谁",
+                "--learn",
+                "--carry-context",
+                "--user-dict",
+                "user.dict",
+            ]
+        )
+        cmd = bench.harness_arguments(args)
+        self.assertEqual(cmd[cmd.index("--history-weight") + 1], "0.4")
+        self.assertEqual(cmd[cmd.index("--context") + 1], "谁")
+        self.assertIn("--learn", cmd)
+        self.assertIn("--carry-context", cmd)
+        self.assertEqual(cmd[cmd.index("--user-dict") + 1], "user.dict")
+
+    def test_parse_scenario_preserves_timing_fields(self):
+        records = bench.parse_scenario_text(
+            '{"input":"kaifa","candidates":["开发","开法"],"selected":"开法",'
+            '"selection_found":true,"learned":true,"scores":[-12.0,-6.0],'
+            '"last_key_ms":1.2,"candidates_ms":0.3,"final_response_ms":1.5,'
+            '"total_ms":4.0}\n'
+        )
+        record = records[0]
+        self.assertEqual(record["last_key_ms"], 1.2)
+        self.assertEqual(record["candidates_ms"], 0.3)
+        self.assertEqual(record["final_response_ms"], 1.5)
+        self.assertEqual(record["total_ms"], 4.0)
+        for bad in (
+            '{"input":"a","candidates":["x"],"last_key_ms":-1}\n',
+            '{"input":"a","candidates":["x"],"final_response_ms":"fast"}\n',
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(bench.BenchmarkError):
+                    bench.parse_scenario_text(bad)
+
+
 class BaselineFileTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -1207,6 +1356,11 @@ class BaselineFileTests(unittest.TestCase):
         self.assertFalse(flags["typo_two_edit"])
         self.assertTrue(harness["two_edit_flags_cli"])
         self.assertEqual(flags["correction"], "qwerty")
+        self.assertEqual(flags["history_weight"], 0.2)
+        self.assertTrue(harness["context_cli"])
+        self.assertTrue(harness["learn_cli"])
+        self.assertTrue(harness["carry_context_cli"])
+        self.assertTrue(harness["user_dict_cli"])
 
     def test_baseline_metrics_and_guardrails(self):
         metrics = self.baseline["metrics"]
@@ -1275,6 +1429,22 @@ class BaselineFileTests(unittest.TestCase):
             self.assertIn(case_id, corpus_ids)
             self.assertIn(case_id, by_id)
 
+    def test_baseline_records_history_weight_sweep(self):
+        sweep = self.baseline["history_weight_sweep"]
+        self.assertEqual(sweep["weights"], [0.2, 0.3, 0.4])
+        self.assertEqual(len(sweep["runs"]), 3)
+        for item in sweep["runs"]:
+            self.assertEqual(item["exit_code"], 0)
+            overall = item["metrics"]["overall"]
+            self.assertEqual(overall["top1_hits"], 55)
+            self.assertEqual(overall["top5_hits"], 58)
+            self.assertAlmostEqual(overall["mrr"], 0.8535, places=4)
+            self.assertEqual(
+                item["metrics"]["guardrails"]["violation_count"], 0
+            )
+            self.assertRegex(item["results_sha256"], r"^[0-9a-f]{64}$")
+        self.assertTrue(sweep["candidate_order_notes"])
+
     def test_docs_record_current_corpus_and_baseline(self):
         text = DOC_PATH.read_text(encoding="utf-8")
         self.assertIn("66 条 / 9 类", text)
@@ -1331,6 +1501,20 @@ class EmbeddedHarnessSourceTests(unittest.TestCase):
             "selection_found",
             "context.selectCandidatesToCursor",
             "context.learnMemory()",
+            "context.learn()",
+            "setContextWords",
+            "setContextWordsWithPinyin",
+            "appendContextWordsWithPinyin",
+            "selectedWordsWithPinyin",
+            "setHistoryWeight",
+            "PinyinDictionary::UserDict",
+            "--history-weight",
+            "--context",
+            "--learn",
+            "--carry-context",
+            "--user-dict",
+            "0 < w <= 1",
+            "history_weight=",
             "learned",
         ]:
             self.assertIn(fragment, source, fragment)

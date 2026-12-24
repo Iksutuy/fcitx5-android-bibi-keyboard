@@ -94,6 +94,7 @@ HARNESS_SOURCE = r"""// Host-only candidate harness for the fixed benchmark set.
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -165,6 +166,11 @@ struct Options {
     bool typoTwoEdit = false;
     bool selectionMemory = false;
     bool typoAliasMemory = false;
+    float historyWeight = 0.2F;
+    std::vector<std::string> contextWords;
+    bool learn = false;
+    bool carryContext = false;
+    std::string userDict;
     size_t nbest = 2;
     size_t wordLimit = 15;
     size_t longWordLimit = 4;
@@ -180,7 +186,9 @@ static void usage(const char *argv0) {
                  "[--fuzzy-preset-flags NAME,NAME] "
                  "[--correction qwerty|none] [--typo default|off] "
                  "[--typo-two-edit] "
-                 "[--selection-memory] [--typo-alias-memory] [--nbest N] "
+                 "[--selection-memory] [--typo-alias-memory] "
+                 "[--history-weight W] [--context WORD]... [--learn] "
+                 "[--carry-context] [--user-dict FILE] [--nbest N] "
                  "[--word-limit N] [--long-word-limit N] "
                  "[--max-candidates N]\n",
                  argv0);
@@ -220,6 +228,21 @@ static bool parseArgs(int argc, char **argv, Options &opt) {
             opt.selectionMemory = true;
         } else if (arg == "--typo-alias-memory") {
             opt.typoAliasMemory = true;
+        } else if (arg == "--history-weight") {
+            try {
+                opt.historyWeight = std::stof(need("--history-weight"));
+            } catch (const std::exception &) {
+                std::fprintf(stderr, "--history-weight must be a number\n");
+                return false;
+            }
+        } else if (arg == "--context") {
+            opt.contextWords.emplace_back(need("--context"));
+        } else if (arg == "--learn") {
+            opt.learn = true;
+        } else if (arg == "--carry-context") {
+            opt.carryContext = true;
+        } else if (arg == "--user-dict") {
+            opt.userDict = need("--user-dict");
         } else if (arg == "--nbest") {
             opt.nbest = std::stoul(need("--nbest"));
         } else if (arg == "--word-limit") {
@@ -252,6 +275,11 @@ static bool parseArgs(int argc, char **argv, Options &opt) {
         std::fprintf(stderr, "--typo must be default or off\n");
         return false;
     }
+    if (!std::isfinite(opt.historyWeight) ||
+        !(opt.historyWeight > 0.0F && opt.historyWeight <= 1.0F)) {
+        std::fprintf(stderr, "--history-weight must satisfy 0 < w <= 1\n");
+        return false;
+    }
     return true;
 }
 
@@ -269,6 +297,10 @@ static std::unique_ptr<PinyinDictionary> loadDictionary(const Options &opt, doub
         auto trie = PinyinDictionary::load(in, PinyinDictFormat::Binary);
         dict->addEmptyDict();
         dict->setTrie(dict->dictSize() - 1, std::move(trie));
+    }
+    if (!opt.userDict.empty()) {
+        dict->load(PinyinDictionary::UserDict, opt.userDict.c_str(),
+                   PinyinDictFormat::Binary);
     }
     loadMs = msSince(start);
     return dict;
@@ -295,6 +327,7 @@ int main(int argc, char **argv) {
         ime.setPartialLongWordLimit(opt.longWordLimit);
         // PinyinEngine::PinyinEngine calls setScoreFilter(1).
         ime.setScoreFilter(1.0F);
+        ime.model()->setHistoryWeight(opt.historyWeight);
 
         // Fcitx5 Pinyin defaults on Android/iOS
         // (fcitx5-chinese-addons PinyinConfig/FuzzyConfig):
@@ -372,13 +405,19 @@ int main(int argc, char **argv) {
                      "meta: libime_dict_load_ms=%.3f lm_load_ms=%.3f "
                      "extras=%zu nbest=%zu word_limit=%zu long_word_limit=%zu "
                      "fuzzy=%s correction=%s typo=%s typo_two_edit=%s "
-                     "selection_memory=%s typo_alias_memory=%s\n",
+                     "selection_memory=%s typo_alias_memory=%s "
+                     "history_weight=%.3f context_words=%zu learn=%s "
+                     "carry_context=%s user_dict=%s\n",
                      dictLoadMs, lmLoadMs, opt.extras.size(), opt.nbest,
                      opt.wordLimit, opt.longWordLimit, opt.fuzzy.c_str(),
                      opt.correction.c_str(), opt.typo.c_str(),
                      typoTwoEditEnabled ? "on" : "off",
                      opt.selectionMemory ? "on" : "off",
-                     opt.typoAliasMemory ? "on" : "off");
+                     opt.typoAliasMemory ? "on" : "off",
+                     opt.historyWeight, opt.contextWords.size(),
+                     opt.learn ? "on" : "off",
+                     opt.carryContext ? "on" : "off",
+                     opt.userDict.empty() ? "(none)" : opt.userDict.c_str());
 
         std::ifstream inputFile;
         std::istream *in = &std::cin;
@@ -391,6 +430,7 @@ int main(int argc, char **argv) {
             in = &inputFile;
         }
 
+        std::vector<HistoryBigram::WordWithCode> carriedWords;
         std::string line;
         while (std::getline(*in, line)) {
             if (!line.empty() && line.back() == '\r') {
@@ -422,6 +462,19 @@ int main(int argc, char **argv) {
             PinyinContext context(&ime);
             // PinyinState::PinyinState sets the same sentence length limit.
             context.setMaxSentenceLength(35);
+            // Explicit context words are set on every line. Carried words from
+            // the previous line are appended after them, matching the engine's
+            // persistent-context behaviour when keepCurrentContext is enabled.
+            if (!opt.contextWords.empty()) {
+                context.setContextWords(opt.contextWords);
+            }
+            if (opt.carryContext && !carriedWords.empty()) {
+                if (opt.contextWords.empty()) {
+                    context.setContextWordsWithPinyin(carriedWords);
+                } else {
+                    context.appendContextWordsWithPinyin(carriedWords);
+                }
+            }
             double lastKeyMs = 0.0;
             for (char c : inputText) {
                 auto keyStart = Clock::now();
@@ -455,8 +508,16 @@ int main(int argc, char **argv) {
                         context.selectCandidatesToCursor(i);
                         selectionFound = true;
                         if (context.selected()) {
-                            context.learnMemory();
+                            if (opt.learn) {
+                                context.learn();
+                            } else {
+                                context.learnMemory();
+                            }
                             learned = true;
+                            if (opt.carryContext) {
+                                carriedWords =
+                                    context.selectedWordsWithPinyin();
+                            }
                         }
                         break;
                     }
@@ -1182,6 +1243,15 @@ def parse_scenario_text(text: str) -> list[dict]:
                     f"scenario line {lineno}: scores must be a list of numbers"
                 )
             clean["scores"] = [float(item) for item in scores]
+        for field in TIMING_FIELDS:
+            if field in obj and obj[field] is not None:
+                number = _as_number(obj[field])
+                if number is None:
+                    raise BenchmarkError(
+                        f"scenario line {lineno}: invalid timing field {field!r} "
+                        "(must be a finite non-negative number)"
+                    )
+                clean[field] = number
         records.append(clean)
     if not records:
         raise BenchmarkError("no scenario records")
@@ -1240,6 +1310,26 @@ def harness_arguments(args: argparse.Namespace) -> list[str]:
         harness_args.append("--selection-memory")
     if getattr(args, "typo_alias_memory", False):
         harness_args.append("--typo-alias-memory")
+    history_weight = getattr(args, "history_weight", None)
+    if history_weight is not None:
+        if isinstance(history_weight, bool) or not isinstance(
+            history_weight, (int, float)
+        ):
+            raise BenchmarkError("--history-weight must be a number")
+        if not math.isfinite(history_weight) or not (
+            0.0 < history_weight <= 1.0
+        ):
+            raise BenchmarkError("--history-weight must satisfy 0 < w <= 1")
+        harness_args += ["--history-weight", str(float(history_weight))]
+    for context_word in getattr(args, "context", None) or []:
+        harness_args += ["--context", context_word]
+    if getattr(args, "learn", False):
+        harness_args.append("--learn")
+    if getattr(args, "carry_context", False):
+        harness_args.append("--carry-context")
+    user_dict = getattr(args, "user_dict", None)
+    if user_dict:
+        harness_args += ["--user-dict", user_dict]
     if getattr(args, "fuzzy_preset", None):
         flags = fuzzy_preset_flags(args.fuzzy_preset)
         harness_args += ["--fuzzy-preset-flags", ",".join(flags)]
@@ -1583,6 +1673,16 @@ def _cmd_bootstrap(args: argparse.Namespace) -> int:
     return 0
 
 
+def history_weight_value(value: str) -> float:
+    """argparse type for --history-weight (0 < w <= 1)."""
+    try:
+        weight = float(value)
+    except (TypeError, ValueError) as exc:
+        raise argparse.ArgumentTypeError("history weight must be a number") from exc
+    if not math.isfinite(weight) or not (0.0 < weight <= 1.0):
+        raise argparse.ArgumentTypeError("history weight must satisfy 0 < w <= 1")
+    return weight
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pinyin_benchmark.py",
@@ -1662,6 +1762,38 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="enable libime typo alias memory for the run (default off)",
     )
+    run_parser.add_argument(
+        "--history-weight",
+        type=history_weight_value,
+        default=None,
+        metavar="W",
+        help=(
+            "override UserLanguageModel history weight (default 0.2; "
+            "requires 0 < w <= 1)"
+        ),
+    )
+    run_parser.add_argument(
+        "--context",
+        action="append",
+        default=[],
+        metavar="WORD",
+        help="set context word for every input line (repeatable)",
+    )
+    run_parser.add_argument(
+        "--learn",
+        action="store_true",
+        help="call PinyinContext::learn() after selection instead of learnMemory()",
+    )
+    run_parser.add_argument(
+        "--carry-context",
+        action="store_true",
+        help="carry selectedWordsWithPinyin from the previous line as context",
+    )
+    run_parser.add_argument(
+        "--user-dict",
+        metavar="PATH",
+        help="load a binary user dictionary into PinyinDictionary::UserDict",
+    )
     run_parser.add_argument("--nbest", type=int, default=2)
     run_parser.add_argument("--word-limit", type=int, default=15)
     run_parser.add_argument("--long-word-limit", type=int, default=4)
@@ -1702,6 +1834,38 @@ def build_parser() -> argparse.ArgumentParser:
     scenario_parser.add_argument("--typo-two-edit", action="store_true")
     scenario_parser.add_argument("--selection-memory", action="store_true")
     scenario_parser.add_argument("--typo-alias-memory", action="store_true")
+    scenario_parser.add_argument(
+        "--history-weight",
+        type=history_weight_value,
+        default=None,
+        metavar="W",
+        help=(
+            "override UserLanguageModel history weight (default 0.2; "
+            "requires 0 < w <= 1)"
+        ),
+    )
+    scenario_parser.add_argument(
+        "--context",
+        action="append",
+        default=[],
+        metavar="WORD",
+        help="set context word for every input line (repeatable)",
+    )
+    scenario_parser.add_argument(
+        "--learn",
+        action="store_true",
+        help="call PinyinContext::learn() after selection instead of learnMemory()",
+    )
+    scenario_parser.add_argument(
+        "--carry-context",
+        action="store_true",
+        help="carry selectedWordsWithPinyin from the previous line as context",
+    )
+    scenario_parser.add_argument(
+        "--user-dict",
+        metavar="PATH",
+        help="load a binary user dictionary into PinyinDictionary::UserDict",
+    )
     scenario_parser.add_argument("--nbest", type=int, default=2)
     scenario_parser.add_argument("--word-limit", type=int, default=15)
     scenario_parser.add_argument("--long-word-limit", type=int, default=4)
