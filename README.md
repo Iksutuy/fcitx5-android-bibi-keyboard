@@ -111,6 +111,11 @@ voice/AIDL/P2 customization. See [docs/releases/v0.4.0.md](docs/releases/v0.4.0.
 - Customizable keyboard layout
 - More input methods (via plugin)
 
+### Common phrases privacy (in development)
+
+- Common phrases, including the encrypted group, are stored only on this device and are not exported. The `phrasedb` database files (`phrasedb`, `phrasedb-wal`, `phrasedb-shm`, `phrasedb-journal`) are excluded from Android auto backup and device transfer.
+- The Monica password bridge requires a separately built and explicitly authorized Monica fork; upstream Monica is not supported. No network permission is added for these features.
+
 ## Screenshots
 
 |拼音, Material Light theme, key border enabled|自然码双拼, Pixel Dark theme, key border disabled|

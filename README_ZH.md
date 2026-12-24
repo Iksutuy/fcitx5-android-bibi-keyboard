@@ -107,6 +107,11 @@
 - 可自定义的键盘布局
 - 更多输入法（通过插件）
 
+### 常用语隐私（开发中）
+
+- 常用语（含加密分组）仅保存在本机，不导出；`phrasedb` 数据库文件（`phrasedb`、`phrasedb-wal`、`phrasedb-shm`、`phrasedb-journal`）已从 Android 自动备份和设备迁移中排除。
+- Monica 密码桥需要单独构建并显式授权的 Monica fork，不支持官方 Monica；这些功能不新增网络权限。
+
 ## 截图
 
 |拼音，Material Light 主题，启用按键边框|自然码双拼，Pixel Dark 主题，禁用按键边框|

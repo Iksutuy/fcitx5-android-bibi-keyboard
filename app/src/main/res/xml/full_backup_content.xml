@@ -48,4 +48,16 @@
     <exclude
         domain="device_file"
         path="data/pinyin/user.typo_alias" />
+    <exclude
+        domain="database"
+        path="phrasedb" />
+    <exclude
+        domain="database"
+        path="phrasedb-wal" />
+    <exclude
+        domain="database"
+        path="phrasedb-shm" />
+    <exclude
+        domain="database"
+        path="phrasedb-journal" />
 </full-backup-content>
