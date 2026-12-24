@@ -30,7 +30,7 @@ Only GitHub Releases are maintained for this fork. Use the asset linked above; l
 ## Pinyin 0.4.4
 
 - Regional fuzzy-pinyin presets in Pinyin fuzzy settings: 川渝/两湖/江浙沪/闽台/广东. A preset overwrites only the 10 regional switches (and leaves `L_R`, `U_OU`, `V_U` and non-regional options untouched); "Custom" and "Clear regional fuzzy" are available, and the default remains unchanged. Because `L_N` is intentionally fuzzy, presets that include it can rank ambiguous exact inputs differently (for example `jinni` → 经历, `nhao` → 良好); this is an opt-in tradeoff, not the default.
-- Typo-corrected candidates now show a trailing `?` in the candidate comment (for example `爱上你?`); an existing full-pinyin comment is merged as `? (ai shang ni)`. Candidate text, selection and submission are unchanged, and the marker follows `TypoCorrection`.
+- Typo-corrected candidates now show a trailing `?` in the candidate comment (for example `爱上你?`); an existing full-pinyin comment is merged as `? (full pinyin)` (libime apostrophe-separated syllables). Candidate text, selection and submission are unchanged, and the marker follows `TypoCorrection`.
 - Baseline maintenance: the host benchmark now matches the current `PartialFinal=false` default; fixed set is 66 cases / 9 categories, with Top-1 55/66, Top-5 58/66 and 0 guardrail violations in default mode.
 
 ## Pinyin 0.4.2

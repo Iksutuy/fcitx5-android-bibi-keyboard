@@ -130,6 +130,16 @@ class PinyinFuzzyPresetsTest {
         assertThrows(IllegalArgumentException::class.java) {
             PinyinFuzzyPresets.parsePresets(smallJson(""))
         }
+        assertThrows(IllegalArgumentException::class.java) {
+            PinyinFuzzyPresets.parsePresets(
+                smallJson("""{"id": "custom", "label": "l_a", "flags": {"L_N": true}}""")
+            )
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            PinyinFuzzyPresets.parsePresets(
+                smallJson("""{"id": "a", "label": "l_a", "flags": {"L_N": false}}""")
+            )
+        }
     }
 
     @Test

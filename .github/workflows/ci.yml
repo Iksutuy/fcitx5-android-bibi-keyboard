@@ -71,6 +71,9 @@ jobs:
       - name: Validate fuzzy preset data
         run: python3 scripts/test_fuzzy_presets.py
 
+      - name: Validate pinyin baseline gate
+        run: python3 scripts/test_check_pinyin_baseline.py
+
       # Native/addon tests and the fixed-set benchmark live in this required
       # `test` job so they block PRs without a new branch-protection context.
       - name: Install native build dependencies
@@ -227,124 +230,9 @@ jobs:
 
       - name: Compare pinyin benchmark against frozen baseline
         run: |
-          python3 - <<'PY'
-          import json
-          import os
-          import sys
-          from pathlib import Path
-
-          report_path = Path(os.environ["RUNNER_TEMP"]) / "pinyin-benchmark/report.json"
-          baseline_path = Path("docs/research/2026-12-24-pinyin-baseline.json")
-          report = json.loads(report_path.read_text(encoding="utf-8"))
-          if not baseline_path.is_file():
-              print(
-                  "::warning::frozen baseline not found at "
-                  f"{baseline_path}; fixed-set benchmark ran and report was saved "
-                  "without a baseline comparison"
-              )
-              sys.exit(0)
-
-          baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
-          base = baseline.get("metrics", baseline)
-          errors = []
-
-          base_overall = base.get("overall")
-          base_categories = base.get("categories")
-          if not isinstance(base_overall, dict) or not isinstance(
-              base_categories, dict
-          ):
-              print(
-                  "::error::baseline must expose metrics.overall and "
-                  "metrics.categories (or top-level overall/categories)",
-                  file=sys.stderr,
-              )
-              sys.exit(1)
-          for field in ("top1_hits", "top5_hits"):
-              if field not in base_overall:
-                  errors.append(f"baseline metrics.overall missing {field}")
-
-          base_sha = baseline.get("corpus", {}).get("sha256")
-          current_sha = report.get("corpus", {}).get("sha256")
-          if base_sha and current_sha and base_sha != current_sha:
-              errors.append(
-                  f"corpus sha256 changed: baseline={base_sha} current={current_sha}"
-              )
-          if baseline.get("corpus", {}).get("case_count") not in (
-              None,
-              report.get("corpus", {}).get("case_count"),
-          ):
-              errors.append("corpus case_count differs from baseline")
-
-          base_overall = base.get("overall", {})
-          cur_overall = report.get("overall", {})
-          for field in ("top1_hits", "top5_hits"):
-              if cur_overall.get(field, 0) < base_overall.get(field, 0):
-                  errors.append(
-                      f"overall {field} regressed: "
-                      f"{cur_overall.get(field)} < {base_overall.get(field)}"
-                  )
-
-          # Plan gate: these categories must not regress on Top-1/Top-5/MRR.
-          for category in (
-              "exact",
-              "repeat_delete",
-              "transposition",
-              "neighbor_key",
-              "substitution",
-          ):
-              base_cat = base.get("categories", {}).get(category)
-              cur_cat = report.get("categories", {}).get(category)
-              if not base_cat or not cur_cat:
-                  errors.append(f"missing category in baseline/report: {category}")
-                  continue
-              missing_fields = [
-                  field
-                  for field in ("top1_hits", "top5_hits", "mrr")
-                  if field not in base_cat or field not in cur_cat
-              ]
-              if missing_fields:
-                  errors.append(
-                      f"{category} missing metric fields: {missing_fields}"
-                  )
-                  continue
-              for field in ("top1_hits", "top5_hits"):
-                  if cur_cat.get(field, 0) < base_cat.get(field, 0):
-                      errors.append(
-                          f"{category} {field} regressed: "
-                          f"{cur_cat.get(field)} < {base_cat.get(field)}"
-                      )
-              if cur_cat.get("mrr", 0.0) + 1e-9 < base_cat.get("mrr", 0.0):
-                  errors.append(
-                      f"{category} mrr regressed: "
-                      f"{cur_cat.get('mrr')} < {base_cat.get('mrr')}"
-                  )
-
-          violations = report.get("guardrails", {}).get("violations", [])
-          if violations:
-              errors.append(
-                  f"guardrail violations: {len(violations)} "
-                  f"{[v.get('id') for v in violations]}"
-              )
-
-          print(
-              "overall: "
-              f"Top-1 {cur_overall.get('top1_hits')}/{cur_overall.get('cases')} "
-              f"(baseline {base_overall.get('top1_hits')}/{base_overall.get('cases')}), "
-              f"Top-5 {cur_overall.get('top5_hits')}/{cur_overall.get('cases')} "
-              f"(baseline {base_overall.get('top5_hits')}/{base_overall.get('cases')}), "
-              f"MRR {cur_overall.get('mrr'):.4f} "
-              f"(baseline {base_overall.get('mrr'):.4f})"
-          )
-          print(
-              f"guardrail violations: {len(violations)} "
-              f"(total guardrails: {report.get('guardrails', {}).get('total')})"
-          )
-          if errors:
-              for error in errors:
-                  print(f"::error::{error}", file=sys.stderr)
-              sys.exit(1)
-          print("benchmark gate passed: no Top-1/Top-5/category/guardrail regressions")
-          PY
+          python3 scripts/check_pinyin_baseline.py \
+            --report "$RUNNER_TEMP/pinyin-benchmark/report.json" \
+            --baseline docs/research/2026-12-24-pinyin-baseline.json
 
       - name: Upload pinyin benchmark report
         if: always()

@@ -102,6 +102,7 @@ object PinyinFuzzyPresets {
         val seenIds = HashSet<String>()
         return file.presets.map { preset ->
             require(preset.id.isNotBlank()) { "fuzzy preset id must not be blank" }
+            require(preset.id != CUSTOM_ID) { "fuzzy preset id must not be '${CUSTOM_ID}'" }
             require(seenIds.add(preset.id)) { "Duplicate fuzzy preset id: ${preset.id}" }
             require(preset.label.isNotBlank()) {
                 "Fuzzy preset ${preset.id} must have a label string resource name"
@@ -111,6 +112,9 @@ object PinyinFuzzyPresets {
                 "Fuzzy preset ${preset.id} has unknown flags: ${unknown.sorted()}"
             }
             val normalized = PRESET_KEYS.associateWith { key -> preset.flags[key] ?: false }
+            require(normalized.values.any { it }) {
+                "Fuzzy preset ${preset.id} must enable at least one PRESET_KEY"
+            }
             Preset(preset.id, preset.label, normalized)
         }
     }
