@@ -4,22 +4,22 @@
   "created": "2026-12-24",
   "branch": "feat/pinyin-0.4.5-m2",
   "release_line": "0.4.3",
-  "description": "M0.1 host-harness baseline for the 66-case fixed input set, rebuilt on M2.2 code with the two-edit harness flag (--typo-two-edit; TypoCorrectionTwoEdit defaults to false and DeleteLetter is enabled with TypoCorrection). Default metrics are unchanged: Top-1 55/66, Top-5 58/66, guardrail violations 0. PartialFinal remains off. Two-edit A/B is recorded in docs/research/2026-12-24-pinyin-m2.2-two-edit.md.",
+  "description": "M2 host-harness baseline for the 66-case fixed input set after M2.1 opt-in memory and M2.2 two-edit/DeleteLetter, with PartialFinal off by default; default metrics unchanged.",
   "git": {
-    "head": "5095c6c5b159ee42c2d7a62cf453c4bc46fa2f0b",
+    "head": "19d9785b8ca2a16d158a52f2418fcadbbe7ce246",
     "origin_master": "5095c6c5b159ee42c2d7a62cf453c4bc46fa2f0b",
     "upstream_sync": "5095c6c5b159ee42c2d7a62cf453c4bc46fa2f0b",
     "submodules": {
       "libime": {
         "path": "lib/libime/src/main/cpp/libime",
-        "worktree_commit": "74e644cb3220e0b98427dd9c07b62cb2b712cbf8",
-        "gitlink_commit": "74e644cb3220e0b98427dd9c07b62cb2b712cbf8",
+        "worktree_commit": "2303028abf8fc45753b9dbdd9235641a61dbdd9f",
+        "gitlink_commit": "2303028abf8fc45753b9dbdd9235641a61dbdd9f",
         "fork_branch": "fcitx5-android-0.4.2"
       },
       "fcitx5-chinese-addons": {
         "path": "lib/fcitx5-chinese-addons/src/main/cpp/fcitx5-chinese-addons",
-        "worktree_commit": "0c8374a21cb18a8ab2da8e4535a3df079ec33f8f",
-        "gitlink_commit": "0c8374a21cb18a8ab2da8e4535a3df079ec33f8f",
+        "worktree_commit": "60089d88aa9d42261f11adc1462f5ddc1456af62",
+        "gitlink_commit": "60089d88aa9d42261f11adc1462f5ddc1456af62",
         "fork_branch": "fcitx5-android-0.4.2",
         "note": "Includes the M1.2 typo ? comment marker; not used by the libime-only host harness."
       },
@@ -35,7 +35,7 @@
         "nested": true
       }
     },
-    "measured_on_commit": "3a55b6c6a1d9b553cb8bca8a425eb65b1cc0ccb4"
+    "measured_on_commit": "19d9785b8ca2a16d158a52f2418fcadbbe7ce246"
   },
   "corpus": {
     "path": "docs/research/2026-12-23-pinyin-fixed-input-set.json",

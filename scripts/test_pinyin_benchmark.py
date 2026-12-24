@@ -1170,11 +1170,11 @@ class BaselineFileTests(unittest.TestCase):
             self.assertRegex(git[key], r"^[0-9a-f]{40}$", key)
         submodules = git["submodules"]
         self.assertTrue(
-            submodules["libime"]["worktree_commit"].startswith("74e644c")
+            submodules["libime"]["worktree_commit"].startswith("2303028")
         )
         self.assertTrue(
             submodules["fcitx5-chinese-addons"]["worktree_commit"].startswith(
-                "0c8374a"
+                "60089d8"
             )
         )
         self.assertEqual(
