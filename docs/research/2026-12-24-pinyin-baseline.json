@@ -6,8 +6,8 @@
   "release_line": "0.4.5",
   "description": "M3.1 host-harness baseline for the 66-case fixed input set after adding history-weight/context/learn/carry-context/user-dict CLI support; default metrics unchanged (SelectionMemory/TypoAliasMemory and TypoCorrectionTwoEdit remain off).",
   "git": {
-    "head": "8fa0bf4685b7e5da7f40cb6727b1a72a0fbee85f",
-    "origin_master": "8fa0bf4685b7e5da7f40cb6727b1a72a0fbee85f",
+    "head": "255b9425082e8668bd4dd55fd1a6e146c59ea73e",
+    "origin_master": "8fa0bf468",
     "upstream_sync": "8fa0bf4685b7e5da7f40cb6727b1a72a0fbee85f",
     "submodules": {
       "libime": {
@@ -18,8 +18,8 @@
       },
       "fcitx5-chinese-addons": {
         "path": "lib/fcitx5-chinese-addons/src/main/cpp/fcitx5-chinese-addons",
-        "worktree_commit": "60089d88aa9d42261f11adc1462f5ddc1456af62",
-        "gitlink_commit": "60089d88aa9d42261f11adc1462f5ddc1456af62",
+        "worktree_commit": "eca58d284d219674fdb6bd5928431b5f96ffb027",
+        "gitlink_commit": "eca58d284d219674fdb6bd5928431b5f96ffb027",
         "fork_branch": "fcitx5-android-0.4.2",
         "note": "Includes the M1.2 typo ? comment marker; not used by the libime-only host harness."
       },
@@ -35,7 +35,7 @@
         "nested": true
       }
     },
-    "measured_on_commit": "8fa0bf4685b7e5da7f40cb6727b1a72a0fbee85f",
+    "measured_on_commit": "255b9425082e8668bd4dd55fd1a6e146c59ea73e",
     "upstream_master": "df8e03243e3f310645af55b111fa38c1c787a3b6"
   },
   "corpus": {

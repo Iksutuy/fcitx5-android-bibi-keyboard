@@ -27,6 +27,14 @@ v0.4.3 is the release line for `master` (v0.4.2 is the previous release):
 
 Only GitHub Releases are maintained for this fork. Use the asset linked above; local unsigned release builds are not supported.
 
+## Pinyin 0.4.6
+
+- Opt-in learning memory: `SelectionMemory` and `TypoAliasMemory` (both default off) remember repeated selections/corrections; Android backup excludes all four learning files and the dictionary page has an independent "Clear learning data" action.
+- Experimental typo correction: single-edit `DeleteLetter` now follows `TypoCorrection`; `TypoCorrectionTwoEdit` is opt-in (default off) and enables two-edit candidates such as `nnihooma → 你好吗` and `shhangnni → 上你`. Default fixed set remains Top-1 55/66, Top-5 58/66, MRR 0.8535, guardrail 0.
+- Opt-in English passthrough: `EnglishPassthrough` (default off) promotes an exact English dictionary word to Top-1 only for lower-case ASCII input that is not a complete pinyin syllable sequence (e.g. `hello`, `ok`, `thanks`); arbitrary ASCII still uses `keyboard-us`, and mixed input is not supported.
+- Context/history experiment: frozen probe scenarios and harness A/B show no incremental benefit from tuning `HistoryWeight` 0.3/0.4 and context/carry modes trigger a guardrail regression; **No-Go for a new HistoryWeight hook/config**, existing history/context behavior is retained.
+- Private held-out 30-case acceptance is deferred until the maintainer provides the private set; no fake held-out is committed. See [held-out status](docs/research/2026-12-24-pinyin-m3.3-heldout.md).
+
 ## Pinyin 0.4.4
 
 - Regional fuzzy-pinyin presets in Pinyin fuzzy settings ([measured results](docs/research/2026-12-24-pinyin-fuzzy-presets.md)): 川渝/两湖/江浙沪/闽台/广东. A preset overwrites only the 10 regional switches (and leaves `L_R`, `U_OU`, `V_U` and non-regional options untouched); "Custom" and "Clear regional fuzzy" are available, and the default remains unchanged. Because `L_N` is intentionally fuzzy, presets that include it can rank ambiguous exact inputs differently (for example `jinni` → 经历, `nhao` → 良好); this is an opt-in tradeoff, not the default.

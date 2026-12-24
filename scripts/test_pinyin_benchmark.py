@@ -1323,7 +1323,7 @@ class BaselineFileTests(unittest.TestCase):
         )
         self.assertTrue(
             submodules["fcitx5-chinese-addons"]["worktree_commit"].startswith(
-                "60089d8"
+                "eca58d2"
             )
         )
         self.assertEqual(
