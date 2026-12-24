@@ -8,6 +8,22 @@ commits and stored under `docs/releases/`.
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-24
+
+### Added / 新增
+- add English passthrough and context experiment harness ([255b942](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/commit/255b9425082e8668bd4dd55fd1a6e146c59ea73e))
+  - 中文：新增默认关闭的 addon 层英文透传（仅非完整拼音且英文词典精确命中时置 Top-1）；增加上下文/历史/学习 harness 选项、冻结探针场景与 HistoryWeight 新 hook 的 No-Go 结论；记录 held-out 延后。默认固定集保持 55/66、58/66、MRR 0.8535、护栏 0；未改 libime 生产代码。
+
+### Fixed / 修复
+- require clean guardrails for context Go verdict ([2e2b2b4](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/commit/2e2b2b41fa325afef355cd132822e8450ede89df))
+  - 中文：上下文/历史矩阵的 Go 判定现在要求所有组合护栏为 0，并补回归测试；将 M3 上下文测试/矩阵接入 CI；addon 测试覆盖单字母不被英文透传提升。
+
+### Documentation / 文档
+- fix baseline origin master hash ([26e6195](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/commit/26e6195fefb59975622e3e984c0c961f44b4510d))
+  - 中文：修正基线 origin_master 为完整提交哈希，测试通过。
+- document M3 features and baseline metadata ([86e0da3](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/commit/86e0da325022a0cb0f709e9e8610554cae125e2d))
+  - 中文：增加 0.4.6 README 说明（记忆、2-edit、英文透传、上下文 No-Go 与 held-out 延后），记录 M3.3 held-out 状态，更新基线 git 元数据与测试期望。
+
 ## [0.4.5] - 2026-12-24
 
 ### Added / 新增
