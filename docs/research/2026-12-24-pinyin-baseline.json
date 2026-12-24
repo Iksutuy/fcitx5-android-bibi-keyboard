@@ -7,7 +7,7 @@
   "description": "M3.1 host-harness baseline for the 66-case fixed input set after adding history-weight/context/learn/carry-context/user-dict CLI support; default metrics unchanged (SelectionMemory/TypoAliasMemory and TypoCorrectionTwoEdit remain off).",
   "git": {
     "head": "255b9425082e8668bd4dd55fd1a6e146c59ea73e",
-    "origin_master": "8fa0bf468",
+    "origin_master": "8fa0bf4685b7e5da7f40cb6727b1a72a0fbee85f",
     "upstream_sync": "8fa0bf4685b7e5da7f40cb6727b1a72a0fbee85f",
     "submodules": {
       "libime": {
