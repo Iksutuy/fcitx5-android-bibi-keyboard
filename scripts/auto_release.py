@@ -366,7 +366,10 @@ def extract_zh(body: str) -> str | None:
     return " ".join(parts) if parts else None
 
 
-def require_translations(commits: list[dict]) -> None:
+def require_translations(
+    commits: list[dict], translation_overrides: dict[str, str] | None = None
+) -> None:
+    overrides = translation_overrides or {}
     missing: list[dict] = []
     seen_hash: set[str] = set()
     for commit in commits:
@@ -374,7 +377,7 @@ def require_translations(commits: list[dict]) -> None:
         if is_release_commit(subject) or commit["hash"] in seen_hash:
             continue
         seen_hash.add(commit["hash"])
-        if not extract_zh(commit.get("body", "")):
+        if not extract_zh(commit.get("body", "")) and not overrides.get(commit["hash"]):
             missing.append(commit)
     if missing:
         details = "\n".join(
@@ -388,8 +391,13 @@ def require_translations(commits: list[dict]) -> None:
         )
 
 
-def group_commits(commits: list[dict], repo: str) -> list[tuple[str, list[str]]]:
-    require_translations(commits)
+def group_commits(
+    commits: list[dict],
+    repo: str,
+    translation_overrides: dict[str, str] | None = None,
+) -> list[tuple[str, list[str]]]:
+    require_translations(commits, translation_overrides)
+    overrides = translation_overrides or {}
     grouped: dict[str, list[str]] = {heading: [] for _, heading in TYPE_GROUPS}
     grouped[OTHER_HEADING] = []
     seen_hash: set[str] = set()
@@ -403,7 +411,7 @@ def group_commits(commits: list[dict], repo: str) -> list[tuple[str, list[str]]]
         ctype, _scope, _bang, _desc = commit_type(subject)
         heading = dict(TYPE_GROUPS).get(ctype or "", OTHER_HEADING)
         short = commit["hash"][:7]
-        zh = extract_zh(commit.get("body", "")) or ""
+        zh = extract_zh(commit.get("body", "")) or overrides.get(commit["hash"]) or ""
         line = f"- {strip_prefix(subject)} ([{short}](https://github.com/{repo}/commit/{commit['hash']}))"
         grouped[heading].append(f"{line}\n  - 中文：{zh}")
     order = [heading for _, heading in TYPE_GROUPS] + [OTHER_HEADING]
@@ -708,7 +716,9 @@ def plan(config: dict, date: str) -> dict | None:
         section = ""
     else:
         try:
-            groups = group_commits(commits, repo)
+            groups = group_commits(
+                commits, repo, config.get("translationOverrides")
+            )
         except MissingTranslationError as exc:
             raise SystemExit(
                 f"cannot plan release {prefix}{release_version}: {exc}"
