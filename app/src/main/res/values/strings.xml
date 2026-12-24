@@ -373,4 +373,9 @@
     <string name="fuzzy_preset_jiangzhehu">Jiangsu-Zhejiang-Shanghai</string>
     <string name="fuzzy_preset_mintai">Fujian-Taiwan</string>
     <string name="fuzzy_preset_guangdong">Guangdong</string>
+    <string name="pinyin_clear_learning_data">Clear learning data</string>
+    <string name="pinyin_clear_learning_data_confirm_title">Clear learning data?</string>
+    <string name="pinyin_clear_learning_data_confirm_message">This clears the learned user dictionary, word history, selection memory and typo alias memory. This cannot be undone.</string>
+    <string name="pinyin_clear_learning_data_done">Learning data cleared</string>
+    <string name="pinyin_clear_learning_data_failed">Failed to clear learning data</string>
 </resources>

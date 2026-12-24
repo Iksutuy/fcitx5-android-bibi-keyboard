@@ -4,17 +4,22 @@
  */
 package org.fcitx.fcitx5.android.ui.main.settings
 
+import android.app.AlertDialog
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.LayoutInflater
+import android.view.Menu
+import android.view.MenuInflater
+import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.NotificationCompat
+import androidx.core.view.MenuProvider
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.activityViewModels
 import androidx.lifecycle.Lifecycle
@@ -23,6 +28,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.fcitx.fcitx5.android.R
+import org.fcitx.fcitx5.android.core.clearPinyinLearningData
 import org.fcitx.fcitx5.android.core.reloadPinyinDict
 import org.fcitx.fcitx5.android.data.pinyin.PinyinDictManager
 import org.fcitx.fcitx5.android.data.pinyin.dict.BuiltinDictionary
@@ -38,6 +44,7 @@ import org.fcitx.fcitx5.android.utils.importErrorDialog
 import org.fcitx.fcitx5.android.utils.lazyRoute
 import org.fcitx.fcitx5.android.utils.notificationManager
 import org.fcitx.fcitx5.android.utils.queryFileName
+import org.fcitx.fcitx5.android.utils.toast
 import java.util.concurrent.atomic.AtomicBoolean
 
 class PinyinDictionaryFragment : Fragment(), OnItemChangedListener<PinyinDictionary> {
@@ -123,6 +130,51 @@ class PinyinDictionaryFragment : Fragment(), OnItemChangedListener<PinyinDiction
             viewLifecycleOwner,
             Lifecycle.State.STARTED
         )
+        requireActivity().addMenuProvider(
+            object : MenuProvider {
+                override fun onCreateMenu(menu: Menu, menuInflater: MenuInflater) {
+                    menu.add(
+                        Menu.NONE,
+                        R.id.menu_clear_pinyin_learning,
+                        Menu.NONE,
+                        R.string.pinyin_clear_learning_data
+                    ).setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
+                }
+
+                override fun onMenuItemSelected(menuItem: MenuItem): Boolean {
+                    if (menuItem.itemId != R.id.menu_clear_pinyin_learning) return false
+                    confirmClearLearningData()
+                    return true
+                }
+            },
+            viewLifecycleOwner,
+            Lifecycle.State.STARTED
+        )
+    }
+
+    private fun confirmClearLearningData() {
+        AlertDialog.Builder(requireContext())
+            .setTitle(R.string.pinyin_clear_learning_data_confirm_title)
+            .setMessage(R.string.pinyin_clear_learning_data_confirm_message)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.clear) { _, _ -> clearLearningData() }
+            .show()
+    }
+
+    private fun clearLearningData() {
+        val ctx = requireContext()
+        lifecycleScope.launch {
+            try {
+                viewModel.fcitx.runOnReady {
+                    clearPinyinLearningData()
+                    reloadPinyinDict()
+                }
+                resetDustman()
+                ctx.toast(R.string.pinyin_clear_learning_data_done)
+            } catch (e: Exception) {
+                ctx.toast(R.string.pinyin_clear_learning_data_failed)
+            }
+        }
     }
 
     private fun createNotificationChannel() {

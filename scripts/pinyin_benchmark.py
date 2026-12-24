@@ -160,6 +160,8 @@ struct Options {
     std::string fuzzyPresetFlags;
     std::string correction = "qwerty";
     std::string typo = "default";
+    bool selectionMemory = false;
+    bool typoAliasMemory = false;
     size_t nbest = 2;
     size_t wordLimit = 15;
     size_t longWordLimit = 4;
@@ -173,7 +175,8 @@ static void usage(const char *argv0) {
                  "usage: %s --dict SC_DICT --lm LM_FILE [--extra DICT]... "
                  "[--input FILE] [--fuzzy default|none] "
                  "[--fuzzy-preset-flags NAME,NAME] "
-                 "[--correction qwerty|none] [--typo default|off] [--nbest N] "
+                 "[--correction qwerty|none] [--typo default|off] "
+                 "[--selection-memory] [--typo-alias-memory] [--nbest N] "
                  "[--word-limit N] [--long-word-limit N] "
                  "[--max-candidates N]\n",
                  argv0);
@@ -207,6 +210,10 @@ static bool parseArgs(int argc, char **argv, Options &opt) {
             opt.correction = need("--correction");
         } else if (arg == "--typo") {
             opt.typo = need("--typo");
+        } else if (arg == "--selection-memory") {
+            opt.selectionMemory = true;
+        } else if (arg == "--typo-alias-memory") {
+            opt.typoAliasMemory = true;
         } else if (arg == "--nbest") {
             opt.nbest = std::stoul(need("--nbest"));
         } else if (arg == "--word-limit") {
@@ -339,14 +346,25 @@ int main(int argc, char **argv) {
             presetStart = presetEnd + 1;
         }
         ime.setFuzzyFlags(flags);
+        // Optional opt-in learning memories. Disabled by default so the
+        // default fixed-set run is unchanged.
+        if (opt.selectionMemory) {
+            ime.selectionMemory().setEnabled(true);
+        }
+        if (opt.typoAliasMemory) {
+            ime.typoAliasMemory().setEnabled(true);
+        }
 
         std::fprintf(stderr,
                      "meta: libime_dict_load_ms=%.3f lm_load_ms=%.3f "
                      "extras=%zu nbest=%zu word_limit=%zu long_word_limit=%zu "
-                     "fuzzy=%s correction=%s typo=%s\n",
+                     "fuzzy=%s correction=%s typo=%s "
+                     "selection_memory=%s typo_alias_memory=%s\n",
                      dictLoadMs, lmLoadMs, opt.extras.size(), opt.nbest,
                      opt.wordLimit, opt.longWordLimit, opt.fuzzy.c_str(),
-                     opt.correction.c_str(), opt.typo.c_str());
+                     opt.correction.c_str(), opt.typo.c_str(),
+                     opt.selectionMemory ? "on" : "off",
+                     opt.typoAliasMemory ? "on" : "off");
 
         std::ifstream inputFile;
         std::istream *in = &std::cin;
@@ -368,12 +386,30 @@ int main(int argc, char **argv) {
                 continue;
             }
 
+            // A line may be "input" or a scenario "input<TAB>selectText":
+            // type input, emit candidates, then select selectText and call
+            // learn() so selection/typo-alias memory accumulates in-process.
+            std::string inputText = line;
+            std::string selectText;
+            bool hasSelect = false;
+            if (const auto tabPos = line.find('\t');
+                tabPos != std::string::npos) {
+                inputText = line.substr(0, tabPos);
+                selectText = line.substr(tabPos + 1);
+                hasSelect = true;
+            }
+            if (inputText.empty()) {
+                std::fprintf(stderr, "empty scenario input: %s\n",
+                             line.c_str());
+                return 2;
+            }
+
             auto totalStart = Clock::now();
             PinyinContext context(&ime);
             // PinyinState::PinyinState sets the same sentence length limit.
             context.setMaxSentenceLength(35);
             double lastKeyMs = 0.0;
-            for (char c : line) {
+            for (char c : inputText) {
                 auto keyStart = Clock::now();
                 context.type(std::string_view(&c, 1));
                 lastKeyMs = msSince(keyStart);
@@ -381,6 +417,7 @@ int main(int argc, char **argv) {
             auto candStart = Clock::now();
             const auto &candidates = context.candidatesToCursor();
             std::vector<std::string> output;
+            std::vector<float> outputScores;
             std::unordered_set<std::string> seen;
             output.reserve(std::min(opt.maxCandidates, candidates.size()));
             for (const auto &candidate : candidates) {
@@ -389,15 +426,37 @@ int main(int argc, char **argv) {
                     continue;
                 }
                 output.push_back(std::move(text));
+                outputScores.push_back(candidate.score());
                 if (output.size() >= opt.maxCandidates) {
                     break;
                 }
             }
             double candidatesMs = msSince(candStart);
+            bool selectionFound = false;
+            bool learned = false;
+            if (hasSelect) {
+                const auto &allCandidates = context.candidatesToCursor();
+                for (size_t i = 0; i < allCandidates.size(); ++i) {
+                    if (allCandidates[i].toString() == selectText) {
+                        context.selectCandidatesToCursor(i);
+                        selectionFound = true;
+                        if (context.selected()) {
+                            context.learnMemory();
+                            learned = true;
+                        }
+                        break;
+                    }
+                }
+                if (!selectionFound) {
+                    std::fprintf(stderr,
+                                 "scenario selection not found: input=%s\n",
+                                 inputText.c_str());
+                }
+            }
             double totalMs = msSince(totalStart);
             double finalResponseMs = lastKeyMs + candidatesMs;
 
-            std::cout << "{\"input\":\"" << jsonEscape(line)
+            std::cout << "{\"input\":\"" << jsonEscape(inputText)
                       << "\",\"candidates\":[";
             for (size_t i = 0; i < output.size(); ++i) {
                 if (i) {
@@ -411,7 +470,22 @@ int main(int argc, char **argv) {
                       << ",\"final_response_ms\":" << finalResponseMs
                       << ",\"total_ms\":" << totalMs
                       << ",\"preedit\":\"" << jsonEscape(std::string(context.preedit()))
-                      << "\"}" << std::endl;
+                      << "\"";
+            if (hasSelect) {
+                std::cout << ",\"selected\":\"" << jsonEscape(selectText)
+                          << "\",\"selection_found\":"
+                          << (selectionFound ? "true" : "false")
+                          << ",\"learned\":" << (learned ? "true" : "false")
+                          << ",\"scores\":[";
+                for (size_t i = 0; i < outputScores.size(); ++i) {
+                    if (i) {
+                        std::cout << ',';
+                    }
+                    std::cout << outputScores[i];
+                }
+                std::cout << ']';
+            }
+            std::cout << "}" << std::endl;
         }
     } catch (const std::exception &e) {
         std::fprintf(stderr, "error: %s\n", e.what());
@@ -1035,6 +1109,96 @@ def run_harness(
     results = parse_results_text(proc.stdout)
     return results, proc.stdout, proc.stderr
 
+def parse_scenario_text(text: str) -> list[dict]:
+    """Parse harness JSONL for scenario runs.
+
+    Unlike parse_results_text, repeated inputs are allowed because a scenario
+    intentionally selects the same candidate several times to reach the
+    memory count threshold. Optional scenario fields (selected,
+    selection_found, learned) are validated and preserved.
+    """
+    records: list[dict] = []
+    for lineno, raw_line in enumerate(text.splitlines(), 1):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise BenchmarkError(
+                f"scenario line {lineno}: invalid JSON: {exc}"
+            ) from exc
+        if not isinstance(obj, dict):
+            raise BenchmarkError(
+                f"scenario line {lineno}: record must be an object"
+            )
+        input_value = obj.get("input")
+        if not _nonempty_str(input_value):
+            raise BenchmarkError(
+                f"scenario line {lineno}: input must be a non-empty string"
+            )
+        candidates = obj.get("candidates")
+        if not isinstance(candidates, list) or not all(
+            isinstance(item, str) for item in candidates
+        ):
+            raise BenchmarkError(
+                f"scenario line {lineno}: candidates must be a list of strings"
+            )
+        clean = {"input": input_value, "candidates": list(candidates)}
+        if "selected" in obj:
+            if not isinstance(obj["selected"], str):
+                raise BenchmarkError(
+                    f"scenario line {lineno}: selected must be a string"
+                )
+            clean["selected"] = obj["selected"]
+        for flag in ("selection_found", "learned"):
+            if flag in obj:
+                if not isinstance(obj[flag], bool):
+                    raise BenchmarkError(
+                        f"scenario line {lineno}: {flag} must be boolean"
+                    )
+                clean[flag] = obj[flag]
+        if "scores" in obj:
+            scores = obj["scores"]
+            if not isinstance(scores, list) or not all(
+                isinstance(item, (int, float)) and not isinstance(item, bool)
+                for item in scores
+            ):
+                raise BenchmarkError(
+                    f"scenario line {lineno}: scores must be a list of numbers"
+                )
+            clean["scores"] = [float(item) for item in scores]
+        records.append(clean)
+    if not records:
+        raise BenchmarkError("no scenario records")
+    return records
+
+def run_scenario(
+    harness: Path | str, lines: list[str], harness_args: list[str]
+) -> tuple[list[dict], str, str]:
+    """Run the harness on scenario lines (plain or input<TAB>selectText)."""
+    harness_path = Path(harness)
+    if not harness_path.is_file():
+        raise BenchmarkError(f"harness not found: {harness_path}")
+    if not os.access(harness_path, os.X_OK):
+        raise BenchmarkError(f"harness is not executable: {harness_path}")
+    if not lines:
+        raise BenchmarkError("no scenario lines to run")
+    proc = subprocess.run(
+        [str(harness_path), *harness_args],
+        input="\n".join(lines) + "\n",
+        text=True,
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()
+        if len(detail) > 1500:
+            detail = detail[-1500:]
+        raise BenchmarkError(
+            f"harness exited with status {proc.returncode}: {detail}"
+        )
+    return parse_scenario_text(proc.stdout), proc.stdout, proc.stderr
+
 
 def harness_arguments(args: argparse.Namespace) -> list[str]:
     harness_args = ["--dict", args.dict, "--lm", args.lm]
@@ -1056,6 +1220,10 @@ def harness_arguments(args: argparse.Namespace) -> list[str]:
         "--max-candidates",
         str(args.max_candidates),
     ]
+    if getattr(args, "selection_memory", False):
+        harness_args.append("--selection-memory")
+    if getattr(args, "typo_alias_memory", False):
+        harness_args.append("--typo-alias-memory")
     if getattr(args, "fuzzy_preset", None):
         flags = fuzzy_preset_flags(args.fuzzy_preset)
         harness_args += ["--fuzzy-preset-flags", ",".join(flags)]
@@ -1340,6 +1508,45 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return _emit(report, args)
 
 
+def _cmd_scenario(args: argparse.Namespace) -> int:
+    scenario_path = Path(args.scenario_file)
+    try:
+        raw_lines = scenario_path.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        raise BenchmarkError(
+            f"cannot read scenario file {scenario_path}: {exc}"
+        ) from exc
+    lines = []
+    for raw_line in raw_lines:
+        line = raw_line.rstrip("\r\n")
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        lines.append(line)
+    if not lines:
+        raise BenchmarkError(f"scenario file is empty: {scenario_path}")
+    harness_args = harness_arguments(args)
+    records, _stdout, stderr = run_scenario(args.harness, lines, harness_args)
+    if stderr:
+        sys.stderr.write(stderr)
+    failed = [
+        index
+        for index, record in enumerate(records, 1)
+        if record.get("selection_found") is False
+        or record.get("learned") is False
+    ]
+    if failed:
+        raise BenchmarkError(
+            f"scenario selection/learn failed on record(s): {failed}"
+        )
+    text = json.dumps(records, ensure_ascii=False, indent=2) + "\n"
+    if args.json_out:
+        out_path = Path(args.json_out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(text, encoding="utf-8")
+    print(text, end="")
+    return 0
+
+
 def _cmd_build_harness(args: argparse.Namespace) -> int:
     harness = build_harness(
         args.cc,
@@ -1424,6 +1631,16 @@ def build_parser() -> argparse.ArgumentParser:
             "'off' keeps other defaults for A/B"
         ),
     )
+    run_parser.add_argument(
+        "--selection-memory",
+        action="store_true",
+        help="enable libime selection memory for the run (default off)",
+    )
+    run_parser.add_argument(
+        "--typo-alias-memory",
+        action="store_true",
+        help="enable libime typo alias memory for the run (default off)",
+    )
     run_parser.add_argument("--nbest", type=int, default=2)
     run_parser.add_argument("--word-limit", type=int, default=15)
     run_parser.add_argument("--long-word-limit", type=int, default=4)
@@ -1432,6 +1649,44 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--json", action="store_true")
     run_parser.add_argument("--json-out")
     run_parser.set_defaults(func=_cmd_run)
+
+    scenario_parser = subparsers.add_parser(
+        "scenario",
+        help=(
+            "run the harness on scenario lines (input or input<TAB>selectText) "
+            "to exercise selection/typo-alias memory"
+        ),
+    )
+    scenario_parser.add_argument("--harness", required=True)
+    scenario_parser.add_argument("--dict", required=True, help="base system dict (sc.dict)")
+    scenario_parser.add_argument(
+        "--extra", action="append", default=[], help="extra dictionary layer (repeatable)"
+    )
+    scenario_parser.add_argument("--lm", required=True, help="language model file (zh_CN.lm)")
+    scenario_parser.add_argument(
+        "--scenario-file",
+        required=True,
+        help="file with one scenario line per line: input or input<TAB>selectText",
+    )
+    scenario_parser.add_argument(
+        "--fuzzy", choices=["default", "none"], default="default"
+    )
+    scenario_parser.add_argument("--fuzzy-preset", metavar="ID")
+    scenario_parser.add_argument(
+        "--correction", choices=["qwerty", "none"], default="qwerty"
+    )
+    scenario_parser.add_argument(
+        "--typo", choices=["default", "off"], default="default"
+    )
+    scenario_parser.add_argument("--selection-memory", action="store_true")
+    scenario_parser.add_argument("--typo-alias-memory", action="store_true")
+    scenario_parser.add_argument("--nbest", type=int, default=2)
+    scenario_parser.add_argument("--word-limit", type=int, default=15)
+    scenario_parser.add_argument("--long-word-limit", type=int, default=4)
+    scenario_parser.add_argument("--max-candidates", type=int, default=15)
+    scenario_parser.add_argument("--harness-arg", action="append", default=[])
+    scenario_parser.add_argument("--json-out")
+    scenario_parser.set_defaults(func=_cmd_scenario)
 
     build_parser_ = subparsers.add_parser(
         "build-harness", help="write and compile the embedded host harness"
