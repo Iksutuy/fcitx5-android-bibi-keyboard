@@ -18,8 +18,8 @@
       },
       "fcitx5-chinese-addons": {
         "path": "lib/fcitx5-chinese-addons/src/main/cpp/fcitx5-chinese-addons",
-        "worktree_commit": "eca58d284d219674fdb6bd5928431b5f96ffb027",
-        "gitlink_commit": "eca58d284d219674fdb6bd5928431b5f96ffb027",
+        "worktree_commit": "082fbd455a48a84b71887b8f33e9b3b2c73bada4",
+        "gitlink_commit": "082fbd455a48a84b71887b8f33e9b3b2c73bada4",
         "fork_branch": "fcitx5-android-0.4.2",
         "note": "Includes the M1.2 typo ? comment marker; not used by the libime-only host harness."
       },

@@ -300,6 +300,20 @@ class VerdictTests(unittest.TestCase):
         self.assertEqual(comparison["verdict"], "No-Go")
         self.assertTrue(any("guardrail" in reason for reason in comparison["reasons"]))
 
+    def test_go_requires_guardrail_ok_in_every_combo(self):
+        combos = [
+            combo("baseline", 0.2, 1, 0.40),
+            combo("learn", 0.2, 3, 0.60),
+            combo("learn", 0.3, 4, 0.65),
+            combo("learn", 0.4, 4, 0.65),
+            combo("context", 0.2, 1, 0.40, guardrails=1),
+        ]
+        comparison = check.compare_matrix(combos, self.thresholds())
+        self.assertTrue(comparison["benefit_met"])
+        self.assertTrue(comparison["weight_increment_met"])
+        self.assertFalse(comparison["guardrail_ok_all"])
+        self.assertEqual(comparison["verdict"], "No-Go")
+
     def test_mrr_gain_meets_benefit_threshold(self):
         combos = [
             combo("baseline", 0.2, 1, 0.40),

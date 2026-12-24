@@ -511,7 +511,11 @@ def compare_matrix(combos: list[dict], thresholds: dict) -> dict:
         combo["metrics"]["guardrail_violations"] <= max_guardrail
         for combo in combos
     )
-    verdict = "Go" if benefit_met and weight_increment_met else "No-Go"
+    verdict = (
+        "Go"
+        if benefit_met and weight_increment_met and guardrail_ok_all
+        else "No-Go"
+    )
 
     reasons: list[str] = []
     if qualifying:
