@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Preset label strings are resolved from the JSON data table via Resources.getIdentifier. -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@string/fuzzy_preset_*" />

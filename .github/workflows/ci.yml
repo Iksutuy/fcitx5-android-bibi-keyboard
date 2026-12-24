@@ -26,7 +26,7 @@ jobs:
 
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -68,6 +68,190 @@ jobs:
       - name: Validate pinyin fixed-set benchmark
         run: python3 scripts/test_pinyin_benchmark.py
 
+      - name: Validate fuzzy preset data
+        run: python3 scripts/test_fuzzy_presets.py
+
+      - name: Validate pinyin baseline gate
+        run: python3 scripts/test_check_pinyin_baseline.py
+
+      # Native/addon tests and the fixed-set benchmark live in this required
+      # `test` job so they block PRs without a new branch-protection context.
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build g++ pkg-config curl extra-cmake-modules gettext \
+            libzstd-dev libboost-iostreams-dev libuv1-dev
+
+      - name: Cache native data archives
+        uses: actions/cache@v4
+        with:
+          path: |
+            lib/libime/src/main/cpp/libime/data/*.tar.zst
+            lib/fcitx5-chinese-addons/src/main/cpp/fcitx5-chinese-addons/modules/pinyinhelper/*.tar.gz
+          key: ${{ runner.os }}-native-data-${{ hashFiles('lib/libime/src/main/cpp/libime/data/CMakeLists.txt', 'lib/fcitx5-chinese-addons/src/main/cpp/fcitx5-chinese-addons/modules/pinyinhelper/CMakeLists.txt') }}
+
+      # CMake's file(DOWNLOAD) in the subprojects hangs on the HTTP 301 emitted
+      # for the pinyinhelper archives; prefetch over HTTPS (and verify the same
+      # hashes as CMake) so the data targets see the files already present.
+      - name: Prefetch native data archives
+        run: |
+          fetch() {
+            url="$1"
+            dest="$2"
+            sha="$3"
+            if [ -f "$dest" ] && printf '%s  %s\n' "$sha" "$dest" | sha256sum -c - >/dev/null 2>&1; then
+              echo "cached: $dest"
+              return 0
+            fi
+            mkdir -p "$(dirname "$dest")"
+            rm -f "$dest"
+            curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 -o "$dest" "$url"
+            printf '%s  %s\n' "$sha" "$dest" | sha256sum -c -
+          }
+          fetch "https://download.fcitx-im.org/data/lm_sc.arpa-20260629.tar.zst" \
+            "lib/libime/src/main/cpp/libime/data/lm_sc.arpa-20260629.tar.zst" \
+            "06808333b9173e5374cf2cb5afc12d08f5625bf9abb536489cac376fc05f2e7f"
+          fetch "https://download.fcitx-im.org/data/dict-20260907.tar.zst" \
+            "lib/libime/src/main/cpp/libime/data/dict-20260907.tar.zst" \
+            "fb75a179065e690dfc4559ce1807cbaf4fbe4f0111a5005615be9f435e6b9d76"
+          fetch "https://download.fcitx-im.org/data/table-20240108.tar.zst" \
+            "lib/libime/src/main/cpp/libime/data/table-20240108.tar.zst" \
+            "3e9d87b04a393f131723472c8eaa860dd23c378a3d4f6a9005513b2a95b3614b"
+          fetch "https://download.fcitx-im.org/data/py_stroke-20250329.tar.gz" \
+            "lib/fcitx5-chinese-addons/src/main/cpp/fcitx5-chinese-addons/modules/pinyinhelper/py_stroke-20250329.tar.gz" \
+            "c1a7ca7225d3614ab83353fc827503006a980447762018f53760425d7b5303a6"
+          fetch "https://download.fcitx-im.org/data/py_table-20121124.tar.gz" \
+            "lib/fcitx5-chinese-addons/src/main/cpp/fcitx5-chinese-addons/modules/pinyinhelper/py_table-20121124.tar.gz" \
+            "42146ac97de6c13d55f9e99ed873915f4c66739e9c11532a34556badf9792c04"
+
+      # The benchmark's `bootstrap` only builds Fcitx5Utils + libime. Build the
+      # full core (TestFrontend/TestIM modules) and addons here so the native
+      # tests in libime and fcitx5-chinese-addons can actually run.
+      - name: Build and install fcitx5 core with TestFrontend
+        run: |
+          NATIVE_PREFIX="$RUNNER_TEMP/pinyin-native"
+          cmake -S lib/fcitx5/src/main/cpp/fcitx5 -B "$RUNNER_TEMP/fcitx5-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$NATIVE_PREFIX" \
+            -DENABLE_TESTING_ADDONS=On \
+            -DENABLE_TEST=Off \
+            -DENABLE_DBUS=Off \
+            -DENABLE_X11=Off \
+            -DENABLE_WAYLAND=Off \
+            -DENABLE_ENCHANT=Off \
+            -DENABLE_KEYBOARD=Off \
+            -DENABLE_SERVER=Off \
+            -DENABLE_EMOJI=Off \
+            -DENABLE_DOC=Off \
+            -DENABLE_LIBUUID=Off \
+            -DBUILD_SPELL_DICT=Off \
+            -DUSE_SYSTEMD=Off \
+            -DENABLE_XDGAUTOSTART=Off \
+            -DEVENT_LOOP_BACKEND=libuv
+          cmake --build "$RUNNER_TEMP/fcitx5-build" -j "$(nproc)"
+          cmake --install "$RUNNER_TEMP/fcitx5-build"
+
+      # ENABLE_DATA=On defines/install sc.dict, extb.dict, table dicts and
+      # zh_CN.lm (built as sc.lm). ENABLE_TOOLS=On is required because the
+      # data targets invoke libime_slm_build_binary/libime_pinyindict.
+      - name: Build, install, and test libime pinyin suite
+        run: |
+          NATIVE_PREFIX="$RUNNER_TEMP/pinyin-native"
+          cmake -S lib/libime/src/main/cpp/libime -B "$RUNNER_TEMP/libime-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$NATIVE_PREFIX" \
+            -DCMAKE_PREFIX_PATH="$NATIVE_PREFIX" \
+            -DENABLE_TEST=On \
+            -DENABLE_DATA=On \
+            -DENABLE_TOOLS=On \
+            -DENABLE_DOC=Off
+          cmake --build "$RUNNER_TEMP/libime-build" -j "$(nproc)"
+          # The data targets above prove the pinned upstream data builds; the
+          # tests and installed addon data should use the pinned prebuilt
+          # Android assets (the same files the host benchmark consumes).
+          PREBUILT=lib/fcitx5/src/main/cpp/prebuilt
+          cp "$PREBUILT/libime/data/sc.dict" \
+            "$RUNNER_TEMP/libime-build/data/sc.dict"
+          cp "$PREBUILT/libime/data/extb.dict" \
+            "$RUNNER_TEMP/libime-build/data/extb.dict"
+          cp "$PREBUILT/libime/data/zh_CN.lm" \
+            "$RUNNER_TEMP/libime-build/data/sc.lm"
+          cp "$PREBUILT/libime/data/zh_CN.lm.predict" \
+            "$RUNNER_TEMP/libime-build/data/sc.lm.predict"
+          cmake --install "$RUNNER_TEMP/libime-build"
+          # The install target does not provide zh_CN.lm for addon tests;
+          # add the pinned Android LM so PinyinEngine's model dir is complete.
+          cp "$PREBUILT/libime/data/zh_CN.lm" \
+            "$NATIVE_PREFIX/share/libime/zh_CN.lm"
+          cp "$PREBUILT/libime/data/zh_CN.lm.predict" \
+            "$NATIVE_PREFIX/share/libime/zh_CN.lm.predict"
+          LIBIME_MODEL_DIRS="$NATIVE_PREFIX/share/libime" \
+            ctest --test-dir "$RUNNER_TEMP/libime-build" \
+              -R '^(testpinyinencoder|testpinyincontext)$' --output-on-failure
+
+      # ENABLE_DATA=On builds chaizi.dict; PinyinEngine::loadBuiltInDict
+      # requires it in addition to libime's extb.dict. Disable GUI/OpenCC/
+      # cloud pinyin to keep the Ubuntu dependency set small.
+      - name: Build, install, and test fcitx5-chinese-addons
+        run: |
+          NATIVE_PREFIX="$RUNNER_TEMP/pinyin-native"
+          cmake -S lib/fcitx5-chinese-addons/src/main/cpp/fcitx5-chinese-addons \
+            -B "$RUNNER_TEMP/addon-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$NATIVE_PREFIX" \
+            -DCMAKE_PREFIX_PATH="$NATIVE_PREFIX" \
+            -DENABLE_TEST=On \
+            -DENABLE_GUI=Off \
+            -DENABLE_OPENCC=Off \
+            -DENABLE_CLOUDPINYIN=Off \
+            -DENABLE_BROWSER=Off \
+            -DENABLE_TOOLS=Off \
+            -DENABLE_DATA=On
+          cmake --build "$RUNNER_TEMP/addon-build" -j "$(nproc)"
+          cmake --install "$RUNNER_TEMP/addon-build"
+          LIBIME_MODEL_DIRS="$NATIVE_PREFIX/share/libime" \
+            ctest --test-dir "$RUNNER_TEMP/addon-build" \
+              -R '^testpinyin$' --output-on-failure
+
+      - name: Build host pinyin benchmark harness
+        run: |
+          NATIVE_PREFIX="$RUNNER_TEMP/pinyin-native"
+          python3 scripts/pinyin_benchmark.py build-harness \
+            --libime-prefix "$NATIVE_PREFIX" \
+            --fcitx-prefix "$NATIVE_PREFIX" \
+            --build-dir "$RUNNER_TEMP/pinyin-harness-build"
+
+      - name: Run pinyin fixed-set benchmark
+        run: |
+          NATIVE_PREFIX="$RUNNER_TEMP/pinyin-native"
+          mkdir -p "$RUNNER_TEMP/pinyin-benchmark"
+          PREBUILT=lib/fcitx5/src/main/cpp/prebuilt
+          python3 scripts/pinyin_benchmark.py run \
+            --corpus docs/research/2026-12-23-pinyin-fixed-input-set.json \
+            --harness "$RUNNER_TEMP/pinyin-harness-build/pinyin_harness" \
+            --dict "$PREBUILT/libime/data/sc.dict" \
+            --extra "$PREBUILT/chinese-addons-data/pinyin/chaizi.dict" \
+            --extra "$PREBUILT/libime/data/extb.dict" \
+            --extra app/src/main/assets/usr/share/fcitx5/pinyin/dictionaries/qingjian.dict \
+            --lm "$PREBUILT/libime/data/zh_CN.lm" \
+            --results-out "$RUNNER_TEMP/pinyin-benchmark/results.jsonl" \
+            --json-out "$RUNNER_TEMP/pinyin-benchmark/report.json"
+
+      - name: Compare pinyin benchmark against frozen baseline
+        run: |
+          python3 scripts/check_pinyin_baseline.py \
+            --report "$RUNNER_TEMP/pinyin-benchmark/report.json" \
+            --baseline docs/research/2026-12-24-pinyin-baseline.json
+
+      - name: Upload pinyin benchmark report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pinyin-benchmark-report
+          path: ${{ runner.temp }}/pinyin-benchmark/
+          if-no-files-found: ignore
+
       - name: Validate Gradle version code logic
         run: ./gradlew -p build-logic :convention:test --no-daemon --console=plain
 
@@ -94,6 +278,8 @@ jobs:
             --tests "*VoiceInputRoutingTest*" \
             --tests "*BibiRecognitionServiceResolverTest*" \
             --tests "*StringEscapeTest*" \
+            --tests "*PinyinFuzzyPresetsTest*" \
+            --tests "*FcitxRawConfigStoreTest*" \
             --no-daemon --console=plain
 
       - name: Upload unit test reports

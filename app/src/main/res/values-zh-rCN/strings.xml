@@ -362,4 +362,15 @@
     <string name="keyboard_height_percent_base">键盘高度百分比</string>
     <string name="display_metrics">显示指标 (Resources.getDisplayMetrics)</string>
     <string name="real_size">真实尺寸 (Display.getRealSize)</string>
+    <string name="fuzzy_preset_title">模糊音方案</string>
+    <string name="fuzzy_preset_custom">自定义</string>
+    <string name="fuzzy_preset_summary">当前：%1$s。预设会覆盖区域模糊开关。</string>
+    <string name="fuzzy_preset_clear_title">清除区域模糊音</string>
+    <string name="fuzzy_preset_clear_summary">关闭全部 10 个区域模糊开关</string>
+    <string name="fuzzy_preset_cleared">已清除区域模糊音</string>
+    <string name="fuzzy_preset_chuanyu">川渝</string>
+    <string name="fuzzy_preset_lianghu">两湖</string>
+    <string name="fuzzy_preset_jiangzhehu">江浙沪</string>
+    <string name="fuzzy_preset_mintai">闽台</string>
+    <string name="fuzzy_preset_guangdong">广东</string>
 </resources>

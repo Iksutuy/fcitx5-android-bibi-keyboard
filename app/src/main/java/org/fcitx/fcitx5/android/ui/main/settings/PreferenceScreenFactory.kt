@@ -43,6 +43,39 @@ import org.fcitx.fcitx5.android.utils.parcelableArray
 import org.fcitx.fcitx5.android.utils.toast
 import timber.log.Timber
 
+/**
+ * Optional extension point for config screens.
+ *
+ * Fragments pass a hook to [PreferenceScreenFactory.create]; it lets a feature
+ * inject preferences into a custom config section based on the section
+ * descriptor/content, without matching on an input method's `uniqueName`.
+ */
+interface PreferenceScreenHook {
+    /**
+     * Called for each child of a [ConfigCustom] section immediately before
+     * that child is added to [screen]. A hook may add its own preferences to
+     * [screen] here so they appear at this exact position.
+     */
+    fun onBeforeCustomPreference(
+        context: Context,
+        screen: PreferenceScreen,
+        cfg: RawConfig?,
+        descriptor: ConfigCustom,
+        child: ConfigDescriptor<*, *>,
+        save: () -> Unit
+    ) = Unit
+
+    /**
+     * Called after a preference in [descriptor]'s custom section changed and
+     * its value has been persisted to the config data store.
+     */
+    fun onCustomPreferenceChanged(
+        context: Context,
+        screen: PreferenceScreen,
+        descriptor: ConfigCustom
+    ) = Unit
+}
+
 object PreferenceScreenFactory {
 
     private val hideKeyConfig by AppPrefs.getInstance().advanced.hideKeyConfig
@@ -51,7 +84,8 @@ object PreferenceScreenFactory {
         preferenceManager: PreferenceManager,
         fragmentManager: FragmentManager,
         raw: RawConfig,
-        save: () -> Unit
+        save: () -> Unit,
+        hook: PreferenceScreenHook? = null
     ): PreferenceScreen {
         val context = preferenceManager.context
         val screen = preferenceManager.createPreferenceScreen(context)
@@ -62,7 +96,9 @@ object PreferenceScreenFactory {
         val topLevelDesc = ConfigDescriptor.parseTopLevel(desc).getOrElse { throw it }
         screen.title = topLevelDesc.name
         topLevelDesc.values.forEach {
-            general(context, fragmentManager, cfg.findByName(it.name), screen, it, store, save)
+            general(
+                context, fragmentManager, cfg.findByName(it.name), screen, it, store, save, hook
+            )
         }
         return screen
     }
@@ -74,7 +110,9 @@ object PreferenceScreenFactory {
         screen: PreferenceScreen,
         descriptor: ConfigDescriptor<*, *>,
         store: PreferenceDataStore,
-        save: () -> Unit
+        save: () -> Unit,
+        hook: PreferenceScreenHook? = null,
+        onChanged: (() -> Unit)? = null
     ) {
 
         // Hide key related configs
@@ -83,7 +121,7 @@ object PreferenceScreenFactory {
         }
 
         if (descriptor is ConfigCustom) {
-            custom(context, fragmentManager, cfg, screen, descriptor, save)
+            custom(context, fragmentManager, cfg, screen, descriptor, save, hook)
             return
         }
 
@@ -268,6 +306,7 @@ object PreferenceScreenFactory {
                 // setOnPreferenceChangeListener runs before preferenceDataStore was updated,
                 // post to save() to make sure store has been updated (hopefully)
                 ContextCompat.getMainExecutor(context).execute {
+                    onChanged?.invoke()
                     save()
                 }
                 true
@@ -282,7 +321,8 @@ object PreferenceScreenFactory {
         cfg: RawConfig?,
         screen: PreferenceScreen,
         descriptor: ConfigCustom,
-        save: () -> Unit
+        save: () -> Unit,
+        hook: PreferenceScreenHook? = null
     ) {
         val subStore = FcitxRawConfigStore(cfg ?: RawConfig())
         val subPref = PreferenceCategory(context).apply {
@@ -292,8 +332,21 @@ object PreferenceScreenFactory {
             isIconSpaceReserved = false
         }
         screen.addPreference(subPref)
-        descriptor.customTypeDef?.values?.forEach {
-            general(context, fragmentManager, cfg?.findByName(it.name), screen, it, subStore, save)
+        descriptor.customTypeDef?.values?.forEach { child ->
+            hook?.onBeforeCustomPreference(context, screen, cfg, descriptor, child, save)
+            general(
+                context,
+                fragmentManager,
+                cfg?.findByName(child.name),
+                screen,
+                child,
+                subStore,
+                save,
+                hook,
+                onChanged = {
+                    hook?.onCustomPreferenceChanged(context, screen, descriptor)
+                }
+            )
         }
     }
 

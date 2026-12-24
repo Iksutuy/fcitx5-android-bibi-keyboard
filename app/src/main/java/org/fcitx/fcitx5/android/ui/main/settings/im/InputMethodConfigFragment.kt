@@ -7,6 +7,7 @@ package org.fcitx.fcitx5.android.ui.main.settings.im
 import org.fcitx.fcitx5.android.core.FcitxAPI
 import org.fcitx.fcitx5.android.core.RawConfig
 import org.fcitx.fcitx5.android.ui.main.settings.FcitxPreferenceFragment
+import org.fcitx.fcitx5.android.ui.main.settings.PreferenceScreenHook
 import org.fcitx.fcitx5.android.ui.main.settings.SettingsRoute
 import org.fcitx.fcitx5.android.utils.lazyRoute
 
@@ -22,4 +23,7 @@ class InputMethodConfigFragment : FcitxPreferenceFragment() {
     override suspend fun saveConfig(fcitx: FcitxAPI, newConfig: RawConfig) {
         fcitx.setImConfig(args.uniqueName, newConfig)
     }
+
+    // Fuzzy presets are enabled by the `Fuzzy` config section, not by uniqueName.
+    override fun createPreferenceScreenHook(): PreferenceScreenHook = FuzzyPresetHook()
 }

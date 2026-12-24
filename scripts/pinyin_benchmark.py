@@ -16,9 +16,14 @@ Results JSONL contract (one object per input line, emitted by the harness)::
 ``#`` and blank lines are ignored. The embedded harness enables libime's
 ``PinyinFuzzyFlag::TypoCorrection`` by default (matching Fcitx5 Pinyin's
 ``TypoCorrection=true``); pass ``--typo off`` to ``run`` for an A/B without
-edit-level typo correction. See docs/research/2026-12-23-pinyin-fixed-input-set.md
-for the corpus, the Android-equivalent harness configuration and the recorded
-v0.4.1 baseline.
+edit-level typo correction. Its default fuzzy flags mirror the current
+fcitx5-chinese-addons Android/iOS ``FuzzyConfig`` (``VE_UE``,
+``CommonTypo``+``AdvancedTypo``, ``Letter``, ``Inner``, ``InnerShort``;
+``PartialFinal`` is off after the upstream sync). Pass ``--fuzzy none`` to
+disable those flags for an A/B, or ``--fuzzy-preset <id>`` to add the true
+flags from the Android regional preset table (same JSON as the app UI). See
+docs/research/2026-12-23-pinyin-fixed-input-set.md for the corpus, the
+Android-equivalent harness configuration and the recorded baselines.
 """
 
 from __future__ import annotations
@@ -37,6 +42,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CORPUS = ROOT / "docs/research/2026-12-23-pinyin-fixed-input-set.json"
+DEFAULT_FUZZY_PRESETS = ROOT / "app/src/main/res/raw/pinyin_fuzzy_presets.json"
 TOP_K = 5
 INPUT_RE = re.compile(r"^[a-z]+(?:'[a-z]+)*$")
 TIMING_FIELDS = (
@@ -151,6 +157,7 @@ struct Options {
     std::string lm;
     std::string input;
     std::string fuzzy = "default";
+    std::string fuzzyPresetFlags;
     std::string correction = "qwerty";
     std::string typo = "default";
     size_t nbest = 2;
@@ -165,6 +172,7 @@ static void usage(const char *argv0) {
     std::fprintf(stderr,
                  "usage: %s --dict SC_DICT --lm LM_FILE [--extra DICT]... "
                  "[--input FILE] [--fuzzy default|none] "
+                 "[--fuzzy-preset-flags NAME,NAME] "
                  "[--correction qwerty|none] [--typo default|off] [--nbest N] "
                  "[--word-limit N] [--long-word-limit N] "
                  "[--max-candidates N]\n",
@@ -193,6 +201,8 @@ static bool parseArgs(int argc, char **argv, Options &opt) {
             opt.input = need("--input");
         } else if (arg == "--fuzzy") {
             opt.fuzzy = need("--fuzzy");
+        } else if (arg == "--fuzzy-preset-flags") {
+            opt.fuzzyPresetFlags = need("--fuzzy-preset-flags");
         } else if (arg == "--correction") {
             opt.correction = need("--correction");
         } else if (arg == "--typo") {
@@ -273,19 +283,19 @@ int main(int argc, char **argv) {
         // PinyinEngine::PinyinEngine calls setScoreFilter(1).
         ime.setScoreFilter(1.0F);
 
+        // Fcitx5 Pinyin defaults on Android/iOS
+        // (fcitx5-chinese-addons PinyinConfig/FuzzyConfig):
+        // VE_UE, CommonTypo+AdvancedTypo, Letter, Inner, InnerShort,
+        // plus the QWERTY correction profile. Upstream now defaults
+        // PartialFinal off, so the harness must not enable it.
         PinyinFuzzyFlags flags;
         if (opt.fuzzy == "default") {
-            // Fcitx5 Pinyin defaults on Android/iOS
-            // (fcitx5-chinese-addons PinyinConfig/FuzzyConfig):
-            // VE_UE, CommonTypo+AdvancedTypo, Letter, Inner, InnerShort,
-            // PartialFinal, plus the QWERTY correction profile.
             flags |= PinyinFuzzyFlag::VE_UE;
             flags |= PinyinFuzzyFlag::CommonTypo;
             flags |= PinyinFuzzyFlag::AdvancedTypo;
             flags |= PinyinFuzzyFlag::Letter;
             flags |= PinyinFuzzyFlag::Inner;
             flags |= PinyinFuzzyFlag::InnerShort;
-            flags |= PinyinFuzzyFlag::PartialFinal;
         }
         // Fcitx5 Pinyin's separate typoCorrection option defaults to true.
         // --typo off keeps the rest of the Android defaults for A/B runs.
@@ -296,6 +306,37 @@ int main(int argc, char **argv) {
             ime.setCorrectionProfile(std::make_shared<PinyinCorrectionProfile>(
                 BuiltinPinyinCorrectionProfile::Qwerty));
             flags |= PinyinFuzzyFlag::Correction;
+        }
+        // Regional presets only add their true flags; false regional flags
+        // are already off in the default set and are never enabled here.
+        size_t presetStart = 0;
+        while (presetStart <= opt.fuzzyPresetFlags.size()) {
+            size_t presetEnd = opt.fuzzyPresetFlags.find(',', presetStart);
+            auto name = opt.fuzzyPresetFlags.substr(
+                presetStart, presetEnd == std::string::npos
+                                ? std::string::npos
+                                : presetEnd - presetStart);
+            if (!name.empty()) {
+                if (name == "V_U") flags |= PinyinFuzzyFlag::V_U;
+                else if (name == "AN_ANG") flags |= PinyinFuzzyFlag::AN_ANG;
+                else if (name == "EN_ENG") flags |= PinyinFuzzyFlag::EN_ENG;
+                else if (name == "IAN_IANG") flags |= PinyinFuzzyFlag::IAN_IANG;
+                else if (name == "IN_ING") flags |= PinyinFuzzyFlag::IN_ING;
+                else if (name == "U_OU") flags |= PinyinFuzzyFlag::U_OU;
+                else if (name == "UAN_UANG") flags |= PinyinFuzzyFlag::UAN_UANG;
+                else if (name == "C_CH") flags |= PinyinFuzzyFlag::C_CH;
+                else if (name == "F_H") flags |= PinyinFuzzyFlag::F_H;
+                else if (name == "L_N") flags |= PinyinFuzzyFlag::L_N;
+                else if (name == "L_R") flags |= PinyinFuzzyFlag::L_R;
+                else if (name == "S_SH") flags |= PinyinFuzzyFlag::S_SH;
+                else if (name == "Z_ZH") flags |= PinyinFuzzyFlag::Z_ZH;
+                else {
+                    std::fprintf(stderr, "unknown fuzzy preset flag: %s\n", name.c_str());
+                    return false;
+                }
+            }
+            if (presetEnd == std::string::npos) break;
+            presetStart = presetEnd + 1;
         }
         ime.setFuzzyFlags(flags);
 
@@ -383,6 +424,53 @@ int main(int argc, char **argv) {
 
 class BenchmarkError(RuntimeError):
     """User-facing benchmark/parser/build error."""
+
+def load_fuzzy_presets(path: Path | str = DEFAULT_FUZZY_PRESETS) -> dict:
+    """Load and minimally validate the Android regional fuzzy preset table."""
+    preset_path = Path(path)
+    try:
+        data = json.loads(preset_path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise BenchmarkError(f"cannot read fuzzy presets {preset_path}: {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise BenchmarkError(f"invalid fuzzy presets JSON {preset_path}: {exc}") from exc
+    if not isinstance(data, dict) or data.get("schema_version") != 1:
+        raise BenchmarkError("fuzzy presets: expected schema_version 1")
+    keys = data.get("preset_keys")
+    presets = data.get("presets")
+    if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
+        raise BenchmarkError("fuzzy presets: preset_keys must be a string list")
+    if not isinstance(presets, list):
+        raise BenchmarkError("fuzzy presets: presets must be a list")
+    seen = set()
+    for preset in presets:
+        if not isinstance(preset, dict) or not _nonempty_str(preset.get("id")):
+            raise BenchmarkError("fuzzy presets: every preset needs an id")
+        preset_id = preset["id"]
+        if preset_id in seen:
+            raise BenchmarkError(f"fuzzy presets: duplicate id {preset_id!r}")
+        seen.add(preset_id)
+        flags = preset.get("flags")
+        if not isinstance(flags, dict) or not all(
+            isinstance(k, str) and isinstance(v, bool) for k, v in flags.items()
+        ):
+            raise BenchmarkError(f"fuzzy presets: preset {preset_id!r} flags must be bool map")
+        unknown = sorted(set(flags) - set(keys))
+        if unknown:
+            raise BenchmarkError(
+                f"fuzzy presets: preset {preset_id!r} has unknown keys {unknown}"
+            )
+    return data
+
+def fuzzy_preset_flags(preset_id: str, path: Path | str = DEFAULT_FUZZY_PRESETS) -> list[str]:
+    """Return the true flag keys of a named regional fuzzy preset."""
+    data = load_fuzzy_presets(path)
+    for preset in data["presets"]:
+        if preset["id"] == preset_id:
+            flags = preset["flags"]
+            return [key for key in data["preset_keys"] if flags.get(key) is True]
+    known = ", ".join(p["id"] for p in data["presets"])
+    raise BenchmarkError(f"unknown fuzzy preset {preset_id!r}; choose one of: {known}")
 
 
 def _nonempty_str(value) -> bool:
@@ -968,6 +1056,9 @@ def harness_arguments(args: argparse.Namespace) -> list[str]:
         "--max-candidates",
         str(args.max_candidates),
     ]
+    if getattr(args, "fuzzy_preset", None):
+        flags = fuzzy_preset_flags(args.fuzzy_preset)
+        harness_args += ["--fuzzy-preset-flags", ",".join(flags)]
     harness_args += list(args.harness_arg or [])
     return harness_args
 
@@ -1305,7 +1396,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run_parser.add_argument("--lm", required=True, help="language model file (zh_CN.lm)")
     run_parser.add_argument("--results-out", help="save raw harness JSONL here")
-    run_parser.add_argument("--fuzzy", choices=["default", "none"], default="default")
+    run_parser.add_argument(
+        "--fuzzy",
+        choices=["default", "none"],
+        default="default",
+        help=(
+            "fuzzy flags mirroring the Android/iOS FuzzyConfig defaults "
+            "(VE_UE, CommonTypo+AdvancedTypo, Letter, Inner, InnerShort; "
+            "PartialFinal is off upstream); 'none' disables these flags. "
+            "TypoCorrection is controlled separately by --typo"
+        ),
+    )
+    run_parser.add_argument(
+        "--fuzzy-preset",
+        metavar="ID",
+        help="regional fuzzy preset id from app/src/main/res/raw/pinyin_fuzzy_presets.json",
+    )
     run_parser.add_argument(
         "--correction", choices=["qwerty", "none"], default="qwerty"
     )

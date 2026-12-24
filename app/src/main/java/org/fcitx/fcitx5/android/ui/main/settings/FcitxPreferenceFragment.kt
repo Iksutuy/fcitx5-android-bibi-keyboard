@@ -29,6 +29,12 @@ abstract class FcitxPreferenceFragment : PaddingPreferenceFragment() {
     abstract suspend fun obtainConfig(fcitx: FcitxAPI): RawConfig
     abstract suspend fun saveConfig(fcitx: FcitxAPI, newConfig: RawConfig)
 
+    /**
+     * Optional hook passed to [PreferenceScreenFactory.create]. Subclasses can
+     * override this to inject feature preferences based on config descriptors.
+     */
+    protected open fun createPreferenceScreenHook(): PreferenceScreenHook? = null
+
     private lateinit var raw: RawConfig
     private var configLoaded = false
 
@@ -97,7 +103,11 @@ abstract class FcitxPreferenceFragment : PaddingPreferenceFragment() {
             configLoaded = raw.findByName("cfg") != null && raw.findByName("desc") != null
             preferenceScreen = if (configLoaded) {
                 PreferenceScreenFactory.create(
-                    preferenceManager, parentFragmentManager, raw, ::save
+                    preferenceManager,
+                    parentFragmentManager,
+                    raw,
+                    ::save,
+                    createPreferenceScreenHook()
                 ).apply {
                     if (isEmpty()) {
                         addPreference(R.string.no_config_options)

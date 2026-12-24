@@ -21,6 +21,8 @@ if str(SCRIPTS) not in sys.path:
 import pinyin_benchmark as bench  # noqa: E402
 
 CORPUS_PATH = ROOT / "docs/research/2026-12-23-pinyin-fixed-input-set.json"
+BASELINE_PATH = ROOT / "docs/research/2026-12-24-pinyin-baseline.json"
+DOC_PATH = ROOT / "docs/research/2026-12-23-pinyin-fixed-input-set.md"
 
 REQUIRED_CATEGORIES = {
     "exact",
@@ -188,6 +190,45 @@ class FixedCorpusTests(unittest.TestCase):
 
     def test_corpus_validates(self):
         self.assertEqual(bench.validate_corpus(self.corpus), [])
+
+    def test_current_corpus_is_66_cases_in_nine_categories(self):
+        counts = {}
+        for case in self.cases:
+            counts[case["category"]] = counts.get(case["category"], 0) + 1
+        self.assertEqual(
+            counts,
+            {
+                "exact": 13,
+                "repeat_delete": 9,
+                "substitution": 1,
+                "omission": 4,
+                "transposition": 5,
+                "neighbor_key": 4,
+                "fuzzy": 10,
+                "negative": 8,
+                "long_tail": 12,
+            },
+        )
+        self.assertEqual(len(self.cases), 66)
+        self.assertEqual(set(self.corpus["categories"]), set(counts))
+
+    def test_hello_is_informational_not_a_guardrail(self):
+        hello = next(case for case in self.cases if case["input"] == "hello")
+        self.assertFalse(hello["must_not_miscorrect"])
+        self.assertFalse(hello["expect_passthrough"])
+        self.assertIn("informational", hello["tags"])
+        self.assertIn("known-limitation", hello["tags"])
+        guardrails = [
+            case for case in self.cases if case["must_not_miscorrect"]
+        ]
+        self.assertEqual(len(guardrails), 7)
+
+    def test_beijin_and_hello_are_documented_known_limitations(self):
+        by_input = {case["input"]: case for case in self.cases}
+        for input_value in ("beijin", "hello"):
+            case = by_input[input_value]
+            self.assertFalse(case["must_not_miscorrect"], input_value)
+            self.assertIn("known-limitation", case["tags"], input_value)
 
     def test_required_categories_and_minimum_counts(self):
         counts = {}
@@ -842,6 +883,33 @@ for line in sys.stdin.read().splitlines()[:1]:
         self.assertIn("-Wl,-rpath,/opt/libime/lib", cmd)
         self.assertEqual(cmd[-2:], ["-o", "/tmp/build/pinyin_harness"])
 
+    def test_baseline_harness_hash_matches_current_embedded_source(self):
+        baseline = json.loads(
+            (bench.ROOT / "docs/research/2026-12-24-pinyin-baseline.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        import hashlib
+
+        expected = hashlib.sha256(bench.HARNESS_SOURCE.encode("utf-8")).hexdigest()
+        self.assertEqual(baseline["harness"]["embedded_source_sha256"], expected)
+        self.assertEqual(baseline["harness"]["built_source_sha256"], expected)
+
+    def test_fuzzy_preset_maps_to_harness_flag_list(self):
+        parser = bench.build_parser()
+        base = ["run", "--harness", "h", "--dict", "d", "--lm", "l"]
+        args = parser.parse_args([*base, "--fuzzy-preset", "chuanyu"])
+        cmd = bench.harness_arguments(args)
+        self.assertIn("--fuzzy-preset-flags", cmd)
+        flags = cmd[cmd.index("--fuzzy-preset-flags") + 1]
+        self.assertEqual(
+            set(flags.split(",")),
+            {"Z_ZH", "C_CH", "S_SH", "L_N", "F_H", "EN_ENG", "IN_ING"},
+        )
+
+        with self.assertRaises(bench.BenchmarkError):
+            bench.harness_arguments(parser.parse_args([*base, "--fuzzy-preset", "missing"]))
+
     def test_harness_arguments_include_typo_switch(self):
         parser = bench.build_parser()
         base = ["run", "--harness", "h", "--dict", "d", "--lm", "l"]
@@ -859,6 +927,160 @@ for line in sys.stdin.read().splitlines()[:1]:
             parser.parse_args([*base, "--typo", "bogus"])
 
 
+class BaselineFileTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.baseline = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
+        cls.corpus = bench.load_corpus(CORPUS_PATH)
+        cls.cases = cls.corpus["cases"]
+
+    def test_baseline_file_records_current_corpus(self):
+        self.assertEqual(self.baseline["schema_version"], 1)
+        self.assertEqual(self.baseline["name"], "qingjian-pinyin-baseline")
+        corpus_meta = self.baseline["corpus"]
+        self.assertEqual(
+            (ROOT / corpus_meta["path"]).resolve(), CORPUS_PATH.resolve()
+        )
+        self.assertEqual(corpus_meta["sha256"], bench.corpus_sha256(CORPUS_PATH))
+        self.assertEqual(corpus_meta["case_count"], len(self.cases))
+        self.assertEqual(len(self.cases), 66)
+        counts = {}
+        for case in self.cases:
+            counts[case["category"]] = counts.get(case["category"], 0) + 1
+        self.assertEqual(corpus_meta["category_counts"], counts)
+        self.assertEqual(set(corpus_meta["category_counts"]), REQUIRED_CATEGORIES)
+        self.assertEqual(
+            set(self.baseline["metrics"]["categories"]), set(counts)
+        )
+        for category, aggregate in self.baseline["metrics"]["categories"].items():
+            self.assertEqual(aggregate["cases"], counts[category], category)
+
+    def test_baseline_git_and_harness_metadata(self):
+        git = self.baseline["git"]
+        for key in ("head", "origin_master", "upstream_sync"):
+            self.assertRegex(git[key], r"^[0-9a-f]{40}$", key)
+        submodules = git["submodules"]
+        self.assertTrue(
+            submodules["libime"]["worktree_commit"].startswith("74e644c")
+        )
+        self.assertTrue(
+            submodules["fcitx5-chinese-addons"]["worktree_commit"].startswith(
+                "0c8374a"
+            )
+        )
+        self.assertEqual(
+            submodules["libime"]["worktree_commit"],
+            submodules["libime"]["gitlink_commit"],
+        )
+        for name in ("libime", "fcitx5-chinese-addons", "fcitx5"):
+            self.assertRegex(
+                submodules[name]["worktree_commit"], r"^[0-9a-f]{40}$", name
+            )
+
+        harness = self.baseline["harness"]
+        self.assertEqual(harness["status"], "rebuilt")
+        self.assertEqual(harness["build_exit_code"], 0)
+        self.assertEqual(
+            harness["embedded_source_sha256"],
+            harness["built_source_sha256"],
+        )
+        self.assertRegex(harness["binary_sha256"], r"^[0-9a-f]{64}$")
+        self.assertTrue(harness["binary"])
+        flags = harness["flags"]
+        self.assertEqual(flags["fuzzy"], "default")
+        self.assertFalse(flags["partial_final"])
+        self.assertNotIn("PartialFinal", flags["fuzzy_flags"])
+        self.assertEqual(
+            flags["fuzzy_flags"],
+            ["VE_UE", "CommonTypo", "AdvancedTypo", "Letter", "Inner", "InnerShort"],
+        )
+        self.assertTrue(flags["typo_correction"])
+        self.assertEqual(flags["correction"], "qwerty")
+
+    def test_baseline_metrics_and_guardrails(self):
+        metrics = self.baseline["metrics"]
+        overall = metrics["overall"]
+        self.assertEqual(overall["cases"], 66)
+        self.assertEqual(overall["top1_hits"], 55)
+        self.assertEqual(overall["top5_hits"], 58)
+        self.assertAlmostEqual(overall["mrr"], 0.8535, places=4)
+        self.assertAlmostEqual(overall["top1_rate"], 55 / 66, places=6)
+        self.assertEqual(metrics["guardrails"]["total"], 7)
+        self.assertEqual(metrics["guardrails"]["violation_count"], 0)
+        self.assertEqual(metrics["guardrails"]["violations"], [])
+        self.assertEqual(metrics["guardrail_metrics"]["cases"], 7)
+        self.assertEqual(metrics["guardrail_metrics"]["top1_hits"], 7)
+        self.assertEqual(metrics["guardrail_metrics"]["top5_hits"], 7)
+        for category, aggregate in metrics["categories"].items():
+            self.assertLessEqual(aggregate["top1_hits"], aggregate["top5_hits"], category)
+            self.assertLessEqual(aggregate["top5_hits"], aggregate["cases"], category)
+
+        misses = metrics["top1_misses"]
+        self.assertEqual(len(misses), 66 - 55)
+        by_input = {case["input"]: case for case in self.cases}
+        for miss in misses:
+            self.assertIn(miss["input"], by_input)
+            self.assertEqual(miss["expected"], by_input[miss["input"]]["expected"])
+            self.assertNotEqual(miss["top1"], miss["expected"][0], miss["input"])
+
+    def test_baseline_records_two_consistent_runs_and_latency(self):
+        run_meta = self.baseline["run"]
+        runs = run_meta["runs"]
+        self.assertEqual([item["run"] for item in runs], [1, 2])
+        self.assertTrue(run_meta["metrics_identical_across_runs"])
+        self.assertTrue(run_meta["candidate_order_notes"])
+        for item in runs:
+            self.assertEqual(item["exit_code"], 0)
+            self.assertRegex(item["results_sha256"], r"^[0-9a-f]{64}$")
+            self.assertRegex(item["report_sha256"], r"^[0-9a-f]{64}$")
+            for field in (
+                "final_key_ms",
+                "candidate_list_ms",
+                "final_response_ms",
+                "typing_total_ms",
+            ):
+                latency = item["latency"][field]
+                self.assertEqual(latency["n"], 66, field)
+                self.assertGreater(latency["p50"], 0, field)
+                self.assertGreaterEqual(latency["p95"], latency["p50"], field)
+
+    def test_baseline_documents_known_limitations(self):
+        by_id = {
+            item["id"]: item
+            for item in self.baseline["known_limitations"]
+            if "id" in item
+        }
+        self.assertEqual(by_id["omission-beijin"]["status"], "known-limitation")
+        self.assertEqual(by_id["omission-beijin"]["input"], "beijin")
+        self.assertEqual(by_id["negative-hello"]["status"], "informational")
+        self.assertEqual(by_id["negative-hello"]["input"], "hello")
+        corpus_ids = {case["id"] for case in self.cases}
+        for case_id in (
+            "omission-beijin",
+            "negative-hello",
+            "longtail-pianxian",
+            "longtail-ganzhemequ",
+        ):
+            self.assertIn(case_id, corpus_ids)
+            self.assertIn(case_id, by_id)
+
+    def test_docs_record_current_corpus_and_baseline(self):
+        text = DOC_PATH.read_text(encoding="utf-8")
+        self.assertIn("66 条 / 9 类", text)
+        self.assertNotIn("66 条 / 8 类", text)
+        for fragment in (
+            "Top-1 55/66",
+            "Top-5 58/66",
+            "MRR 0.8535",
+            "护栏 7/7",
+            "must_not_miscorrect=false",
+            "beijin",
+            "hello",
+            "docs/research/2026-12-24-pinyin-baseline.json",
+        ):
+            self.assertIn(fragment, text, fragment)
+
+
 class EmbeddedHarnessSourceTests(unittest.TestCase):
     def test_source_contains_android_defaults_and_json_contract(self):
         source = bench.HARNESS_SOURCE
@@ -871,7 +1093,6 @@ class EmbeddedHarnessSourceTests(unittest.TestCase):
             "PinyinFuzzyFlag::Letter",
             "PinyinFuzzyFlag::Inner",
             "PinyinFuzzyFlag::InnerShort",
-            "PinyinFuzzyFlag::PartialFinal",
             "PinyinFuzzyFlag::Correction",
             "PinyinFuzzyFlag::TypoCorrection",
             'if (opt.typo == "default")',
@@ -893,6 +1114,52 @@ class EmbeddedHarnessSourceTests(unittest.TestCase):
             "--lm",
         ]:
             self.assertIn(fragment, source, fragment)
+
+    def test_default_fuzzy_flags_exclude_partial_final(self):
+        source = bench.HARNESS_SOURCE
+        start = source.index('if (opt.fuzzy == "default") {')
+        end = source.index(
+            "// Fcitx5 Pinyin's separate typoCorrection option", start
+        )
+        default_block = source[start:end]
+        for flag in (
+            "VE_UE",
+            "CommonTypo",
+            "AdvancedTypo",
+            "Letter",
+            "Inner",
+            "InnerShort",
+        ):
+            self.assertIn(f"flags |= PinyinFuzzyFlag::{flag};", default_block, flag)
+        self.assertNotIn("PartialFinal", default_block)
+        self.assertNotIn("flags |= PinyinFuzzyFlag::PartialFinal", source)
+
+    def test_fuzzy_cli_choices_preserved(self):
+        parser = bench.build_parser()
+        base = ["run", "--harness", "h", "--dict", "d", "--lm", "l"]
+        args = parser.parse_args(base)
+        cmd = bench.harness_arguments(args)
+        self.assertEqual(args.fuzzy, "default")
+        self.assertEqual(cmd[cmd.index("--fuzzy") + 1], "default")
+
+        args_none = parser.parse_args([*base, "--fuzzy", "none"])
+        cmd_none = bench.harness_arguments(args_none)
+        self.assertEqual(args_none.fuzzy, "none")
+        self.assertEqual(cmd_none[cmd_none.index("--fuzzy") + 1], "none")
+
+        with self.assertRaises(SystemExit):
+            parser.parse_args([*base, "--fuzzy", "bogus"])
+
+    def test_run_help_documents_partial_final_default_off(self):
+        parser = bench.build_parser()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            with self.assertRaises(SystemExit) as ctx:
+                parser.parse_args(["run", "--help"])
+        self.assertEqual(ctx.exception.code, 0)
+        help_text = out.getvalue()
+        self.assertIn("PartialFinal", help_text)
+        self.assertIn("off", help_text.lower())
 
     def test_default_corpus_path(self):
         self.assertEqual(bench.DEFAULT_CORPUS.resolve(), CORPUS_PATH.resolve())

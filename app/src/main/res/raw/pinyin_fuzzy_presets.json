@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "preset_keys": [
+    "L_N",
+    "F_H",
+    "C_CH",
+    "S_SH",
+    "Z_ZH",
+    "AN_ANG",
+    "EN_ENG",
+    "IN_ING",
+    "IAN_IANG",
+    "UAN_UANG"
+  ],
+  "presets": [
+    {
+      "id": "chuanyu",
+      "label": "fuzzy_preset_chuanyu",
+      "flags": {
+        "Z_ZH": true,
+        "C_CH": true,
+        "S_SH": true,
+        "L_N": true,
+        "F_H": true,
+        "EN_ENG": true,
+        "IN_ING": true
+      }
+    },
+    {
+      "id": "lianghu",
+      "label": "fuzzy_preset_lianghu",
+      "flags": {
+        "L_N": true,
+        "EN_ENG": true,
+        "IN_ING": true
+      }
+    },
+    {
+      "id": "jiangzhehu",
+      "label": "fuzzy_preset_jiangzhehu",
+      "flags": {
+        "Z_ZH": true,
+        "C_CH": true,
+        "S_SH": true,
+        "AN_ANG": true,
+        "EN_ENG": true,
+        "IN_ING": true
+      }
+    },
+    {
+      "id": "mintai",
+      "label": "fuzzy_preset_mintai",
+      "flags": {
+        "Z_ZH": true,
+        "C_CH": true,
+        "S_SH": true,
+        "F_H": true,
+        "EN_ENG": true,
+        "IN_ING": true
+      }
+    },
+    {
+      "id": "guangdong",
+      "label": "fuzzy_preset_guangdong",
+      "flags": {
+        "Z_ZH": true,
+        "C_CH": true,
+        "S_SH": true,
+        "L_N": true,
+        "EN_ENG": true,
+        "IN_ING": true
+      }
+    }
+  ]
+}
