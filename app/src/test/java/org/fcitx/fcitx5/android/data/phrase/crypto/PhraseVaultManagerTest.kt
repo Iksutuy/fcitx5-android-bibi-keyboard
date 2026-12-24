@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.supervisorScope
 import org.fcitx.fcitx5.android.data.phrase.PhraseEntry
 import org.fcitx.fcitx5.android.data.phrase.PhraseError
 import org.fcitx.fcitx5.android.data.phrase.PhraseException
@@ -723,7 +724,8 @@ class PhraseVaultManagerTest {
             enteredGate.complete(Unit)
             releaseGate.await()
         }
-        coroutineScope {
+        // supervisorScope：prepare 预期抛出的 STATE_CHANGED 不得取消测试作用域，必须由 await() 捕获断言。
+        supervisorScope {
             val prepareDeferred = async(Dispatchers.Default) { manager.prepareUnlock(1L) }
             enteredGate.await()
             manager.lockAll()
@@ -757,7 +759,8 @@ class PhraseVaultManagerTest {
             enteredGate.complete(Unit)
             releaseGate.await()
         }
-        coroutineScope {
+        // supervisorScope：prepare 预期抛出的 STATE_CHANGED 不得取消测试作用域，必须由 await() 捕获断言。
+        supervisorScope {
             val prepareDeferred = async(Dispatchers.Default) { manager.prepareUnlock(1L) }
             enteredGate.await()
             manager.lockAll()
