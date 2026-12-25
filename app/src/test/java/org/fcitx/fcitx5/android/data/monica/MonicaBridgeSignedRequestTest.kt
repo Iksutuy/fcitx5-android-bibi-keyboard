@@ -161,7 +161,7 @@ class MonicaBridgeSignedRequestTest {
     fun `search request canonical matches api fixed vector`() {
         val request = SignedRequest().apply {
             method = MonicaBridgeContract.METHOD_SEARCH
-            sessionId = sessionId
+            sessionId = this@MonicaBridgeSignedRequestTest.sessionId
             scopeMask = MonicaBridgeContract.SCOPE_ALL
             requestId = "22222222222222222222222222222222"
             clientNonce = nonce(0x20)
@@ -192,7 +192,7 @@ class MonicaBridgeSignedRequestTest {
             status = MonicaBridgeContract.STATUS_OK
             requestId = "22222222222222222222222222222222"
             method = MonicaBridgeContract.METHOD_SEARCH
-            sessionId = sessionId
+            sessionId = this@MonicaBridgeSignedRequestTest.sessionId
             scopeMask = MonicaBridgeContract.SCOPE_ALL
             clientNonce = nonce(0x20)
             responseNonce = nonce(0x60)
@@ -267,14 +267,21 @@ class MonicaBridgeSignedRequestTest {
                 testServerIdentity(),
             )
         }
-        assertThrows(IllegalArgumentException::class.java) {
-            BridgeCanonicalizer.canonicalRequest(
-                request,
-                BridgeRequestParams.GetEntrySecret(sessionToken, "entry-0002"),
-                testCallerIdentity(),
-                testServerIdentity(),
-            )
-        }
+        // 同方法但参数不同：canonical 字节不同，原签名不再验证通过（不抛异常）。
+        val originalCanonical = BridgeCanonicalizer.canonicalRequest(
+            request,
+            params,
+            testCallerIdentity(),
+            testServerIdentity(),
+        )
+        val alteredCanonical = BridgeCanonicalizer.canonicalRequest(
+            request,
+            BridgeRequestParams.GetEntrySecret(sessionToken, "entry-0002"),
+            testCallerIdentity(),
+            testServerIdentity(),
+        )
+        assertFalse(originalCanonical.contentEquals(alteredCanonical))
+        assertFalse(MonicaBridgeIdentity.verify(alteredCanonical, request.signature, identity.publicKeyDer))
     }
 
     @Test

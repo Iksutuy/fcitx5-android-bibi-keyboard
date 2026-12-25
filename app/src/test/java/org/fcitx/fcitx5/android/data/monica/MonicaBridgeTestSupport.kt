@@ -654,6 +654,8 @@ internal class FakeMonicaServer(
         status: Int,
     ): SignedEnvelope {
         val envelope = baseEnvelopeFromRequest(request, method)
+        // baseEnvelopeFromRequest 默认 status=OK；错误响应必须让 envelope.status 与 Error payload 一致。
+        envelope.status = status
         val echo = params?.let {
             runCatching { BridgeCanonicalizer.responseEchoFor(request, it) }.getOrNull()
         }

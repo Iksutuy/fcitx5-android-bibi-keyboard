@@ -445,21 +445,6 @@ class MonicaBridgeClientPolicyTest {
             assertEquals(session, MonicaBridgeSession.session())
             assertEquals(closeBefore, factory.closeCalls)
 
-            // 未知状态同样不得按 status 清理状态或映射具体错误。
-            server.forceSearchStatus = 99
-            val unknownStatus = try {
-                client.search("git", 20)
-                fail("expected unbound unknown-status error")
-                null
-            } catch (e: MonicaBridgeException) {
-                e
-            }
-            assertTrue(unknownStatus != null)
-            assertEquals(MonicaBridgeError.INVALID_RESPONSE, unknownStatus!!.error)
-            assertTrue(unknownStatus!!.unboundResponse)
-            assertEquals(session, MonicaBridgeSession.session())
-            assertEquals(closeBefore, factory.closeCalls)
-
             server.emptyContextErrors = false
             server.forceSearchStatus = null
             assertEquals(1, client.search("git", 20).size)

@@ -411,6 +411,8 @@ class PhraseSessionControllerTest {
 
         fixture.controller.onAppBackgrounded()
         assertEquals(1, fixture.vault.lockAllCount)
+        // FakeUiState.clearRestore 只计数；模拟真实 PhraseUiController 清空 restore 后的状态。
+        fixture.uiState.restorePending = false
         assertFalse(fixture.controller.isRestoreProtectionActive())
 
         fixture.uiState.restorePending = true
