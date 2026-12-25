@@ -7,7 +7,7 @@
 - 协议子模块：`libs/monica-bridge-api` @ `8caa6f4382d389f0bd783581818b72c404085087`（`Iksutuy/monica-bridge-api`，MIT）
 - Monica fork：`Iksutuy/Monica` / `feat/ime-bridge`，HEAD `392038c7c4e6a68f64291d11b23a89df6b178000`（基线 `V1.0.335-26121712-02` / `284bb68`，GPL-3.0）
 - 关联：计划 `/root/Projects/oss-maintenance-memory/plans/2026-12-24-common-phrases-monica-plan.md`、架构 `/root/Projects/oss-maintenance-memory/plans/2026-12-24-common-phrases-monica-architecture.md`、任务记忆 `/root/Projects/oss-maintenance-memory/entries/`（`*common-phrases-monica*`、`*monica-imebridge-task8*`、`*monica-data-isolation-audit*`）。
-- **结论：尚未满足合并/发布门禁。** 云端 JVM 测试与可编译项已通过；真机、安全/许可证人工评审、发布签名 pin、Task 8 终审与用户授权未完成。PR #41 保持 Draft，不打 tag、不发布。
+- **结论：尚未满足合并/发布门禁。** 云端 JVM 测试与可编译项已通过；Task 4/5/6 评审与 Task 8 终审已通过（本轮代码/CI）；真机、安全/许可证人工评审、发布签名 pin 与用户授权未完成。PR #41 保持 Draft，不打 tag、不发布。
 
 ## 0. 证据口径
 
@@ -63,11 +63,11 @@
 | Task 1（本地数据层） | `phrasedb` Room 数据层、校验与仓库策略；提交 `704a200dd`、`2a0cb5cda` | `[本地历史运行]` `PhraseRepositoryPolicyTest` 37/37、`PhraseValidatorTest` 6/6、当时 CI 白名单 117 tests / 0 failures；`[云端运行]` PR #41 `test` pass | **通过**：无 Critical/Important；1 个 Important + Minor 已修复（`2a0cb5cda`） | Room instrumented 12 用例仅编译未运行；真机数据库未验证 |
 | Task 2（加密与解锁会话） | AES-256-GCM、Keystore KEK/DEK、解锁会话与管理器；提交 `d8499cd48`、`670870ce3`、`3bd12d98a`；`androidx.biometric` pin `1.1.0`（1.4.0 需 compileSdk 36.1） | `[本地历史运行]` Task 2 58 tests（10+10+12+26）；`[云端运行]` PR #41 `test` pass | **第二轮通过**：首轮无 Critical，3 个 Important + Minor 已修复 | **真机 Android Keystore/硬件密钥、Biometric/设备凭据（API 30+）、auth-per-use、60s 超时、进程重启、密钥失效均未验证**；API<30 无设备凭据回退（仅强生物）；密钥失效重建流程未实现（见 §3） |
 | Task 3（面板/工具栏） | 常用语面板、工具栏入口、最小真实 `commitPhrase`；提交 `335263c7e`、`a657673ef` | `[静态检查]` XML/源码断言；`[云端运行]` PR #41 `test` 与构建 pass | **有条件通过**：3 个 Important + 2 个 Minor 已修复；第二轮通过 | 真机面板/触控/焦点/锁屏/息屏未验证；无本地编译 |
-| Task 4（Activities） | 编辑/搜索/管理/解锁 Activities 与面板接线；提交 `519b78b31`、`b99b630d5`、`06746569a` | `[静态检查]`；`[云端运行]` PR #41 `test` pass | Lead 评审发现项（Critical/Important/Minor）已修复；**memory 未单列复审结论（待确认）** | 真机解锁/编辑/搜索/管理/锁屏/息屏未验证；**密钥失效重建 API/按钮缺失**（仅 fail-closed 错误提示）；认证器能力未真机验证 |
-| Task 5（IME 目标绑定/锁定） | 目标绑定填充、待填队列、锁定/恢复生命周期；提交 `4f441640e`、`e14d6b74e`、`7d35a345c` | `[云端运行]` PR #41 `test` 在 `7d35a345c` 与当前 HEAD 通过（含 `*Phrase*Test*`、`PendingPhraseFillTest`） | 两轮评审发现项已修复（`e14d6b74e`、`7d35a345c`）；**memory 未单列终审结论（待确认）** | **真机 InputConnection 身份、焦点恢复、`ACTION_SCREEN_OFF`、Biometric 时序、Keystore 解锁返回未验证**；**`PHRASE_INPUT_VIEW_RESTORE_ENABLED=false`，面板自动恢复关闭**；restore TTL 60s / pending 30s；未跟踪加密组超时通知限制；UnlockActivity 后台边界 |
-| Task 6（备份/隐私/CI） | `phrasedb` 四个数据库文件在 cloud-backup/device-transfer/full-backup 排除；CI 过滤与 README 隐私说明；提交 `d5583c413` | `[本地历史运行]` `PhraseBackupRulesTest` 2/2、联合 48 tests / 0 failures；`python3 scripts/check_android_permissions.py` OK（17 manifests）；`[云端运行]` PR #41 `test` pass | **memory 未记录独立评审结论（待确认）** | 真机备份/设备迁移检查未跑；测试只解析 XML 配置；无 adb 设备 |
+| Task 4（Activities） | 编辑/搜索/管理/解锁 Activities 与面板接线；提交 `519b78b31`、`b99b630d5`、`06746569a` | `[静态检查]`；`[云端运行]` PR #41 `test` pass | **第二轮评审通过**：3 Critical + 4 Important 关闭（静态评审；云端 `06746569a` 及后续 `test` pass） | 真机解锁/编辑/搜索/管理/锁屏/息屏未验证；**密钥失效重建 API/按钮缺失**（仅 fail-closed 错误提示）；认证器能力未真机验证 |
+| Task 5（IME 目标绑定/锁定） | 目标绑定填充、待填队列、锁定/恢复生命周期；提交 `4f441640e`、`e14d6b74e`、`7d35a345c` | `[云端运行]` PR #41 `test` 在 `7d35a345c` 与当前 HEAD 通过（含 `*Phrase*Test*`、`PendingPhraseFillTest`） | **第二轮评审通过**（默认 `flag=false`；`flag=true` 隐藏路径在 `7d35a345c` 修复后通过） | **真机 InputConnection 身份、焦点恢复、`ACTION_SCREEN_OFF`、Biometric 时序、Keystore 解锁返回未验证**；**`PHRASE_INPUT_VIEW_RESTORE_ENABLED=false`，面板自动恢复关闭**；restore TTL 60s / pending 30s；未跟踪加密组超时通知限制；UnlockActivity 后台边界 |
+| Task 6（备份/隐私/CI） | `phrasedb` 四个数据库文件在 cloud-backup/device-transfer/full-backup 排除；CI 过滤与 README 隐私说明；提交 `d5583c413` | `[本地历史运行]` `PhraseBackupRulesTest` 2/2、联合 48 tests / 0 failures；`python3 scripts/check_android_permissions.py` OK（17 manifests）；`[云端运行]` PR #41 `test` pass | **独立评审通过**：无 Critical/Important，Minor 已记录 | 真机备份/设备迁移检查未跑；测试只解析 XML 配置；无 adb 设备 |
 | Task 7（MIT 协议模块） | `monica-bridge-api` v1：16 个 AIDL、canonical、15 条向量、48 JVM tests；提交 `328beca`、`8caa6f4`；两消费方 pin 同一 commit | `[本地历史运行]` 48 tests（memory）；API 仓库无 CI | **通过**：无 Critical；3 个 Important（文档/规范）+ Minor 已修复 | 未打 tag/未发布；无 CI；Android Keystore/Binder 真机属下游范围；最终安全/法律人工评审未完成 |
-| Task 8（Monica fork） | `:bridge` 独立进程服务、认证、白名单、设置、迁移/许可证文档；HEAD `392038c` | `[云端运行]` run 51753197619 5/5 success（113 tests、compile imeBridge、IME regression、lint、assembleDebug） | 独立 review **Block**（C-1 + I-1..I-10）已修复并第四轮复审；**终审待 reviewer 结果** | **真机 BiometricPrompt/Keystore 成功路径、`MonicaImeBridgeServiceTest` 仪器测试、真实迁移、`assembleImeBridge` 专用签名构建与证书 pin、设置页设备行为、lzh 回退翻译未验证**；`assembleDebug` 不等于真机安装/运行 |
+| Task 8（Monica fork） | `:bridge` 独立进程服务、认证、白名单、设置、迁移/许可证文档；HEAD `392038c` | `[云端运行]` run 51753197619 5/5 success（113 tests、compile imeBridge、IME regression、lint、assembleDebug） | **终审通过（本轮代码/CI）**：C-1/C-2/I-1..I-10 关闭；残余仅真机/仪器/迁移/协议签名成本等已记录（见 §3、§9） | **真机 BiometricPrompt/Keystore 成功路径、`MonicaImeBridgeServiceTest` 仪器测试、真实迁移、`assembleImeBridge` 专用签名构建与证书 pin、设置页设备行为、lzh 回退翻译未验证**；`assembleDebug` 不等于真机安装/运行；**真机未跑，不宣称通过** |
 | Task 9（Fcitx Monica 客户端） | 客户端、搜索/设置、信任校验、外部授权与填充；AIDL 库模块；提交 `08bcdf9b0`..`3c447f6d0` | `[云端运行]` PR #41 `test` + ubuntu/windows/macos-15 构建 pass；`[静态检查]` XML、权限、无敏感日志/剪贴板/网络类 | **Lead 确认评审通过**；Critical/Important/Minor 修复在 `1554ac05f`，后续测试编译修复至 `3c447f6d0` | **真机 Binder/AIDL、证书 pin、身份密钥、双向握手、配对、外部授权页、取消/过期/锁屏、无 fork 场景未验证**；**自动恢复面板关闭，授权/搜索后需手动重新打开 Fcitx 键盘/面板**；pending secret 30s；release 证书 pin 未配置/未验证 |
 | Task 10（验收/文档/版本） | 本验收记录、README/README_ZH 验证状态、记忆库 Task 10 条目与索引、版本评估（仅结论） | `git diff --check`；`python3 scripts/test_search.py -v`；云端 run 证据引用 | 待 Lead / 用户审阅 | 所有真机、最终安全/许可证评审、发布签名 pin、用户授权与发布动作均未完成 |
 
@@ -81,8 +81,8 @@
 6. **API<30 无设备凭据回退**：API 26–29 仅强生物；无强生物/无安全锁屏不可用，不静默降级为明文。
 7. **隐私边界**：备份排除有 XML 解析测试且无 `INTERNET`/`QUERY_ALL_PACKAGES`；但**设备端备份/迁移检查未执行**；`FLAG_SECURE`/`excludeFromRecents` 由静态与 wiring 测试覆盖。敏感 Activity 不进入最近任务。
 8. **构建/发布缺口**：`macos-26` job 被取消（非通过）；API 仓库无 CI；Fcitx release 与 fork `assembleImeBridge` 的发布签名/证书 pin 未验证；Fcitx release workflow 只在 push `master` 触发，当前分支未合并。
-9. **评审记录待确认**：Task 8 终审待 reviewer；Task 4/5 的复审终审结论与 Task 6 的独立评审记录未在 memory 单列，需 Lead 确认是否另有记录；最终安全/许可证评审尚未完成。
-10. **发布自动化翻译门禁**：`scripts/auto_release.py` 的 `require_translations` 要求纳入发布的每个 commit body 带 `ZH:` 行；当前分支 21/21 个提交均无（`git rev-list 1e5ee7069..HEAD` + `grep '^ZH:'` 检查为 0）。合并前需补 ZH（改写提交信息）、采用带 `ZH:` 的 squash 合并，或在 `release-config.json` 的 `translationOverrides` 中显式覆盖；否则 release planning 会失败。
+9. **评审状态**：Task 4/5 第二轮评审通过、Task 6 独立评审通过（无 Critical/Important，Minor 已记录）、Task 8 终审通过（本轮代码/CI：C-1/C-2/I-1..I-10 关闭；残余真机/仪器/迁移/协议签名成本等已记录）；最终安全/许可证人工评审与签名协议专项评审尚未完成；真实设备/仪器/迁移未跑，不宣称通过。
+10. **发布自动化翻译门禁**：`scripts/auto_release.py` 的 `require_translations` 要求纳入发布的每个 commit body 带 `ZH:` 行；当前分支 21 个实现/测试提交均缺 `ZH:` 行（仅 docs 提交带 `ZH:`；按当前 HEAD 核对）。合并前需补 ZH（改写提交信息）、采用带 `ZH:` 的 squash 合并，或在 `release-config.json` 的 `translationOverrides` 中显式覆盖；否则 release planning 会失败。
 
 ## 4. Task 10 验收矩阵（计划原样，未满足不勾选）
 
@@ -99,7 +99,7 @@
 - [ ] 回归：现有单元测试、剪贴板、工具栏、inline autofill、pinyin 相关门禁全部通过。
   - 现状：PR #41 `test` 与 ubuntu/windows/macos-15 构建 pass；macos-26 cancelled；真机 inline autofill/pinyin 相关门禁未执行。
 - [ ] 独立代码审查（每任务）与最终安全/许可证评审；记录未修复 Minor；签名协议单独安全评审（canonical/跨方法/重放/配对/响应验签）。
-  - 现状：各任务评审/修复记录见 §2 与 memory；Task 8 终审待回；最终安全/许可证与签名协议专项人工评审未完成。
+  - 现状：Task 4/5 第二轮评审通过、Task 6 独立评审通过、Task 8 终审通过（本轮代码/CI，C-1/C-2/I-1..I-10 关闭）；Task 8 残余真机/仪器/迁移/协议签名成本等已记录；最终安全/许可证与签名协议专项人工评审未完成。
 - [ ] 发布前用户授权；Fcitx 与 fork 分别打 tag/发版，release notes 说明权限、GPL、限制和回退；不把 fork 当作官方 Monica。
   - 现状：未请求/未获得合并或发布授权；未打 tag、未发布；release notes 未创建（仅见 §8 建议）。
 
@@ -133,7 +133,7 @@
 - 分支相对 `v0.4.6` 有 **7 个 `feat`、11 个 `fix`、3 个 `test`，无 breaking**；新增常用语数据层/加密组/面板/Activities/IME 目标绑定/Monica 客户端，属于**功能级（语义 minor）变更**；但与现有剪贴板、工具栏、数据路径兼容，无对外 API/数据格式破坏，兼容性影响为补充型。安全敏感度高且真机门禁未过。
 - **按仓库当前配置的独立判定：下一个应使用 `0.4.7`（patch）**。原因：`versionLine=0.4` + `bumpCeiling=patch` 将 `feat` 的 minor 计算封顶为 patch；`scripts/auto_release.py` 会以 `v0.4.6` 为最后一个 0.4 线 release tag 计算下一 patch；计划亦预期 0.4.7。
 - **不建议直接升 `0.5.0`**：仓库已有 `v0.5.1`–`v0.5.9` 的 qingjian 0.5.x 预发布线（`v0.5.9` 在 `fcitx5-qingjian`），且历史上已有 `chore(release): v0.5.0` 提交；直接升 0.5.0 会与既有 0.5 线冲突。如产品要语义 minor，需用户单独批准并同步修改 `versionLine`/版本配置，处理与既有 0.5.x 的关系。
-- **发布仍未放行**：`0.4.7` 只是版本号结论；在真机矩阵、许可证/安全人工评审、Task 8 终审、fork 签名构建与 Fcitx release cert pin 完成前，不得合并/打 tag/发布。当前 PR 为 Draft、`UNSTABLE`（macos-26 cancelled）。
+- **发布仍未放行**：`0.4.7` 只是版本号结论；在真机矩阵、许可证/安全人工评审、fork 签名构建与 Fcitx release cert pin 完成前，不得合并/打 tag/发布。当前 PR 为 Draft、`UNSTABLE`（macos-26 cancelled）。Task 4/5/6 评审与 Task 8 终审已通过（本轮代码/CI），但不代表真机验收通过。
 
 ### 8.2 Monica fork（单独版本）
 
@@ -146,15 +146,15 @@
 
 ## 9. 发布门禁与待确认项
 
-**必须完成后才可合并/发布（全部未完成）：**
+**评审门禁更新：Task 4/5 第二轮评审通过、Task 6 独立评审通过、Task 8 终审通过（本轮代码/CI）；以下仍必须完成（均未完成）：**
 
 - [ ] 真机矩阵：Biometric/设备凭据/Keystore（含 API 23–29、API 30+、无硬件/无锁屏/取消/失败/超时/重启）；IME 焦点与 InputConnection；屏幕关闭/锁屏/切应用；系统 Autofill 回归。
 - [ ] Monica：真机 Binder/AIDL、双向握手/配对/函数签名/响应签名/跨方法重放、授权页、搜索/取 secret/填充/取消/过期/锁屏/卸载、无 fork/错误证书/公钥变化；真实官方备份迁移（或计划中的两备份替代流程）与 AutofillService 重置。
-- [ ] Task 8 终审；Task 4/5/6 评审结论确认；Final 安全/许可证人工评审与签名协议专项评审；未修复 Minor 记录。
+- [ ] Final 安全/许可证人工评审与签名协议专项评审；未修复 Minor 记录（含 Task 8 残余真机/仪器/迁移/协议签名成本等）。
 - [ ] Fcitx 发布证书 pin（`MONICA_BRIDGE_RELEASE_CERT_SHA256`）配置并验证；fork `assembleImeBridge` 专用签名构建与最终 APK 证书匹配。
 - [ ] 密钥失效重置流程产品决策（是否提供“确认后清空重建”）；Task 5 恢复 flag 是否保持关闭到真机 spike 通过。
 - [ ] README/release notes 最终文案（权限、GPL、限制、迁移与回退）；`macos-26` 重跑；API 仓库 CI/tag 决定；lzh 翻译人工补齐。
-- [ ] 提交信息 `ZH:` 翻译门禁：21/21 个分支提交缺少 `ZH:` 行（见 §3 第 10 项），合并方式/翻译覆盖需在发布前解决。
+- [ ] 提交信息 `ZH:` 翻译门禁：21 个实现/测试提交缺少 `ZH:` 行（docs 提交已带；见 §3 第 10 项），合并方式/翻译覆盖需在发布前解决。
 - [ ] **用户明确授权**：合并 PR #41（Fcitx）与 fork 分支、确定 Fcitx 版本（0.4.7 或经批准的 0.5.0 配置变更）、fork 独立版本/标签与发布范围。合并与发布是分开的授权，本记录不代表任何一项授权。
 - [ ] **合并即发布风险**：`.github/workflows/auto-release.yml` 在 push `master` 时自动执行（另有 `workflow_dispatch`）；PR #41 合并到 `master` 会触发自动 bump/tag/GitHub Release。因此在本记录门禁满足且用户明确授权前不得合并；如仅需合并验证，需先由维护者确认发布工作流处置方式。
 
