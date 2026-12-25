@@ -681,10 +681,10 @@ class DefaultPhraseRepository(
         wrapNonce: ByteArray,
         keyVersion: Int,
     ) {
-        if (wrappedDek.size < PASSWORD_WRAP_MIN_PAYLOAD_BYTES) {
+        if (wrappedDek.isEmpty()) {
             throw PhraseException(PhraseError.InvalidWrappedDek)
         }
-        if (wrapNonce.size != PhraseCryptoConstants.NONCE_SIZE_BYTES) {
+        if (wrapNonce.isEmpty()) {
             throw PhraseException(PhraseError.InvalidWrapNonce)
         }
         if (keyVersion < PhraseLimits.MIN_KEY_VERSION) {
@@ -912,10 +912,10 @@ class DefaultPhraseRepository(
         salt: ByteArray,
         iterations: Int,
     ) {
-        if (wrappedDek.isEmpty()) {
+        if (wrappedDek.size < PASSWORD_WRAP_MIN_PAYLOAD_BYTES) {
             throw PhraseException(PhraseError.InvalidWrappedDek)
         }
-        if (wrapNonce.isEmpty()) {
+        if (wrapNonce.size != PhraseCryptoConstants.NONCE_SIZE_BYTES) {
             throw PhraseException(PhraseError.InvalidWrapNonce)
         }
         if (salt.size != PhraseLimits.PASSWORD_SALT_SIZE_BYTES) {
