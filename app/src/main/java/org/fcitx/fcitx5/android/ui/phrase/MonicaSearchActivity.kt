@@ -506,7 +506,7 @@ class MonicaSearchActivity : AppCompatActivity() {
                     onAuthInvalid()
                     return@launch
                 }
-                if (!authInProgress || handedOff) {
+                if (!authInProgress || handedOff || !screenActive || isFinishing || isDestroyed) {
                     client?.cancelAuthorization()
                     return@launch
                 }

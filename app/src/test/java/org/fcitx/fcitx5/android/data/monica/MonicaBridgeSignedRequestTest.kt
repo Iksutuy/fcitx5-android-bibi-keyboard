@@ -419,8 +419,8 @@ class MonicaBridgeSignedRequestTest {
         val parseable = signedEnvelope(
             request,
             MonicaBridgeContract.METHOD_SEARCH,
-            MonicaBridgeContract.RATE_LIMITED,
-            BridgeResponsePayload.Error(MonicaBridgeContract.RATE_LIMITED),
+            MonicaBridgeContract.STATUS_RATE_LIMITED,
+            BridgeResponsePayload.Error(MonicaBridgeContract.STATUS_RATE_LIMITED),
             echo,
         )
         signer.verifyErrorResponse(request, params, parseable, server.serverKeyPair.public.encoded)
@@ -428,8 +428,8 @@ class MonicaBridgeSignedRequestTest {
         val unparseable = signedEnvelope(
             request = null,
             method = MonicaBridgeContract.METHOD_SEARCH,
-            status = MonicaBridgeContract.RATE_LIMITED,
-            payload = BridgeResponsePayload.Error(MonicaBridgeContract.RATE_LIMITED),
+            status = MonicaBridgeContract.STATUS_RATE_LIMITED,
+            payload = BridgeResponsePayload.Error(MonicaBridgeContract.STATUS_RATE_LIMITED),
             echo = BridgeResponseEcho.None,
             emptyContext = true,
         )
@@ -447,8 +447,8 @@ class MonicaBridgeSignedRequestTest {
             signedEnvelope(
                 request = null,
                 method = MonicaBridgeContract.METHOD_SEARCH,
-                status = MonicaBridgeContract.RATE_LIMITED,
-                payload = BridgeResponsePayload.Error(MonicaBridgeContract.RATE_LIMITED),
+                status = MonicaBridgeContract.STATUS_RATE_LIMITED,
+                payload = BridgeResponsePayload.Error(MonicaBridgeContract.STATUS_RATE_LIMITED),
                 echo = echo,
                 emptyContext = true,
             )
@@ -469,8 +469,8 @@ class MonicaBridgeSignedRequestTest {
         val envelope = signedEnvelope(
             request,
             MonicaBridgeContract.METHOD_SEARCH,
-            MonicaBridgeContract.RATE_LIMITED,
-            BridgeResponsePayload.Error(MonicaBridgeContract.RATE_LIMITED),
+            MonicaBridgeContract.STATUS_RATE_LIMITED,
+            BridgeResponsePayload.Error(MonicaBridgeContract.STATUS_RATE_LIMITED),
             echo,
         )
         envelope.status = MonicaBridgeContract.STATUS_DENIED

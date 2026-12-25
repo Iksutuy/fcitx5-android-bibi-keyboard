@@ -107,7 +107,7 @@ class MonicaBridgeIdentityTest {
 
         // 同一 256 位域/阶长/cofactor，但生成元不同：旧实现会误接受，精确参数校验必须拒绝。
         val wrongGenerator = object : ECPublicKey {
-            override val params: ECParameterSpec = ECParameterSpec(
+            override fun getParams(): ECParameterSpec = ECParameterSpec(
                 p256Params.curve,
                 ECPoint(
                     p256Params.generator.affineX.add(java.math.BigInteger.ONE),
@@ -116,9 +116,10 @@ class MonicaBridgeIdentityTest {
                 p256Params.order,
                 p256Params.cofactor,
             )
-            override val algorithm: String get() = p256.algorithm
-            override val format: String get() = p256.format
-            override val encoded: ByteArray get() = p256.encoded
+            override fun getW(): ECPoint = p256.w
+            override fun getAlgorithm(): String = p256.algorithm
+            override fun getFormat(): String = p256.format
+            override fun getEncoded(): ByteArray = p256.encoded
         }
         assertFalse(MonicaBridgeIdentity.isP256PublicKey(wrongGenerator))
     }
