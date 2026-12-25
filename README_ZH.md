@@ -20,10 +20,10 @@
 
 ## 下载
 
-`master` 的发布线是 v0.4.3（上一版为 v0.4.2）：
+`master` 的发布线是 v0.4.7（上一版为 v0.4.6）：
 
-- **[v0.4.3 — Fcitx5-BibiKeyboard-0.4.3-test-arm64-v8a.apk](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/download/v0.4.3/Fcitx5-BibiKeyboard-0.4.3-test-arm64-v8a.apk)**（arm64-v8a，测试签名）
-- [发布页](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/tag/v0.4.3)
+- **[v0.4.7 — Fcitx5-BibiKeyboard-0.4.7-test-arm64-v8a.apk](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/download/v0.4.7/Fcitx5-BibiKeyboard-0.4.7-test-arm64-v8a.apk)**（arm64-v8a，测试签名）
+- [发布页](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/tag/v0.4.7)
 
 `master` 保留 v0.4.x 功能基线：Fcitx5-android 加 BibiKeyboard 语音/AIDL 修复、随包青简词库与离线拼音错音纠错。融入青简本地引擎与模型的 0.5.x 系列在 [`fcitx5-qingjian`](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/tree/fcitx5-qingjian) 分支；v0.5.8 下载与模型说明见该分支的 [English README](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/blob/fcitx5-qingjian/README.md) / [简体中文 README](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/blob/fcitx5-qingjian/README_ZH.md)。
 
@@ -107,14 +107,14 @@
 - 可自定义的键盘布局
 - 更多输入法（通过插件）
 
-### 常用语隐私（开发中）
+### 常用语隐私（已随 v0.4.7 发布）
 
 - 常用语（含加密分组）仅保存在本机，不导出；`phrasedb` 数据库文件（`phrasedb`、`phrasedb-wal`、`phrasedb-shm`、`phrasedb-journal`）已从 Android 自动备份和设备迁移中排除。
 - Monica 密码桥需要单独构建并显式授权的 Monica fork，不支持官方 Monica；这些功能不新增网络权限。
 
-### 常用语验证状态（开发中）
+### 常用语验证状态（已随 v0.4.7 发布）
 
-- 云端 CI 覆盖常用语数据、加密、会话、面板与 IME 测试，以及 Monica 桥客户端测试。BiometricPrompt/Keystore、Binder 桥、Monica 迁移与输入焦点恢复的真机检查尚未执行；详见[验收记录](docs/research/2026-12-24-common-phrases-monica-acceptance.md)。
+- 常用语与 Monica 桥客户端已随 [v0.4.7](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/tag/v0.4.7) 发布。云端 CI 覆盖常用语数据、加密、会话、面板与 IME 测试，以及 Monica 桥客户端测试。BiometricPrompt/Keystore、Binder 桥、Monica 迁移与输入焦点恢复的真机检查尚未执行；详见[验收记录](docs/research/2026-12-24-common-phrases-monica-acceptance.md)。
 - 在焦点恢复 spike 通过前，面板自动恢复保持关闭（`PHRASE_INPUT_VIEW_RESTORE_ENABLED=false`）；完成 Monica 授权/搜索后需手动重新打开键盘/面板。
 - 使用官方 Monica 的加密备份迁移时，v1 仅导入本地密码库，KeePass、MDBX、Bitwarden 条目不迁移。fork 保留官方包名但使用不同签名密钥，不是官方 Monica 发布版本。
 
