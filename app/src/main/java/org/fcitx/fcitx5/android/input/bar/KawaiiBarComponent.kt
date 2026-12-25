@@ -481,12 +481,9 @@ class KawaiiBarComponent : UniqueViewComponent<KawaiiBarComponent, FrameLayout>(
     }
 
     override fun onWindowDetached(window: InputWindow) {
-        if (window is PhraseWindow) {
-            // 常用语面板关闭：由会话控制器清理待填充/选择/恢复状态并锁定（内部 Activity 流程或
-            // 待恢复请求期间自动跳过，避免启动解锁/编辑/搜索 Activity 时误锁）。
-            // PhraseWindow.onDetached 已先同步清空适配器与对话框明文并处理常规面板锁定。
-            service.phraseSessionController.onPanelClosed()
-        }
+        // 常用语面板关闭的锁定/清理由 PhraseWindow.onDetached 单一负责（InputWindowManager 会先
+        // 调用 oldWindow.onDetached()，其中完成适配器清空、vault 锁定与会话控制器 onPanelClosed）。
+        // 这里不再重复调用 lockAll/onPanelClosed，避免重复锁定与重复监听器通知。
         barStateMachine.push(WindowDetached)
     }
 

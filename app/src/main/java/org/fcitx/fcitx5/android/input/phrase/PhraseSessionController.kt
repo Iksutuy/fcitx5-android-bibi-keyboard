@@ -37,11 +37,17 @@ enum class PhraseLockReason {
     /** Activity 返回后目标应用/字段与启动前不一致。 */
     ACTIVITY_TARGET_MISMATCH,
 
+    /** 启动内部 Activity 后记录的宿主恢复目标超过短 TTL。 */
+    RESTORE_EXPIRED,
+
     /** 输入会话切换到另一个宿主应用。 */
     APP_SWITCHED,
 
-    /** 用户显式请求锁定。 */
-    USER_LOCK_REQUESTED,
+    /** 新输入目标为本应用自身（且无常用语 Activity 流程）。 */
+    SELF_APP_INPUT,
+
+    /** 新输入目标不可填充（空包名/null 输入类型等，且无常用语 Activity 流程）。 */
+    UNSUPPORTED_INPUT_TARGET,
 
     /** IME 服务销毁。 */
     SERVICE_DESTROYED,
@@ -91,13 +97,20 @@ interface PhraseUiStateHooks {
  * 常用语填充目标绑定、Activity 恢复协调与加密会话生命周期控制器。
  *
  * 职责：
- * - 绑定额外一次填充请求（[offerFill] / [offerRestoredSelection]），消费时验证目标（[takeForCommit]）；
- * - Activity 启动前记录原宿主输入目标（[onInternalActivityLaunched]），返回时校验目标一致
- *   （[onInputSessionStarted]/[shouldRestorePhraseWindow]），不一致则清空并锁定；
+ * - 绑定一次性填充请求（[offerFill] / [offerRestoredSelection]），消费时验证目标（[takeForCommit]）；
+ *   任何 `onStartInput`/输入会话变化都会先清空旧 pending（不跨会话保留，Activity 返回后的搜索
+ *   选中条目是在返回后重新 offer）；
+ * - Activity 启动前记录原宿主输入目标（[onInternalActivityLaunched]）并打上短 TTL
+ *   （[RESTORE_TTL_MS]），返回时校验目标一致（[onInputSessionStarted]/[shouldRestorePhraseWindow]），
+ *   不一致、过期或返回后再次隐藏/失焦/解绑则清空并锁定；
+ * - `InputView` 自动恢复面板受 [PhraseInputViewRestorePolicy.PHRASE_INPUT_VIEW_RESTORE_ENABLED]
+ *   控制；Task 0 真机 spike 通过前该开关为 false，回退为仅键盘窗口并保留目标绑定提交；
  * - 汇总键盘隐藏、屏幕关闭、设备锁定、应用后台、焦点丢失、输入解绑、IME 服务销毁、面板关闭、
- *   超时等事件并调用 `lockAll`，同时清理 pending、恢复/选择与界面明文；
- * - 内部常用语 Activity 流程/待恢复请求期间跳过“预期”的键盘隐藏与焦点丢失事件，避免启动解锁/
- *   编辑/搜索 Activity 时误锁刚建立的会话或取消 pending handle；后台/切应用/锁屏仍无条件锁定；
+ *   超时等事件并调用 `lockAll`，同时清理 pending、恢复/选择与界面明文；`vault.lockAll` 幂等，
+ *   调用方已锁定时可通过 `vaultLocked = true` 跳过重复调用（面板关闭路径已收敛为单次）；
+ * - 内部常用语 Activity 流程/有效恢复目标（未返回、未过期）期间跳过“预期”的键盘隐藏与焦点丢失
+ *   事件，避免启动解锁/编辑/搜索 Activity 时误锁刚建立的会话或取消 pending handle；后台/切应用/
+ *   锁屏/恢复目标过期/返回后仍无条件锁定；
  * - 维护当前可见的加密分组集合，定时 tick 时调用 `sweepExpired` 并检测过期会话；用户访问条目时
  *   `touch` 续期。
  *
@@ -119,11 +132,28 @@ class PhraseSessionController(
     private val currentTarget: () -> PhraseTarget?,
     private val uiState: PhraseUiStateHooks,
 ) {
+    companion object {
+        /**
+         * 启动内部 Activity 前记录的宿主恢复目标有效期（毫秒）。
+         *
+         * 目标只用于返回后的恢复校验/搜索选中条目绑定；超时后视为陈旧：清 restore/pendingHostTarget，
+         * 不再让键盘隐藏/焦点丢失/解绑被无限期跳过（随后事件会走锁定路径）。60 秒与加密会话
+         * 无操作超时对齐；真机 spike/验收需记录该 TTL 与未跟踪组超时通知的边界。
+         */
+        const val RESTORE_TTL_MS: Long = 60_000L
+    }
+
     /** 保护本类状态字段的短锁；不在持锁期间调用 vault/UI/监听器。 */
     private val stateLock = Any()
 
     /** 启动内部 Activity 前记录的宿主输入目标；返回后用于恢复校验。 */
     private var pendingHostTarget: PhraseTarget? = null
+
+    /** [pendingHostTarget] 的记录时间（单调毫秒）；用于 [RESTORE_TTL_MS] 与时钟回拨 fail-closed。 */
+    private var pendingHostCapturedAtMs: Long = 0L
+
+    /** 宿主是否已返回匹配目标（结束恢复保护，避免返回后键盘隐藏/失焦仍被跳过）。 */
+    private var pendingHostTargetReturned: Boolean = false
 
     /** 最近一次外部宿主应用包名；用于识别应用切换。 */
     private var lastExternalPackage: String? = null
@@ -160,15 +190,20 @@ class PhraseSessionController(
      * 判定 secret 的强目标/待确认状态；绑定成功后清除待恢复目标（请求自身已持有）。
      *
      * @param kind 内容敏感类别。
-     * @return 新请求；没有启动前宿主目标或目标不可填充时返回 null。
+     * @return 新请求；没有启动前宿主目标、目标已过期或不可填充时返回 null。
      */
     fun offerRestoredSelection(kind: PhraseFillKind): PhraseFillRequest? {
+        val expired = pruneExpiredRestore()
         val target = synchronized(stateLock) {
             val captured = pendingHostTarget
-            pendingHostTarget = null
+            clearRestoreTargetLocked()
             captured
-        } ?: return null
-        if (!target.isFillable) return null
+        }
+        if (expired) {
+            uiState.clearSelection()
+            uiState.clearRestore()
+        }
+        if (target == null || !target.isFillable) return null
         return pendingFill.offer(target, kind)
     }
 
@@ -213,8 +248,11 @@ class PhraseSessionController(
      */
     fun onInternalActivityLaunched() {
         val target = currentTarget()
+        val now = clock()
         synchronized(stateLock) {
             pendingHostTarget = target?.takeIf { it.isFillable }
+            pendingHostCapturedAtMs = now
+            pendingHostTargetReturned = false
         }
         pendingFill.clear()
     }
@@ -222,30 +260,62 @@ class PhraseSessionController(
     /**
      * 面板已完成 Activity 返回恢复（消费 restore 且无未决搜索结果/对话框）。
      *
-     * 清空原宿主目标；不影响已绑定到 [PhraseFillRequest] 的待确认请求。
+     * 清空原宿主目标与保护标记；不影响已绑定到 [PhraseFillRequest] 的待确认请求。
      */
     fun onRestoreCompleted() {
         synchronized(stateLock) {
-            pendingHostTarget = null
+            clearRestoreTargetLocked()
         }
     }
 
     /**
      * 判断 `InputView.startInput()` 是否应优先恢复 `PhraseWindow` 而非回到键盘。
      *
-     * 条件：确有 Task 4 待恢复请求、存在启动前记录的宿主目标、当前输入目标可填充且包名+字段
-     * 指纹与原目标一致。恢复面板本身不消费 secret，因此不要求此刻已有活跃连接（宿主输入连接
-     * 可能短暂为空）；真正提交时由 [PhraseTargetVerifier] 要求活跃连接/强目标，否则拒绝并清
-     * pending。任何条件不满足都返回 false（保持安全，不恢复/不消费）。
+     * 恢复决策委托给 [PhraseInputViewRestorePolicy]：Task 0 真机 spike 未通过前开关为 false，
+     * 始终返回 false（`InputView` 回退键盘窗口，目标绑定提交不受影响）。即使开关关闭，本方法
+     * 仍会在“恢复请求存在、原宿主目标未过期且与当前目标包名+字段匹配”时标记宿主已返回，从而
+     * 结束恢复保护，避免返回后的键盘隐藏/焦点丢失继续被跳过。
      *
-     * @return 可以恢复常用语面板返回 true。
+     * 恢复面板本身不消费 secret；真正提交时由 [PhraseTargetVerifier] 要求活跃连接/强目标，否则
+     * 拒绝并清 pending。
+     *
+     * @return 开关开启且目标匹配时返回 true；生产默认 false。
      */
     fun shouldRestorePhraseWindow(): Boolean {
-        if (!uiState.isRestorePending()) return false
+        if (pruneExpiredRestore()) {
+            uiState.clearSelection()
+            uiState.clearRestore()
+            return false
+        }
         val pending = synchronized(stateLock) { pendingHostTarget } ?: return false
-        val current = currentTarget() ?: return false
-        if (!current.isFillable) return false
-        return PhraseTargetVerifier.isSameHostField(pending, current)
+        val restorePending = uiState.isRestorePending()
+        val current = currentTarget()
+        if (restorePending && current != null && current.isFillable &&
+            PhraseTargetVerifier.isSameHostField(pending, current)
+        ) {
+            synchronized(stateLock) { pendingHostTargetReturned = true }
+        }
+        return PhraseInputViewRestorePolicy.shouldRestore(
+            restorePending = restorePending,
+            pendingHostTarget = pending,
+            currentTarget = current,
+        )
+    }
+
+    /**
+     * 当前是否处于“等待宿主返回”的恢复保护期。
+     *
+     * 条件：Task 4 恢复请求存在、启动前记录的宿主目标有效且未过期、宿主尚未返回匹配目标。
+     * 供 `PhraseWindow.onDetached` 与生命周期间隔判断；过期目标会被清理并返回 false。此方法
+     * 不包含 Activity 流程计数，内部流程保护由调用方/`isInternalFlowProtected` 另行判断。
+     *
+     * @return 恢复保护仍有效返回 true。
+     */
+    fun isRestoreProtectionActive(): Boolean {
+        if (pruneExpiredRestore()) return false
+        val returned = synchronized(stateLock) { pendingHostTargetReturned }
+        if (returned) return false
+        return uiState.isRestorePending() && synchronized(stateLock) { pendingHostTarget != null }
     }
 
     // ---- 输入会话 ----
@@ -254,25 +324,38 @@ class PhraseSessionController(
      * 输入会话开始/变化（`onStartInput`/字段/连接变化）时由服务调用。
      *
      * 规则：
-     * - 目标为 null、本应用、或不可填充：清空 pending；本应用输入不锁 vault、不清 Activity 恢复
-     *   状态（编辑加密条目时用户会在本应用 EditText 中使用 IME，不能因此清掉解锁会话）；
-     * - 存在启动前记录的宿主目标（Activity 返回）：包名+字段匹配且仍有恢复请求时保留目标与
-     *   待确认 secret；不匹配或没有恢复请求则清空恢复/选择并锁定；
+     * - 任何会话变化先清空 pending 填充请求（按计划不跨 `onStartInput` 保留；Activity 返回后的
+     *   搜索选中条目由面板在返回后重新 [offerRestoredSelection]）；
+     * - 目标为 null：清 pending，不在这里锁定（由 onFinishInput/窗口隐藏处理）；
+     * - 目标为本应用或不可填充：若无常用语 Activity 流程运行，清 restore/pendingHostTarget 并
+     *   锁定（避免本应用 EditText/无效输入框让恢复保护长期存在）；若存在 Activity 流程（例如
+     *   在编辑页 EditText 中使用本 IME），只清 pending，不清恢复状态/不锁 vault；
+     * - 存在启动前记录的宿主目标（Activity 返回）：先 prune 过期目标；包名+字段匹配且仍有恢复
+     *   请求时保留目标并标记宿主已返回；不匹配、过期或没有恢复请求则清空并锁定；
      * - 无 Activity 返回：外部宿主包名变化（切应用）则锁定；同应用字段变化只清 pending。
      *
      * @param target 最新输入目标；无输入会话时可传 null。
      */
     fun onInputSessionStarted(target: PhraseTarget?) {
-        if (target == null) {
-            pendingFill.clear()
+        // 计划硬约束：任何 onStartInput/会话变化先清 pending（不跨会话保留）。
+        pendingFill.clear()
+        if (target == null) return
+        if (target.isOwnApp || !target.isFillable) {
+            if (!uiState.isActivityFlowActive()) {
+                lockInternal(
+                    if (target.isOwnApp) {
+                        PhraseLockReason.SELF_APP_INPUT
+                    } else {
+                        PhraseLockReason.UNSUPPORTED_INPUT_TARGET
+                    }
+                )
+            }
             return
         }
-        if (target.isOwnApp) {
-            pendingFill.clear()
-            return
-        }
-        if (!target.isFillable) {
-            pendingFill.clear()
+        val restoreExpired = pruneExpiredRestore()
+        if (restoreExpired) {
+            synchronized(stateLock) { lastExternalPackage = target.packageName }
+            lockInternal(PhraseLockReason.RESTORE_EXPIRED)
             return
         }
         val (pendingHost, lastPackage) = synchronized(stateLock) {
@@ -281,8 +364,10 @@ class PhraseSessionController(
         if (pendingHost != null) {
             val sameHostField = PhraseTargetVerifier.isSameHostField(pendingHost, target)
             if (sameHostField && uiState.isRestorePending()) {
-                synchronized(stateLock) { lastExternalPackage = target.packageName }
-                pendingFill.onInputSessionChanged(target)
+                synchronized(stateLock) {
+                    lastExternalPackage = target.packageName
+                    pendingHostTargetReturned = true
+                }
                 return
             }
             synchronized(stateLock) { lastExternalPackage = target.packageName }
@@ -295,20 +380,23 @@ class PhraseSessionController(
             return
         }
         synchronized(stateLock) { lastExternalPackage = target.packageName }
-        pendingFill.onInputSessionChanged(target)
     }
 
     // ---- 生命周期锁定事件 ----
 
     /**
-     * 面板正常关闭：无内部 Activity 流程/待恢复请求时锁定并清理。
+     * 面板正常关闭：无内部 Activity 流程/有效恢复保护时锁定并清理。
      *
      * 内部流程进行中调用会被忽略，避免旧窗口 detach 误锁（Task 4 `PhraseWindow.onDetached` 也会
-     * 先做同样的守卫）。
+     * 先做同样的守卫）。`PhraseWindow.onDetached` 已调用 `PhraseVaultManager.cancelUnlock()`/
+     * `lockAll()` 时传 `vaultLocked = true`，避免重复调用 `vault.lockAll()`；`lockAll` 本身幂等，
+     * 状态/监听器清理仍执行一次。
+     *
+     * @param vaultLocked 调用方是否已锁定 vault；true 时不再重复调用 `vault.lockAll()`。
      */
-    fun onPanelClosed() {
+    fun onPanelClosed(vaultLocked: Boolean = false) {
         if (isInternalFlowProtected()) return
-        lockInternal(PhraseLockReason.PANEL_CLOSED)
+        lockInternal(PhraseLockReason.PANEL_CLOSED, vaultLocked)
     }
 
     /**
@@ -354,11 +442,6 @@ class PhraseSessionController(
     /** 本应用进入后台（所有 Activity 停止且未 finish）：无条件锁定并清理。 */
     fun onAppBackgrounded() {
         lockInternal(PhraseLockReason.APP_BACKGROUNDED)
-    }
-
-    /** 用户显式请求锁定。 */
-    fun onUserLockRequested() {
-        lockInternal(PhraseLockReason.USER_LOCK_REQUESTED)
     }
 
     /** IME 服务销毁：无条件锁定并清理（不保留 DEK/pending/明文引用）。 */
@@ -433,23 +516,60 @@ class PhraseSessionController(
 
     // ---- 内部实现 ----
 
-    /** 是否处于内部常用语 Activity 流程/待恢复请求保护期。 */
+    /**
+     * 是否处于内部常用语 Activity 流程/有效恢复保护期。
+     *
+     * 恢复保护仅在“有恢复请求 + 启动前宿主目标未过期 + 宿主尚未返回匹配目标”时成立；过期目标
+     * 会在这里被清理并返回 false，随后调用方的锁定事件（键盘隐藏/焦点丢失/解绑/面板关闭）不再
+     * 被无限期跳过。
+     */
     private fun isInternalFlowProtected(): Boolean =
-        uiState.isActivityFlowActive() || uiState.isRestorePending()
+        uiState.isActivityFlowActive() || isRestoreProtectionActive()
+
+    /**
+     * 检查并清理过期的恢复目标（只清内部字段；UI 的 restore/selection 清理由调用方或锁定路径完成）。
+     *
+     * @return 目标过期并被清理返回 true；无目标或仍有效返回 false。
+     */
+    private fun pruneExpiredRestore(): Boolean {
+        val now = clock()
+        return synchronized(stateLock) {
+            val target = pendingHostTarget ?: return@synchronized false
+            val capturedAt = pendingHostCapturedAtMs
+            val expired = now < capturedAt || now - capturedAt >= RESTORE_TTL_MS
+            if (expired) {
+                clearRestoreTargetLocked()
+            }
+            expired
+        }
+    }
+
+    /** 清空恢复目标相关字段；调用方必须已持有 [stateLock]。 */
+    private fun clearRestoreTargetLocked() {
+        pendingHostTarget = null
+        pendingHostCapturedAtMs = 0L
+        pendingHostTargetReturned = false
+    }
 
     /**
      * 统一的锁定清理路径：清空 pending/待恢复目标/跟踪组/选择与恢复请求，调用 `lockAll`，
      * 然后通知界面监听器。不持有 [stateLock] 调用外部依赖。
+     *
+     * @param reason 锁定原因。
+     * @param vaultLocked 调用方是否已调用 `vault.lockAll()`；true 时跳过重复锁定（`lockAll` 幂等，
+     * 但避免面板关闭路径重复调用）；状态清理与监听器通知始终执行一次。
      */
-    private fun lockInternal(reason: PhraseLockReason) {
+    private fun lockInternal(reason: PhraseLockReason, vaultLocked: Boolean = false) {
         pendingFill.clear()
         synchronized(stateLock) {
-            pendingHostTarget = null
+            clearRestoreTargetLocked()
             trackedEncryptedGroups.clear()
         }
         uiState.clearSelection()
         uiState.clearRestore()
-        vault.lockAll()
+        if (!vaultLocked) {
+            vault.lockAll()
+        }
         val listeners = synchronized(stateLock) { lockListeners.values.toList() }
         listeners.forEach { it(reason) }
     }

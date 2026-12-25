@@ -16,6 +16,8 @@ import java.security.SecureRandom
  * - 消费时必须同时满足：handle 属于当前 pending、代际未变、未过期、当前目标与绑定目标匹配；
  * - secret 只有强目标（见 [PhraseTarget.isStrong]）才自动消费；弱目标保留为待确认，必须由用户
  *   显式确认（`confirmed = true`）后消费；
+ * - 不跨输入会话保留：服务在任何 `onStartInput`/会话变化时调用 [clear]（Activity 返回后的搜索
+ *   选中条目由面板在返回后重新 `offer`，无需保留旧 pending）；
  * - 不落盘、不写 Intent/剪贴板/日志；进程死亡即消失。
  *
  * 线程安全：所有状态在 [lock] 内读写；[clock] 应返回单调毫秒。可在任意线程调用，但生产环境的
@@ -159,32 +161,6 @@ class PendingPhraseFill(
     }
 
     /**
-     * 输入会话变化时复核当前 pending。
-     *
-     * 目标过期、当前无目标、当前目标不可填充（本应用/null 类型）或包名/字段指纹不匹配时清空并
-     * 返回 true；包名+字段仍匹配时保留（secret 是否自动提交由消费时的 verifier 决定，弱目标
-     * 保留给用户显式确认）。这样 Activity 返回后同字段的待确认 secret 不会丢失，同时切换应用/
-     * 字段的旧请求会被立即丢弃。
-     *
-     * @param currentTarget 当前输入目标；可为 null。
-     * @return 是否清空了请求。
-     */
-    fun onInputSessionChanged(currentTarget: PhraseTarget?): Boolean {
-        synchronized(lock) {
-            val request = pending ?: return false
-            val mismatch = request.isExpired(clock()) ||
-                currentTarget == null ||
-                !currentTarget.isFillable ||
-                !PhraseTargetVerifier.isSameHostField(request.target, currentTarget)
-            if (mismatch) {
-                clearLocked()
-                return true
-            }
-            return false
-        }
-    }
-
-    /**
      * 清空当前 pending（锁定/取消/面板关闭/超时/替换等）。
      *
      * 递增代际使所有旧 handle 失效；不会清理不存在的请求。
@@ -198,13 +174,6 @@ class PendingPhraseFill(
             return hadPending
         }
     }
-
-    /**
-     * 读取当前代际（诊断/测试用）。
-     *
-     * @return 当前请求代际；每次 offer/clear 递增。
-     */
-    fun currentGeneration(): Long = synchronized(lock) { generation }
 
     /** 清空 pending 并递增代际；调用方必须已持有 [lock]。 */
     private fun clearLocked() {

@@ -215,15 +215,20 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         panelError = null
         dismissActiveDialog()
         adapter.submitEntries(emptyList())
+        // Activity 流程进行中，或存在未过期/未返回的恢复目标时才跳过面板关闭锁定；过期 restore
+        // 不再无限期保护，按正常关闭处理。
         val internalFlowActive = PhraseUiController.isActivityFlowActive() ||
-            PhraseUiController.peekRestore() != null
+            (PhraseUiController.peekRestore() != null &&
+                service.phraseSessionController.isRestoreProtectionActive())
         if (!internalFlowActive) {
-            vaultManager?.let { manager ->
+            val manager = vaultManager
+            if (manager != null) {
                 manager.cancelUnlock()
                 manager.lockAll()
             }
-            // 清理 pending/选择/恢复并通知其它监听器；onPanelClosed 自身也会重查内部流程守卫。
-            service.phraseSessionController.onPanelClosed()
+            // 单一收敛路径：调用方已锁 vault（manager != null）时不再重复 vault.lockAll；
+            // 仍清理 pending/选择/恢复并通知其它监听器（onPanelClosed 会重查内部流程守卫）。
+            service.phraseSessionController.onPanelClosed(vaultLocked = manager != null)
         } else if (selectionInFlight) {
             // 旧窗口在内部流程中卸载且仍在消费搜索结果：旧恢复请求已被本窗口消费，新窗口不会
             // 再恢复，清掉选择/pending，避免迟到请求残留。

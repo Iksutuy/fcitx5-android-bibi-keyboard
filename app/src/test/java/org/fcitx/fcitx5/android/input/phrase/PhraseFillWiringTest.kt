@@ -14,11 +14,13 @@ import java.io.File
  *
  * 断言：`FcitxInputMethodService.commitPhrase(text, request, confirmed)` 走一次性 pending 校验并复用
  * `commitText`；`PhraseWindow.onFill` 走 `offerFill`/controller 而非明文直提；`InputView.startInput`
- * 优先恢复 `PhraseWindow`；服务在输入会话/键盘隐藏/焦点丢失/屏幕关闭/超时接入会话控制器；
- * 新输入侧文件不触碰 SharedPreferences/剪贴板/日志，也不在 `PendingPhraseFill` 中保存明文。
+ * 通过恢复策略决策（feature flag 默认 false，回退键盘）；服务在输入会话/键盘隐藏/焦点丢失/屏幕
+ * 关闭/超时接入会话控制器；新输入侧文件不触碰 SharedPreferences/剪贴板/日志，也不在
+ * `PendingPhraseFill` 中保存明文。
  *
- * 局限：只检查源码文本与引用关系，不验证运行时行为；真实 InputConnection 身份、Activity 返回
- * 恢复时序与锁屏广播需云端 CI 与真机验收。
+ * 局限：本类只检查源码文本与引用关系，不验证运行时行为；行为级决策由 `PhraseInputPolicyTest`
+ * 与 `PhraseSessionControllerTest` 覆盖，真实 InputConnection 身份、Activity 返回时序与锁屏广播
+ * 仍需云端 CI 与真机验收。
  */
 class PhraseFillWiringTest {
 
@@ -52,6 +54,14 @@ class PhraseFillWiringTest {
         assertTrue("must reuse commitText", body.contains("commitText(text)"))
         assertTrue("must return false when rejected", body.contains("return false"))
         assertTrue("legacy commitPhrase(text) must remain for compatibility", source.contains("fun commitPhrase(text: String): Boolean"))
+        assertTrue(
+            "legacy bypass entry must be marked deprecated",
+            source.contains("Bypasses target binding; use commitPhrase(text, request, confirmed)"),
+        )
+        assertFalse(
+            "unused commitPhrase(text, target) compatibility overload must be removed",
+            source.contains("fun commitPhrase(text: String, target: PhraseTarget)"),
+        )
     }
 
     /** PhraseWindow 点击条目必须走会话控制器登记目标并消费一次性请求。 */
@@ -78,9 +88,12 @@ class PhraseFillWiringTest {
         assertTrue("must complete restore", source.contains("onRestoreCompleted()"))
     }
 
-    /** InputView.startInput 在待恢复目标匹配时优先重建 PhraseWindow。 */
+    /**
+     * InputView.startInput 先询问恢复策略；feature flag 默认 false 时策略返回 false，落回键盘。
+     * 行为级开关/匹配断言由 `PhraseInputPolicyTest` 覆盖，这里只保证调用顺序与结构存在。
+     */
     @Test
-    fun `input view restores phrase window before keyboard`() {
+    fun `input view asks restore policy before keyboard`() {
         val source = repoText(
             "app/src/main/java/org/fcitx/fcitx5/android/input/InputView.kt"
         )
@@ -113,10 +126,20 @@ class PhraseFillWiringTest {
         ).forEach { token ->
             assertTrue("missing lifecycle wiring: $token", source.contains(token))
         }
+        val window = repoText(
+            "app/src/main/java/org/fcitx/fcitx5/android/input/phrase/PhraseWindow.kt"
+        )
+        assertTrue(
+            "PhraseWindow must own the single panel-close lock path",
+            window.contains("onPanelClosed(vaultLocked = manager != null)"),
+        )
         val bar = repoText(
             "app/src/main/java/org/fcitx/fcitx5/android/input/bar/KawaiiBarComponent.kt"
         )
-        assertTrue("KawaiiBarComponent must notify panel close", bar.contains("phraseSessionController.onPanelClosed()"))
+        assertFalse(
+            "KawaiiBarComponent must not duplicate PhraseWindow panel-close lockAll",
+            bar.contains("phraseSessionController.onPanelClosed()"),
+        )
     }
 
     /** 新输入侧文件不得使用持久化/剪贴板/日志输出任何敏感内容。 */
@@ -129,6 +152,7 @@ class PhraseFillWiringTest {
             "app/src/main/java/org/fcitx/fcitx5/android/input/phrase/PendingPhraseFill.kt",
             "app/src/main/java/org/fcitx/fcitx5/android/input/phrase/InputSessionTracker.kt",
             "app/src/main/java/org/fcitx/fcitx5/android/input/phrase/PhraseSessionController.kt",
+            "app/src/main/java/org/fcitx/fcitx5/android/input/phrase/PhraseInputPolicies.kt",
         )
         files.forEach { path ->
             val text = repoText(path)

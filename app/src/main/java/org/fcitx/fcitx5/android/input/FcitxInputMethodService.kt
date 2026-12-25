@@ -80,6 +80,8 @@ import org.fcitx.fcitx5.android.input.phrase.PhraseAppBackgroundObserver
 import org.fcitx.fcitx5.android.input.phrase.PhraseEditorKey
 import org.fcitx.fcitx5.android.input.phrase.PhraseFillRequest
 import org.fcitx.fcitx5.android.input.phrase.PhraseFillTakeResult
+import org.fcitx.fcitx5.android.input.phrase.PhraseKeyboardHideAction
+import org.fcitx.fcitx5.android.input.phrase.PhraseKeyboardHidePolicy
 import org.fcitx.fcitx5.android.input.phrase.PhraseSessionController
 import org.fcitx.fcitx5.android.input.phrase.PhraseTarget
 import org.fcitx.fcitx5.android.input.phrase.PhraseTargetVerifier
@@ -618,15 +620,20 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     /**
-     * 将常用语明文提交到当前输入连接（Task 3 最小真实实现）。
+     * 将常用语明文提交到当前输入连接（Task 3 兼容入口，**生产禁止使用**）。
      *
-     * 只检查 [currentInputConnection] 是否存在：不存在时返回 false 且不提交，调用方据此提示
-     * “请先聚焦输入框”；存在时复用 [commitText] 的提交逻辑（处理组合输入与选区），不复制
-     * 提交实现，也不写入剪贴板。必须在主线程调用。
+     * 该重载只检查 [currentInputConnection] 是否存在，不校验目标身份/一次性 handle，属于
+     * 绕过目标绑定填充的旧入口，仅为 Task 3 兼容与静态回归保留；新代码必须使用
+     * [commitPhrase] 的 [PhraseFillRequest] 重载。存在时复用 [commitText] 的提交逻辑（处理
+     * 组合输入与选区），不复制提交实现，也不写入剪贴板。必须在主线程调用。
      *
      * @param text 待提交的明文；调用方保证其来自已校验的常用语条目。
      * @return 当前存在输入连接并已提交返回 true；无输入连接返回 false。
      */
+    @Deprecated(
+        message = "Bypasses target binding; use commitPhrase(text, request, confirmed)",
+        level = DeprecationLevel.WARNING,
+    )
     fun commitPhrase(text: String): Boolean {
         if (currentInputConnection == null) return false
         commitText(text)
@@ -662,22 +669,6 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         }
         commitText(text)
         return true
-    }
-
-    /**
-     * 目标绑定提交的兼容入口：仅当当前 pending 的绑定目标与 [target] 完全一致时提交。
-     *
-     * 不绕过一次性 handle/代际校验；没有匹配的 pending 请求或目标不一致时返回 false 并保持
-     * 安全。调用方通常应使用 [commitPhrase] 的请求重载。
-     *
-     * @param text 待提交明文。
-     * @param target 期望的输入目标（必须等于当前 pending 请求的绑定目标）。
-     * @return 已提交返回 true；无匹配 pending/提交失败返回 false。
-     */
-    fun commitPhrase(text: String, target: PhraseTarget): Boolean {
-        val pending = phraseSessionController.peekPendingFill() ?: return false
-        if (pending.target != target) return false
-        return commitPhrase(text, pending)
     }
 
     /**
@@ -935,10 +926,10 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
      */
     private fun handlePhraseKeyboardOrDeviceLocked() {
         val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-        if (keyguard?.isDeviceLocked == true) {
-            phraseSessionController.onDeviceLocked()
-        } else {
-            phraseSessionController.onKeyboardHidden()
+        val action = PhraseKeyboardHidePolicy.decide(keyguard?.isDeviceLocked == true)
+        when (action) {
+            PhraseKeyboardHideAction.LOCK_DEVICE -> phraseSessionController.onDeviceLocked()
+            PhraseKeyboardHideAction.KEYBOARD_HIDDEN -> phraseSessionController.onKeyboardHidden()
         }
     }
 
@@ -1434,8 +1425,8 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
 
     override fun onFinishInputView(finishingInput: Boolean) {
         Timber.d("onFinishInputView: finishingInput=$finishingInput")
-        // 键盘隐藏：锁屏时无条件锁定；否则内部 Activity 流程/待恢复期间跳过，避免误锁。
-        handlePhraseKeyboardOrDeviceLocked()
+        // 键盘隐藏的锁定统一在 onWindowHidden 处理（避免 onFinishInputView/onWindowHidden 双次
+        // 通知）；焦点丢失由 onFinishInput -> onFocusLost 处理。
         VoiceInputClient.onInputViewHidden()
         decorLocationUpdated = false
         inputDeviceMgr.onFinishInputView()

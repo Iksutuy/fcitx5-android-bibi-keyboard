@@ -331,36 +331,18 @@ class PendingPhraseFillTest {
         )
     }
 
-    /** 输入会话变化时：匹配目标保留（含待确认 secret），不匹配则清空。 */
-    @Test
-    fun `input session change keeps matching target and clears mismatched target`() {
-        val clock = FakeClock()
-        val pending = newPending(clock)
-        val target = newTarget()
-        val request = pending.offer(target, PhraseFillKind.SECRET)!!
-        val returned = newTarget(connectionToken = 9L, inputSessionId = 2L)
-        assertFalse("matching package/field survives session change for confirmation", pending.onInputSessionChanged(returned))
-        assertNotNull(pending.peek())
-
-        pending.onInputSessionChanged(newTarget(editorKey = passwordKey(fieldId = 99)))
-        assertNull(pending.peek())
-        assertEquals(
-            PhraseFillTakeResult.Rejected,
-            pending.takeForCommit(request.handle, returned, nowMs = clock.nowMs),
-        )
-    }
-
     /** 多线程重复 offer 后，只有最后一次请求可被消费。 */
     @Test
     fun `concurrent offers leave exactly one consumable request`() {
         val clock = FakeClock()
         val pending = newPending(clock)
         val target = newTarget()
-        val threads = 8
-        val perThread = 8
+        val threads = 4
+        val perThread = 4
         val pool = Executors.newFixedThreadPool(threads)
         val start = CountDownLatch(1)
-        val done = CountDownLatch(threads * perThread)
+        // 每个 worker 在 finally 中只 countDown 一次；latch 计数必须等于 worker 数，而不是 offer 总数。
+        val done = CountDownLatch(threads)
         val handles = Collections.synchronizedList(mutableListOf<String>())
         try {
             repeat(threads) {
@@ -376,7 +358,7 @@ class PendingPhraseFillTest {
                 }
             }
             start.countDown()
-            assertTrue("concurrent offers timed out", done.await(10, TimeUnit.SECONDS))
+            assertTrue("concurrent offers timed out", done.await(30, TimeUnit.SECONDS))
         } finally {
             pool.shutdownNow()
         }

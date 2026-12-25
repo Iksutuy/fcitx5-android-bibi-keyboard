@@ -18,8 +18,9 @@ import org.fcitx.fcitx5.android.ui.phrase.PhraseUnlockActivity
  * [PhraseSessionController.onAppBackgrounded] 立即锁定加密会话并清理明文。正常 finish 返回宿主
  * 或 Activity 间跳转不会触发，避免误锁解锁流程。
  *
- * 线程：全部回调在主线程执行；必须在主线程注册/反注册。`startedActivities` 只计数本应用进程
- * 内的 Activity（外部宿主 Activity 不会回调本进程观察者）。
+ * 线程：全部回调在主线程执行；必须在主线程注册/反注册。后台判定委托给纯 JVM
+ * [PhraseAppVisibilityTracker]，只计数本应用进程内的 Activity（外部宿主 Activity 不会回调本进程
+ * 观察者）。
  *
  * @param onAppBackgrounded 本应用进入后台时的回调；必须快速且不得阻塞主线程。
  */
@@ -27,15 +28,15 @@ class PhraseAppBackgroundObserver(
     private val onAppBackgrounded: () -> Unit,
 ) : Application.ActivityLifecycleCallbacks {
 
-    /** 当前处于 started 状态的本应用 Activity 数量（主线程读写）。 */
-    private var startedActivities: Int = 0
+    /** 纯 JVM 可见性/后台状态跟踪器；决策逻辑抽到 [PhraseAppVisibilityTracker] 以便单测。 */
+    private val visibilityTracker = PhraseAppVisibilityTracker()
 
     /** Activity 创建回调；本观察者不需要处理。 */
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
 
     /** 记录本应用 Activity 进入 started 状态。 */
     override fun onActivityStarted(activity: Activity) {
-        startedActivities += 1
+        visibilityTracker.onActivityStarted()
     }
 
     /** Activity resume 回调；本观察者不需要处理。 */
@@ -54,12 +55,12 @@ class PhraseAppBackgroundObserver(
      * @param activity 正在停止的 Activity。
      */
     override fun onActivityStopped(activity: Activity) {
-        if (startedActivities > 0) startedActivities -= 1
-        if (startedActivities == 0 &&
-            !activity.isFinishing &&
-            !activity.isChangingConfigurations &&
-            activity !is PhraseUnlockActivity
-        ) {
+        val backgrounded = visibilityTracker.onActivityStopped(
+            isFinishing = activity.isFinishing,
+            isChangingConfigurations = activity.isChangingConfigurations,
+            isUnlockActivity = activity is PhraseUnlockActivity,
+        )
+        if (backgrounded) {
             onAppBackgrounded()
         }
     }

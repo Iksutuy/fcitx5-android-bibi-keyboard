@@ -332,8 +332,9 @@ class InputView(
     fun startInput(info: EditorInfo, capFlags: CapabilityFlags, restarting: Boolean = false) {
         broadcaster.onStartInput(info, capFlags)
         returnKeyDrawable.updateDrawableOnEditorInfo(info)
-        // Activity 返回且原宿主输入目标仍匹配时优先恢复常用语面板；否则按原逻辑回到键盘。
-        // 目标不匹配/无连接/无待恢复请求时 shouldRestorePhraseWindow() 返回 false，保持安全。
+        // Task 0 真机焦点恢复 spike 未通过前 PHRASE_INPUT_VIEW_RESTORE_ENABLED=false：
+        // shouldRestorePhraseWindow() 恒为 false，始终按原逻辑回到 KeyboardWindow（失败回退安全）；
+        // 目标绑定提交/手动打开面板不受影响。spike 通过后仅需开启该 feature flag。
         if (service.phraseSessionController.shouldRestorePhraseWindow()) {
             windowManager.attachWindow(PhraseWindow())
             return
