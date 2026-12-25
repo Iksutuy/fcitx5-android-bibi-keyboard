@@ -206,10 +206,11 @@ class InputSessionTargetTest {
         )
     }
 
-    /** 非密码字段 / IME_FLAG_NO_PERSONALIZED_LEARNING 的判定。 */
+    /** 明确密码变体与 IME_FLAG_NO_PERSONALIZED_LEARNING 的口径：后者单独不授予强目标资格。 */
     @Test
     fun `password and sensitive field detection`() {
         val password = passwordKey()
+        assertTrue(password.isPasswordField)
         assertTrue(password.isPasswordOrSensitive)
         assertTrue(password.isStrongField)
 
@@ -219,7 +220,9 @@ class InputSessionTargetTest {
             imeOptions = 0,
             hintText = "pin",
         )
+        assertTrue(numberPassword.isPasswordField)
         assertTrue(numberPassword.isPasswordOrSensitive)
+        assertTrue(numberPassword.isStrongField)
 
         val sensitive = PhraseEditorKey.from(
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_NORMAL,
@@ -227,12 +230,89 @@ class InputSessionTargetTest {
             imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING,
             hintText = null,
         )
+        assertTrue(sensitive.isSensitiveFlag)
         assertTrue(sensitive.isPasswordOrSensitive)
-        assertTrue(sensitive.isStrongField)
+        assertFalse("sensitive flag alone must not grant strong field", sensitive.isStrongField)
+        val sensitiveTarget = newTarget(editorKey = sensitive, connectionToken = 7L)
+        assertFalse("non-password sensitive field must not be strong", sensitiveTarget.isStrong)
+        assertEquals(
+            PhraseTargetVerdict.CONFIRMATION_REQUIRED,
+            PhraseTargetVerifier.verify(
+                newRequest(sensitiveTarget, PhraseFillKind.SECRET),
+                sensitiveTarget,
+                5_000L,
+            ),
+        )
 
         val plain = plainKey()
+        assertFalse(plain.isPasswordField)
         assertFalse(plain.isPasswordOrSensitive)
         assertFalse(plain.isStrongField)
+    }
+
+    /** 浏览器/WebView 宿主即使上报普通 PASSWORD + 稳定 fieldId，也不得自动填充 secret。 */
+    @Test
+    fun `browser and webview hosts never auto fill secret with ordinary password field`() {
+        val ordinaryPassword = passwordKey(fieldId = 42, web = false)
+        val webHosts = listOf(
+            "com.android.chrome",
+            "org.mozilla.firefox",
+            "com.sec.android.app.sbrowser",
+            "com.example.browser",
+            "com.google.android.webview",
+            "com.example.webview",
+            "com.example.chrome",
+            "org.chromium.chrome",
+        )
+        webHosts.forEach { packageName ->
+            val target = newTarget(
+                packageName = packageName,
+                editorKey = ordinaryPassword,
+                connectionToken = 7L,
+            )
+            assertTrue("$packageName must be treated as web host", target.isWebHost)
+            assertTrue("$packageName must be treated as web field", target.isWebField)
+            assertFalse("$packageName must not be strong target", target.isStrong)
+            assertEquals(
+                "$packageName secret must require explicit confirmation",
+                PhraseTargetVerdict.CONFIRMATION_REQUIRED,
+                PhraseTargetVerifier.verify(
+                    newRequest(target, PhraseFillKind.SECRET),
+                    target,
+                    5_000L,
+                ),
+            )
+            assertEquals(
+                "$packageName plain phrase may still auto fill",
+                PhraseTargetVerdict.AUTO_FILL,
+                PhraseTargetVerifier.verify(
+                    newRequest(target, PhraseFillKind.PLAIN),
+                    target,
+                    5_000L,
+                ),
+            )
+        }
+    }
+
+    /** 普通密码应用（非浏览器/WebView 包名）的明确密码字段仍保持强目标，可自动填充 secret。 */
+    @Test
+    fun `normal password app remains strong target`() {
+        val target = newTarget(
+            packageName = "com.example.passwordmanager",
+            editorKey = passwordKey(fieldId = 42, web = false),
+            connectionToken = 7L,
+        )
+        assertFalse(target.isWebHost)
+        assertFalse(target.isWebField)
+        assertTrue(target.isStrong)
+        assertEquals(
+            PhraseTargetVerdict.AUTO_FILL,
+            PhraseTargetVerifier.verify(newRequest(target, PhraseFillKind.SECRET), target, 5_000L),
+        )
+
+        assertFalse(PhraseWebHostPolicy.isWebHostPackage(""))
+        assertFalse(PhraseWebHostPolicy.isWebHostPackage("com.example.app"))
+        assertTrue(PhraseWebHostPolicy.isWebHostPackage("com.android.chrome"))
     }
 
     /** hintText 参与 editorInfoKey 指纹：hint 变化即视为不同字段。 */

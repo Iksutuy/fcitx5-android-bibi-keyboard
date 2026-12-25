@@ -153,6 +153,7 @@ class PhraseFillWiringTest {
             "app/src/main/java/org/fcitx/fcitx5/android/input/phrase/InputSessionTracker.kt",
             "app/src/main/java/org/fcitx/fcitx5/android/input/phrase/PhraseSessionController.kt",
             "app/src/main/java/org/fcitx/fcitx5/android/input/phrase/PhraseInputPolicies.kt",
+            "app/src/main/java/org/fcitx/fcitx5/android/input/phrase/PhraseWebHostPolicy.kt",
         )
         files.forEach { path ->
             val text = repoText(path)

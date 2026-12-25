@@ -61,30 +61,45 @@ data class PhraseEditorKey(
                 variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD)
 
     /**
-     * 是否密码或敏感字段。
+     * 是否为明确的密码变体。
      *
-     * 识别文本/数字密码变体，以及应用通过 `IME_FLAG_NO_PERSONALIZED_LEARNING` 标记的敏感输入
-     * （Android 没有独立的 `EditorInfo` 敏感标志，该 flag 是平台通用的“不要学习/记录输入”信号）。
+     * 仅识别 Android 明确的密码输入类型（文本密码、可见密码、Web 密码、数字密码）；Web 密码
+     * 仍会被 [isWebField] 排除出强目标。`IME_FLAG_NO_PERSONALIZED_LEARNING` 不在此列。
      */
-    val isPasswordOrSensitive: Boolean
-        get() = (when (inputClass) {
+    val isPasswordField: Boolean
+        get() = when (inputClass) {
             InputType.TYPE_CLASS_TEXT -> variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
                 variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD ||
                 variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
 
             InputType.TYPE_CLASS_NUMBER -> variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
             else -> false
-        }) || (imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
+        }
+
+    /** 是否被应用通过 `IME_FLAG_NO_PERSONALIZED_LEARNING` 标记为敏感输入。 */
+    val isSensitiveFlag: Boolean
+        get() = (imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
+
+    /**
+     * 是否密码或敏感标记字段。
+     *
+     * = [isPasswordField] 或 [isSensitiveFlag]。**敏感标记本身不足以构成强目标**：非密码字段
+     * 即使带 `IME_FLAG_NO_PERSONALIZED_LEARNING` 也只能按弱目标要求用户显式确认，不能自动提交
+     * secret（见 [isStrongField]）。
+     */
+    val isPasswordOrSensitive: Boolean
+        get() = isPasswordField || isSensitiveFlag
 
     /** 是否拥有可区分同包同型字段的稳定 fieldId。 */
     val hasStableFieldId: Boolean get() = fieldId > 0
 
     /**
-     * 是否满足 secret 自动填充的字段条件：稳定 fieldId、密码/敏感字段、非 Web 字段。
+     * 是否满足 secret 自动填充的字段条件：稳定 fieldId、明确密码变体、非 Web 字段。
      *
-     * 还需目标应用不是本应用、且能证明仍是同一 `InputConnection`（见 [PhraseTarget.isStrong]）。
+     * `IME_FLAG_NO_PERSONALIZED_LEARNING` 单独不会授予强目标资格；还需目标宿主不是浏览器/WebView、
+     * 不是本应用、且能证明仍是同一 `InputConnection`（见 [PhraseTarget.isStrong]）。
      */
-    val isStrongField: Boolean get() = hasStableFieldId && isPasswordOrSensitive && !isWebField
+    val isStrongField: Boolean get() = hasStableFieldId && isPasswordField && !isWebField
 
     /** 字段身份指纹的构造与 hint 指纹计算（只保存哈希，不保留 hint 原文）。 */
     companion object {
@@ -158,13 +173,26 @@ data class PhraseTarget(
         get() = packageName.isNotEmpty() && !isOwnApp && editorKey.inputType != 0
 
     /**
-     * 是否为强目标：可填充 + 存在活跃连接身份 + 稳定字段 + 密码/敏感字段 + 非 Web 字段。
+     * 宿主包名是否属于已知浏览器/WebView 来源（保守黑名单 + 名称启发式）。
      *
-     * 只有强目标才允许 secret 自动提交；弱目标（弱字段、Web、Activity 返回后连接变化等）
-     * 必须由用户显式确认目标后再提交。
+     * 浏览器/WebView 可能把密码框上报成普通 `TYPE_TEXT_VARIATION_PASSWORD` + 正 fieldId；此类宿主
+     * 一律不自动消费 secret，仅允许用户显式确认。普通密码应用不受影响。
+     */
+    val isWebHost: Boolean
+        get() = PhraseWebHostPolicy.isWebHostPackage(packageName)
+
+    /** 字段为 Web 变体或宿主为浏览器/WebView 时均视为 Web 目标（不得自动 secret）。 */
+    val isWebField: Boolean
+        get() = editorKey.isWebField || isWebHost
+
+    /**
+     * 是否为强目标：可填充 + 非 Web/浏览器宿主 + 存在活跃连接身份 + 稳定字段 + 明确密码变体。
+     *
+     * 只有强目标才允许 secret 自动提交；弱目标（弱字段、Web/浏览器宿主、非密码敏感标记字段、
+     * Activity 返回后连接变化等）必须由用户显式确认目标后再提交。
      */
     val isStrong: Boolean
-        get() = isFillable && connectionToken != 0L && editorKey.isStrongField
+        get() = isFillable && !isWebField && connectionToken != 0L && editorKey.isStrongField
 
     /** 脱敏字符串：只包含包名、fieldId、强度与会话 id，不输出 hint 原文/handle。 */
     override fun toString(): String =

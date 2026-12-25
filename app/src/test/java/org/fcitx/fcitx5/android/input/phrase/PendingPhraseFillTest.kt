@@ -153,9 +153,9 @@ class PendingPhraseFillTest {
         )
     }
 
-    /** IME_FLAG_NO_PERSONALIZED_LEARNING 标记的敏感字段且非 web 时可视为 Password/Sensitive 强字段。 */
+    /** IME_FLAG_NO_PERSONALIZED_LEARNING 单独不能把非密码字段提升为强字段：secret 仍需用户确认。 */
     @Test
-    fun `sensitive flag makes non-web field strong when other conditions hold`() {
+    fun `sensitive flag on non password field requires confirmation`() {
         val clock = FakeClock()
         val pending = newPending(clock)
         val sensitiveKey = PhraseEditorKey.from(
@@ -166,8 +166,13 @@ class PendingPhraseFillTest {
         )
         val target = newTarget(editorKey = sensitiveKey)
         val request = pending.offer(target, PhraseFillKind.SECRET)!!
+        assertEquals(
+            PhraseFillTakeResult.ConfirmationRequired,
+            pending.takeForCommit(request.handle, target, nowMs = clock.nowMs),
+        )
         assertTrue(
-            pending.takeForCommit(request.handle, target, nowMs = clock.nowMs) is PhraseFillTakeResult.Accepted
+            "explicit confirmation may consume weak sensitive target",
+            pending.takeForCommit(request.handle, target, confirmed = true, nowMs = clock.nowMs) is PhraseFillTakeResult.Accepted
         )
     }
 

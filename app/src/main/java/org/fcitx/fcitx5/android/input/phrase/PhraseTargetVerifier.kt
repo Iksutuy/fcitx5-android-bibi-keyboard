@@ -31,7 +31,9 @@ enum class PhraseTargetVerdict {
  * - secret：只有请求目标为强目标且当前 `connectionToken` 与请求绑定的一致时才
  *   [PhraseTargetVerdict.AUTO_FILL]；否则保留给用户显式确认（[PhraseTargetVerdict.CONFIRMATION_REQUIRED]）。
  *
- * 强目标要求稳定 fieldId、密码/敏感字段、非 Web 字段、非本应用，并由 [PhraseTarget.isStrong] 统一表达。
+ * 强目标要求稳定 fieldId、明确密码变体（`IME_FLAG_NO_PERSONALIZED_LEARNING` 单独不算）、非 Web
+ * 字段、非浏览器/WebView 宿主、非本应用，并由 [PhraseTarget.isStrong] 统一表达。浏览器/WebView 即
+ * 使上报普通 `TYPE_TEXT_VARIATION_PASSWORD` + fieldId，也只会得到 [PhraseTargetVerdict.CONFIRMATION_REQUIRED]。
  * 本对象不读取存储、不打印日志、不持有状态，可在纯 JVM 测试中直接调用。
  */
 object PhraseTargetVerifier {
