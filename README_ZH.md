@@ -112,6 +112,12 @@
 - 常用语（含加密分组）仅保存在本机，不导出；`phrasedb` 数据库文件（`phrasedb`、`phrasedb-wal`、`phrasedb-shm`、`phrasedb-journal`）已从 Android 自动备份和设备迁移中排除。
 - Monica 密码桥需要单独构建并显式授权的 Monica fork，不支持官方 Monica；这些功能不新增网络权限。
 
+### 常用语验证状态（开发中）
+
+- 云端 CI 覆盖常用语数据、加密、会话、面板与 IME 测试，以及 Monica 桥客户端测试。BiometricPrompt/Keystore、Binder 桥、Monica 迁移与输入焦点恢复的真机检查尚未执行；详见[验收记录](docs/research/2026-12-24-common-phrases-monica-acceptance.md)。
+- 在焦点恢复 spike 通过前，面板自动恢复保持关闭（`PHRASE_INPUT_VIEW_RESTORE_ENABLED=false`）；完成 Monica 授权/搜索后需手动重新打开键盘/面板。
+- 使用官方 Monica 的加密备份迁移时，v1 仅导入本地密码库，KeePass、MDBX、Bitwarden 条目不迁移。fork 保留官方包名但使用不同签名密钥，不是官方 Monica 发布版本。
+
 ## 截图
 
 |拼音，Material Light 主题，启用按键边框|自然码双拼，Pixel Dark 主题，禁用按键边框|

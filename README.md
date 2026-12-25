@@ -116,6 +116,12 @@ voice/AIDL/P2 customization. See [docs/releases/v0.4.0.md](docs/releases/v0.4.0.
 - Common phrases, including the encrypted group, are stored only on this device and are not exported. The `phrasedb` database files (`phrasedb`, `phrasedb-wal`, `phrasedb-shm`, `phrasedb-journal`) are excluded from Android auto backup and device transfer.
 - The Monica password bridge requires a separately built and explicitly authorized Monica fork; upstream Monica is not supported. No network permission is added for these features.
 
+### Common phrases verification status (in development)
+
+- Cloud CI covers the phrase data/encryption/session/panel/IME tests and the Monica bridge client tests. Real-device checks for BiometricPrompt/Keystore, the Binder bridge, Monica migration and input focus recovery have not been run yet; see the [acceptance record](docs/research/2026-12-24-common-phrases-monica-acceptance.md).
+- Automatic phrase panel restore stays disabled (`PHRASE_INPUT_VIEW_RESTORE_ENABLED=false`) until the focus-restore spike passes; after Monica authorization/search the keyboard/panel must be reopened manually.
+- Migrating from official Monica with its encrypted backup imports only the local vault; KeePass, MDBX and Bitwarden entries are not migrated in v1. The fork keeps the official package name but uses a different signing key and is not an official Monica release.
+
 ## Screenshots
 
 |拼音, Material Light theme, key border enabled|自然码双拼, Pixel Dark theme, key border disabled|
