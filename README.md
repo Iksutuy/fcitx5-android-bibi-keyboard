@@ -18,10 +18,10 @@ Upstream sync: this fork now tracks both official `fcitx5-android/fcitx5-android
 
 ## Download
 
-v0.4.3 is the release line for `master` (v0.4.2 is the previous release):
+v0.4.7 is the release line for `master` (v0.4.6 is the previous release):
 
-- **[v0.4.3 — Fcitx5-BibiKeyboard-0.4.3-test-arm64-v8a.apk](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/download/v0.4.3/Fcitx5-BibiKeyboard-0.4.3-test-arm64-v8a.apk)** (arm64-v8a, test-signed)
-- [Release page](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/tag/v0.4.3)
+- **[v0.4.7 — Fcitx5-BibiKeyboard-0.4.7-test-arm64-v8a.apk](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/download/v0.4.7/Fcitx5-BibiKeyboard-0.4.7-test-arm64-v8a.apk)** (arm64-v8a, test-signed)
+- [Release page](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/tag/v0.4.7)
 
 `master` keeps the v0.4.x feature baseline: Fcitx5-android plus the BibiKeyboard voice/AIDL fixes, bundled Qingjian dictionary and offline Pinyin typo correction. The Qingjian-integrated 0.5.x line lives on the [`fcitx5-qingjian`](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/tree/fcitx5-qingjian) branch; see its [English README](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/blob/fcitx5-qingjian/README.md) or [简体中文 README](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/blob/fcitx5-qingjian/README_ZH.md) for the v0.5.8 release and model documentation.
 
@@ -111,14 +111,14 @@ voice/AIDL/P2 customization. See [docs/releases/v0.4.0.md](docs/releases/v0.4.0.
 - Customizable keyboard layout
 - More input methods (via plugin)
 
-### Common phrases privacy (in development)
+### Common phrases privacy (released in v0.4.7)
 
 - Common phrases, including the encrypted group, are stored only on this device and are not exported. The `phrasedb` database files (`phrasedb`, `phrasedb-wal`, `phrasedb-shm`, `phrasedb-journal`) are excluded from Android auto backup and device transfer.
 - The Monica password bridge requires a separately built and explicitly authorized Monica fork; upstream Monica is not supported. No network permission is added for these features.
 
-### Common phrases verification status (in development)
+### Common phrases verification status (released in v0.4.7)
 
-- Cloud CI covers the phrase data/encryption/session/panel/IME tests and the Monica bridge client tests. Real-device checks for BiometricPrompt/Keystore, the Binder bridge, Monica migration and input focus recovery have not been run yet; see the [acceptance record](docs/research/2026-12-24-common-phrases-monica-acceptance.md).
+- Common phrases and the Monica bridge client shipped in [v0.4.7](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/tag/v0.4.7). Cloud CI covers the phrase data/encryption/session/panel/IME tests and the Monica bridge client tests. Real-device checks for BiometricPrompt/Keystore, the Binder bridge, Monica migration and input focus recovery have not been run yet; see the [acceptance record](docs/research/2026-12-24-common-phrases-monica-acceptance.md).
 - Automatic phrase panel restore stays disabled (`PHRASE_INPUT_VIEW_RESTORE_ENABLED=false`) until the focus-restore spike passes; after Monica authorization/search the keyboard/panel must be reopened manually.
 - Migrating from official Monica with its encrypted backup imports only the local vault; KeePass, MDBX and Bitwarden entries are not migrated in v1. The fork keeps the official package name but uses a different signing key and is not an official Monica release.
 
