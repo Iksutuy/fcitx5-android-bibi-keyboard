@@ -8,6 +8,12 @@ commits and stored under `docs/releases/`.
 
 ## [Unreleased]
 
+## [0.4.7] - 2026-12-25
+
+### Added / 新增
+- add local phrases and Monica password bridge ([b0ad3f6](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/commit/b0ad3f60b3cd5d03eb292dfd33b6f1d7dc93d671))
+  - 中文：新增常用语面板、本地加密分组与 Monica 密码桥客户端；迁移仅覆盖本地密码库（KeePass/MDBX/Bitwarden 后置），官方 Monica 迁移步骤见 https://github.com/Iksutuy/Monica/blob/dea1f8e/docs/ime-bridge/README.md。 `:bridge` 与主应用同 UID 继承 Monica 的 INTERNET 权限（Fcitx 本身无网络权限）；Monica fork 为 GPL-3.0 修改版且非官方发布，桥协议 MIT、Fcitx LGPL-2.1。 API<30 无设备凭据回退；无真机验证（Biometric/Keystore/Binder/迁移/焦点恢复为已接受残余）；PHRASE_INPUT_VIEW_RESTORE_ENABLED 保持关闭、面板自动恢复关闭。 回退可回到 v0.4.6，但卸载/降级会丢失未备份的常用语与加密组；release 已 pin Monica 专用签名证书 D2:92:C7:1C:EA:0C:5C:72:8E:7C:F3:FC:21:80:2E:2D:68:52:E9:7F:FA:69:9F:07:74:9D:41:37:A9:5F:98:30；本次为 0.4 维护线 0.4.7 patch 发布。
+
 ## [0.4.6] - 2026-12-24
 
 ### Added / 新增
