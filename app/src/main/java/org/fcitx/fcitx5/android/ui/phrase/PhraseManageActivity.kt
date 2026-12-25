@@ -524,7 +524,7 @@ class PhraseManageActivity : AppCompatActivity() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
             }
-            saveEnabled = false
+            isSaveEnabled = false
             freezesText = false
             setSingleLine()
         }
@@ -580,7 +580,7 @@ class PhraseManageActivity : AppCompatActivity() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
             }
-            saveEnabled = false
+            isSaveEnabled = false
             freezesText = false
             setSingleLine()
         }

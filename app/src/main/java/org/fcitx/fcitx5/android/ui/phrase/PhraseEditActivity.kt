@@ -61,7 +61,7 @@ import org.fcitx.fcitx5.android.databinding.ActivityPhraseEditBinding
  *
  * 安全：
  * - 运行时 `FLAG_SECURE`、`excludeFromRecents=true`（Manifest）；
- * - `EditText` 设置 `saveEnabled=false`、`freezesText=false`、API 26+ 禁用 autofill，不写入
+ * - `EditText` 设置 `isSaveEnabled=false`、`freezesText=false`、API 26+ 禁用 autofill，不写入
  *   `onSaveInstanceState`；不记录标题/内容；
  * - `onStop` 无条件清空标题/内容并取消加载/监视协程，停止态不回填明文；
  * - 保存前需要解锁时，草稿暂存到进程内 [PhraseEditDraftHolder] 后立即清空字段；解锁成功才取回，
@@ -256,9 +256,9 @@ class PhraseEditActivity : AppCompatActivity() {
 
     /** 禁用敏感输入框的状态保存与 autofill，确保标题/内容不进入 `onSaveInstanceState`。 */
     private fun disableSensitiveStateSaving() {
-        binding.editTitle.saveEnabled = false
+        binding.editTitle.isSaveEnabled = false
         binding.editTitle.freezesText = false
-        binding.editContent.saveEnabled = false
+        binding.editContent.isSaveEnabled = false
         binding.editContent.freezesText = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             binding.editTitle.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
@@ -442,7 +442,7 @@ class PhraseEditActivity : AppCompatActivity() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
             }
-            saveEnabled = false
+            isSaveEnabled = false
             freezesText = false
             setSingleLine()
         }

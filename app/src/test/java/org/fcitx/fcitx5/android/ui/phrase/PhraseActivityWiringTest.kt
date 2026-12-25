@@ -77,7 +77,7 @@ class PhraseActivityWiringTest {
     @Test
     fun `edit activity disables state saving and clears fields`() {
         val source = activitySource("PhraseEditActivity")
-        assertTrue(source.contains("saveEnabled = false"))
+        assertTrue(source.contains("isSaveEnabled = false"))
         assertTrue(source.contains("freezesText = false"))
         assertTrue(source.contains("IMPORTANT_FOR_AUTOFILL_NO"))
         assertTrue(source.contains("clearSensitiveFields()"))

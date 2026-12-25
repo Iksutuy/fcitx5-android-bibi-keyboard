@@ -147,7 +147,7 @@ class PhraseSearchActivity : AppCompatActivity() {
         PhraseUiController.beginActivityFlow()
         flowRegistered = true
 
-        binding.searchInput.saveEnabled = false
+        binding.searchInput.isSaveEnabled = false
         binding.searchInput.freezesText = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             binding.searchInput.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
