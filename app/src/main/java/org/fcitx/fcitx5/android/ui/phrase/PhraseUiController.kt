@@ -21,9 +21,6 @@ enum class PhraseActivitySource {
     /** 从搜索页启动。 */
     SEARCH,
 
-    /** 从编辑页启动（例如编辑加密条目时拉起解锁）。 */
-    EDIT,
-
     /** 解锁页自身的来源兜底。 */
     UNLOCK,
 }
@@ -61,10 +58,12 @@ data class PhraseEntryRef(
  *
  * @property groupId 目标分组 id。
  * @property error 稳定错误码（不含用户输入/异常 message）。
+ * @property message 可选的界面级消息（例如设备锁屏）；为空时由错误码映射。
  */
 data class PhraseUnlockError(
     val groupId: Long,
     val error: PhraseVaultError,
+    val message: PhraseUnlockMessage? = null,
 )
 
 /**
@@ -155,7 +154,11 @@ object PhraseUiController {
         request
     }
 
-    /** 丢弃待恢复请求（例如目标输入失效时由 Task 5 调用）。 */
+    /**
+     * 丢弃待恢复请求。
+     *
+     * Task 5 的会话控制器在输入会话切换/锁屏/超时/目标失效时调用；Task 4 中保留供 Task 5 接入。
+     */
     fun clearRestore() {
         synchronized(lock) {
             pendingRestore = null
@@ -177,6 +180,8 @@ object PhraseUiController {
     /**
      * 读取但不清除选中条目引用。
      *
+     * Task 5 的目标校验/诊断路径使用（Task 4 仅写入）；不会返回明文。
+     *
      * @return 选中条目引用；没有时为 null。
      */
     fun peekSelection(): PhraseEntryRef? = synchronized(lock) { pendingSelection }
@@ -192,7 +197,11 @@ object PhraseUiController {
         selection
     }
 
-    /** 丢弃选中条目引用（目标失效/取消时调用）。 */
+    /**
+     * 丢弃选中条目引用（目标失效/取消/锁屏时调用）。
+     *
+     * Task 5 的会话控制器使用；Task 4 中保留供 Task 5 接入。
+     */
     fun clearSelection() {
         synchronized(lock) {
             pendingSelection = null
@@ -204,10 +213,15 @@ object PhraseUiController {
      *
      * @param groupId 目标分组 id。
      * @param error 稳定错误码。
+     * @param message 可选的界面级消息（例如设备锁屏）；为空时由错误码映射。
      */
-    fun reportUnlockError(groupId: Long, error: PhraseVaultError) {
+    fun reportUnlockError(
+        groupId: Long,
+        error: PhraseVaultError,
+        message: PhraseUnlockMessage? = null,
+    ) {
         synchronized(lock) {
-            pendingUnlockError = PhraseUnlockError(groupId, error)
+            pendingUnlockError = PhraseUnlockError(groupId, error, message)
         }
     }
 
@@ -263,7 +277,7 @@ object PhraseUiController {
      *
      * 生产代码不得调用（否则会丢弃 Activity 返回结果）。
      */
-    fun clearForTest() {
+    internal fun clearForTest() {
         synchronized(lock) {
             selectedGroupId = null
             pendingRestore = null

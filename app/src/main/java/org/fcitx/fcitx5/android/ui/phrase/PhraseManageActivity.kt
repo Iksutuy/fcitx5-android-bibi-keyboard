@@ -5,6 +5,7 @@
 package org.fcitx.fcitx5.android.ui.phrase
 
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
@@ -99,6 +100,12 @@ class PhraseManageActivity : AppCompatActivity() {
     /** 是否正在等待子 Activity 返回（期间 onResume 不重复刷新，由结果回调统一刷新）。 */
     private var pendingChildResult: Boolean = false
 
+    /** 页面是否处于 started 状态；停止后不得写回已解密条目。 */
+    private var screenActive: Boolean = false
+
+    /** 分组加载/刷新协程；onStop 取消，避免停止态写回 UI。 */
+    private var groupsJob: Job? = null
+
     /** 分组列表适配器。 */
     private val groupAdapter = GroupAdapter()
 
@@ -149,27 +156,36 @@ class PhraseManageActivity : AppCompatActivity() {
         binding.newEntryButton.setOnClickListener { launchNewEntry() }
         binding.entriesStatus.visibility = View.GONE
         binding.keyWarningText.visibility = View.GONE
+    }
 
-        lifecycleScope.launch { initialize() }
+    /** 进入前台：标记可见；若初始加载被 onStop 取消则重新启动。 */
+    override fun onStart() {
+        screenActive = true
+        super.onStart()
+        if (loading && groupsJob?.isActive != true) {
+            groupsJob = lifecycleScope.launch { initialize() }
+        }
     }
 
     /** 回到前台：若从后台/其他应用返回（非子 Activity 结果路径）则重新读取分组与锁定状态。 */
     override fun onResume() {
         super.onResume()
         if (loading || pendingChildResult || !::repository.isInitialized) return
-        lifecycleScope.launch {
+        groupsJob?.cancel()
+        groupsJob = lifecycleScope.launch {
             try {
                 reloadGroups(preferredGroupId = selectedGroupId)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                showStatus(R.string.phrase_error_load)
+                if (screenActive) showStatus(R.string.phrase_error_load)
             }
         }
     }
 
-    /** 离开页面：关闭对话框、取消协程并清空已解密条目与状态提示。 */
+    /** 离开页面：关闭对话框、取消加载/监视协程、同步清空条目子视图文本与状态提示。 */
     override fun onStop() {
+        screenActive = false
         super.onStop()
         activeDialog?.dismiss()
         activeDialog = null
@@ -177,15 +193,16 @@ class PhraseManageActivity : AppCompatActivity() {
         entriesJob = null
         lockWatchJob?.cancel()
         lockWatchJob = null
-        entries = emptyList()
-        entryAdapter.replace(emptyList())
+        groupsJob?.cancel()
+        groupsJob = null
+        clearEntries()
         if (::binding.isInitialized) {
             binding.entriesStatus.visibility = View.GONE
             binding.entriesStatus.text = ""
         }
     }
 
-    /** 销毁时清理协程、条目与流程计数。 */
+    /** 销毁时清理协程、条目子视图与流程计数。 */
     override fun onDestroy() {
         activeDialog?.dismiss()
         activeDialog = null
@@ -193,8 +210,9 @@ class PhraseManageActivity : AppCompatActivity() {
         entriesJob = null
         lockWatchJob?.cancel()
         lockWatchJob = null
-        entries = emptyList()
-        entryAdapter.replace(emptyList())
+        groupsJob?.cancel()
+        groupsJob = null
+        clearEntries()
         if (flowRegistered) {
             PhraseUiController.endActivityFlow()
             flowRegistered = false
@@ -210,26 +228,49 @@ class PhraseManageActivity : AppCompatActivity() {
                 instance.ensureSeedGroups()
                 instance to PhraseVaultManager.getInstance(applicationContext)
             }
+            if (!screenActive) return
             repository = repo
             vaultManager = manager
             loading = false
-            updateKeyWarning()
             reloadGroups(preferredGroupId = selectedGroupId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            loading = false
-            binding.entriesStatus.visibility = View.VISIBLE
-            binding.entriesStatus.setText(R.string.phrase_error_load)
+            if (screenActive) {
+                loading = false
+                binding.entriesStatus.visibility = View.VISIBLE
+                binding.entriesStatus.setText(R.string.phrase_error_load)
+            }
         }
     }
 
-    /** 存在加密分组且设备 Keystore 非硬件级时展示警告（依据 `PhraseVaultManager.isKeyHardwareBacked`）。 */
-    private fun updateKeyWarning() {
-        val hasEncryptedGroup = groups.any { it.encrypted }
-        val hardwareBacked = runCatching { vaultManager.isKeyHardwareBacked() }.getOrDefault(true)
-        binding.keyWarningText.visibility =
-            if (hasEncryptedGroup && !hardwareBacked) View.VISIBLE else View.GONE
+    /**
+     * 存在已初始化（已有 wrappedDek）的加密分组且设备 Keystore 非硬件级时展示警告。
+     *
+     * 首次安装加密组尚无 wrappedDek 时不提示（用户尚未使用加密功能）；Keystore 查询与
+     * `getGroupSecret` 在 IO 线程执行，避免主线程访问 Keystore/数据库。
+     */
+    private suspend fun updateKeyWarning() {
+        val shouldWarn = withContext(Dispatchers.IO) {
+            val hardwareBacked = runCatching { vaultManager.isKeyHardwareBacked() }.getOrDefault(true)
+            if (hardwareBacked) {
+                false
+            } else {
+                groups.filter { it.encrypted }.any { group ->
+                    val secret = try {
+                        repository.getGroupSecret(group.id)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        null
+                    }
+                    secret?.wrappedDek != null
+                }
+            }
+        }
+        if (screenActive) {
+            binding.keyWarningText.visibility = if (shouldWarn) View.VISIBLE else View.GONE
+        }
     }
 
     /**
@@ -238,7 +279,9 @@ class PhraseManageActivity : AppCompatActivity() {
      * @param preferredGroupId 优先选中的分组 id；无效/不存在时回退到进程内选中组、首个普通组或首组。
      */
     private suspend fun reloadGroups(preferredGroupId: Long?) {
+        if (!screenActive) return
         val loaded = withContext(Dispatchers.IO) { repository.groups().first() }
+        if (!screenActive) return
         groups = loaded
         val preferred = preferredGroupId ?: selectedGroupId
         selectedGroupId = preferred?.takeIf { id -> loaded.any { it.id == id } }
@@ -258,15 +301,15 @@ class PhraseManageActivity : AppCompatActivity() {
             pendingChildResult = false
             return
         }
-        lifecycleScope.launch {
+        groupsJob?.cancel()
+        groupsJob = lifecycleScope.launch {
             try {
                 reloadGroups(preferredGroupId = selectedGroupId)
             } catch (e: CancellationException) {
                 pendingChildResult = false
                 throw e
             } catch (e: Throwable) {
-                binding.entriesStatus.visibility = View.VISIBLE
-                binding.entriesStatus.setText(R.string.phrase_error_load)
+                if (screenActive) showStatus(R.string.phrase_error_load)
             } finally {
                 pendingChildResult = false
             }
@@ -297,16 +340,19 @@ class PhraseManageActivity : AppCompatActivity() {
         }
     }
 
-    /** 加载当前选中分组的条目；加密组要求会话解锁，超时/锁定立即清空。 */
+    /** 加载当前选中分组的条目；加密组要求会话解锁，超时/锁定立即清空；停止态不加载/不写回。 */
     private fun loadEntries() {
         entriesJob?.cancel()
         entriesJob = null
         lockWatchJob?.cancel()
         lockWatchJob = null
+        if (!screenActive) {
+            clearEntries()
+            return
+        }
         val group = groups.firstOrNull { it.id == selectedGroupId }
         if (group == null) {
-            entries = emptyList()
-            entryAdapter.replace(emptyList())
+            clearEntries()
             if (groups.isEmpty()) {
                 binding.entriesStatus.visibility = View.VISIBLE
                 binding.entriesStatus.setText(R.string.phrase_manage_no_group)
@@ -317,8 +363,7 @@ class PhraseManageActivity : AppCompatActivity() {
             return
         }
         if (group.encrypted && !vaultManager.isUnlocked(group.id)) {
-            entries = emptyList()
-            entryAdapter.replace(emptyList())
+            clearEntries()
             binding.entriesStatus.visibility = View.VISIBLE
             binding.entriesStatus.setText(R.string.phrase_locked)
             groupAdapter.notifyDataSetChanged()
@@ -327,7 +372,7 @@ class PhraseManageActivity : AppCompatActivity() {
         entriesJob = lifecycleScope.launch {
             try {
                 val loaded = withContext(Dispatchers.IO) { vaultManager.entries(group.id).first() }
-                if (selectedGroupId != group.id) return@launch
+                if (!screenActive || selectedGroupId != group.id) return@launch
                 entries = loaded
                 entryAdapter.replace(loaded)
                 if (loaded.isEmpty()) {
@@ -343,15 +388,34 @@ class PhraseManageActivity : AppCompatActivity() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                if (selectedGroupId != group.id) return@launch
-                entries = emptyList()
-                entryAdapter.replace(emptyList())
+                if (!screenActive || selectedGroupId != group.id) return@launch
+                clearEntries()
                 binding.entriesStatus.visibility = View.VISIBLE
                 binding.entriesStatus.setText(
                     if (e is PhraseException) PhraseErrorMessages.stringRes(e.error) else R.string.phrase_error_load
                 )
             }
         }
+    }
+
+    /**
+     * 同步清空已解密条目、ListView 子视图文本/按钮回调与适配器引用。
+     *
+     * 锁定、错误、切换分组、onStop/onDestroy 时调用，避免已解密标题/摘要残留在隐藏子视图中。
+     */
+    private fun clearEntries() {
+        entries = emptyList()
+        if (::binding.isInitialized) {
+            val list = binding.entriesList
+            for (index in 0 until list.childCount) {
+                val child = list.getChildAt(index)
+                child.findViewById<TextView>(R.id.entry_title).text = ""
+                child.findViewById<TextView>(R.id.entry_summary).text = ""
+                child.findViewById<Button>(R.id.entry_edit_button).setOnClickListener(null)
+                child.findViewById<Button>(R.id.entry_delete_button).setOnClickListener(null)
+            }
+        }
+        entryAdapter.replace(emptyList())
     }
 
     /**
@@ -366,11 +430,13 @@ class PhraseManageActivity : AppCompatActivity() {
                 delay(LOCK_POLL_INTERVAL_MS)
                 if (selectedGroupId != groupId) return@launch
                 if (!vaultManager.isUnlocked(groupId)) {
-                    entries = emptyList()
-                    entryAdapter.replace(emptyList())
+                    activeDialog?.dismiss()
+                    activeDialog = null
+                    clearEntries()
                     binding.entriesStatus.visibility = View.VISIBLE
                     binding.entriesStatus.setText(R.string.phrase_locked)
                     groupAdapter.notifyDataSetChanged()
+                    lockWatchJob = null
                     return@launch
                 }
             }
@@ -438,6 +504,8 @@ class PhraseManageActivity : AppCompatActivity() {
     private fun onEncryptedGroupAction(group: PhraseGroup) {
         if (!group.encrypted) return
         if (vaultManager.isUnlocked(group.id)) {
+            activeDialog?.dismiss()
+            activeDialog = null
             vaultManager.lock(group.id)
             groupAdapter.notifyDataSetChanged()
             loadEntries()
@@ -453,7 +521,9 @@ class PhraseManageActivity : AppCompatActivity() {
     private fun showNewGroupDialog() {
         val input = EditText(this).apply {
             hint = getString(R.string.phrase_new_group_hint)
-            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            }
             saveEnabled = false
             freezesText = false
             setSingleLine()
@@ -507,7 +577,9 @@ class PhraseManageActivity : AppCompatActivity() {
         val input = EditText(this).apply {
             setText(group.name)
             hint = getString(R.string.phrase_rename_group_hint)
-            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            }
             saveEnabled = false
             freezesText = false
             setSingleLine()
@@ -572,8 +644,7 @@ class PhraseManageActivity : AppCompatActivity() {
      */
     private fun deleteGroup(group: PhraseGroup) {
         if (selectedGroupId == group.id) {
-            entries = emptyList()
-            entryAdapter.replace(emptyList())
+            clearEntries()
             selectedGroupId = null
         }
         lifecycleScope.launch {
@@ -597,9 +668,12 @@ class PhraseManageActivity : AppCompatActivity() {
      */
     private fun confirmDeleteEntry(entry: PhraseEntry) {
         val group = groups.firstOrNull { it.id == entry.groupId } ?: return
-        if (group.encrypted && !vaultManager.isUnlocked(group.id)) {
-            loadEntries()
-            return
+        if (group.encrypted) {
+            if (!vaultManager.isUnlocked(group.id)) {
+                loadEntries()
+                return
+            }
+            vaultManager.touch(group.id)
         }
         val dialog = AlertDialog.Builder(this)
             .setTitle(R.string.phrase_delete_entry_confirm_title)

@@ -120,9 +120,34 @@ class PhraseUnlockMessagesTest {
     @Test
     fun `cancel and device locked are distinct messages`() {
         assertEquals(PhraseUnlockMessage.DEVICE_LOCKED, PhraseUnlockMessages.deviceLockedMessage())
-        assertFalse(PhraseUnlockMessages.isAuthenticationFailure(PhraseUnlockMessage.CANCELLED))
-        assertFalse(PhraseUnlockMessages.isAuthenticationFailure(PhraseUnlockMessage.DEVICE_LOCKED))
-        assertTrue(PhraseUnlockMessages.isAuthenticationFailure(PhraseUnlockMessage.AUTH_FAILED))
-        assertTrue(PhraseUnlockMessages.isAuthenticationFailure(PhraseUnlockMessage.LOCKED_OUT))
+        assertTrue(PhraseUnlockMessages.canRetry(PhraseUnlockMessage.DEVICE_LOCKED))
+        assertFalse(PhraseUnlockMessages.canRetry(PhraseUnlockMessage.CANCELLED))
+    }
+
+    /** 不可恢复错误不显示“重试”，仅允许关闭；用户/环境可恢复错误仍可重试。 */
+    @Test
+    fun `unrecoverable errors cannot be retried`() {
+        listOf(
+            PhraseUnlockMessage.KEY_INVALIDATED,
+            PhraseUnlockMessage.KEY_UNAVAILABLE,
+            PhraseUnlockMessage.KEY_STATE_MISMATCH,
+            PhraseUnlockMessage.API_UNSUPPORTED,
+            PhraseUnlockMessage.DEVICE_CREDENTIAL_REQUIRES_API_30,
+        ).forEach { message ->
+            assertFalse("$message must not be retryable", PhraseUnlockMessages.canRetry(message))
+        }
+        listOf(
+            PhraseUnlockMessage.AUTH_FAILED,
+            PhraseUnlockMessage.TIMEOUT,
+            PhraseUnlockMessage.LOCKED_OUT,
+            PhraseUnlockMessage.NO_BIOMETRICS,
+            PhraseUnlockMessage.NO_SECURE_LOCK_SCREEN,
+            PhraseUnlockMessage.DEVICE_CREDENTIAL_UNAVAILABLE,
+            PhraseUnlockMessage.STATE_CHANGED,
+            PhraseUnlockMessage.HANDLE_EXPIRED,
+            PhraseUnlockMessage.DEVICE_LOCKED,
+        ).forEach { message ->
+            assertTrue("$message should be retryable", PhraseUnlockMessages.canRetry(message))
+        }
     }
 }

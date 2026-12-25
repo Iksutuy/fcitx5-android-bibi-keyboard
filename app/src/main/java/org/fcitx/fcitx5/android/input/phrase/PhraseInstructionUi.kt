@@ -5,6 +5,7 @@
 package org.fcitx.fcitx5.android.input.phrase
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.view.Gravity
 import android.widget.Button
 import org.fcitx.fcitx5.android.R
@@ -110,9 +111,11 @@ sealed class PhraseInstructionUi(override val ctx: Context, protected val theme:
         /** 解锁按钮点击回调；由 [setOnUnlockClickListener] 设置。 */
         private var onUnlockClick: (() -> Unit)? = null
 
-        /** 解锁按钮；点击回调由 `PhraseWindow` 注入，未注入时不响应（PhraseWindow 总会注入）。 */
+        /** 解锁按钮；使用主题文字/条目底色，点击回调由 `PhraseWindow` 注入。 */
         private val unlockButton = Button(ctx).apply {
             setText(R.string.phrase_unlock)
+            setTextColor(theme.keyTextColor)
+            backgroundTintList = ColorStateList.valueOf(theme.clipboardEntryColor)
             setOnClickListener { onUnlockClick?.invoke() }
         }
 

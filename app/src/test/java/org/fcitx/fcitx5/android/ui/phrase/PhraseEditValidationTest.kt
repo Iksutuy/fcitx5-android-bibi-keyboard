@@ -7,7 +7,6 @@ package org.fcitx.fcitx5.android.ui.phrase
 import org.fcitx.fcitx5.android.data.phrase.PhraseError
 import org.fcitx.fcitx5.android.data.phrase.PhraseGroup
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -149,8 +148,5 @@ class PhraseEditValidationTest {
             PhraseSaveTarget.RequiresUnlock(2L),
             PhraseEditPolicy.saveTarget(encrypted, isUnlocked = false),
         )
-        assertFalse(PhraseEditPolicy.requiresUnlockForSave(plain, isUnlocked = false))
-        assertTrue(PhraseEditPolicy.requiresUnlockForSave(encrypted, isUnlocked = false))
-        assertFalse(PhraseEditPolicy.requiresUnlockForSave(encrypted, isUnlocked = true))
     }
 }

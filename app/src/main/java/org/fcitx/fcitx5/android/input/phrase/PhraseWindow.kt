@@ -147,10 +147,9 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         if (unlockError != null && restore != null) {
             val targetGroupId = restoredGroupId ?: selectedGroupId
             if (targetGroupId == null || unlockError.groupId == targetGroupId) {
-                showSnackbar(
-                    PhraseUnlockMessages.stringRes(PhraseUnlockMessages.fromVaultError(unlockError.error)),
-                    Snackbar.LENGTH_LONG,
-                )
+                val message = unlockError.message
+                    ?: PhraseUnlockMessages.fromVaultError(unlockError.error)
+                showSnackbar(PhraseUnlockMessages.stringRes(message), Snackbar.LENGTH_LONG)
             }
         }
         startLoading()
@@ -183,8 +182,7 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         entries = emptyList()
         vaultLocked = false
         panelError = null
-        activeDialog?.dismiss()
-        activeDialog = null
+        dismissActiveDialog()
         adapter.submitEntries(emptyList())
         val internalFlowActive = PhraseUiController.isActivityFlowActive() ||
             PhraseUiController.peekRestore() != null
@@ -375,6 +373,7 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         entries = emptyList()
         vaultLocked = false
         panelError = error
+        dismissActiveDialog()
         adapter.submitEntries(emptyList())
         render()
     }
@@ -393,8 +392,15 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         entries = emptyList()
         vaultLocked = true
         panelError = null
+        dismissActiveDialog()
         adapter.submitEntries(emptyList())
         render()
+    }
+
+    /** 关闭当前长按/删除确认对话框；锁定或错误时同步调用，避免继续显示已解密标题。 */
+    private fun dismissActiveDialog() {
+        activeDialog?.dismiss()
+        activeDialog = null
     }
 
     /**
@@ -567,6 +573,15 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
      * @param group 条目所属分组。
      */
     private fun confirmDeleteEntry(entry: PhraseEntry, group: PhraseGroup) {
+        // 长按菜单与选择“删除”之间/对话框构建前再次校验解锁会话并续期，避免锁定后弹出已解密标题。
+        if (group.encrypted) {
+            val manager = vaultManager
+            if (manager == null || !manager.isUnlocked(group.id)) {
+                onVaultLocked(group.id)
+                return
+            }
+            manager.touch(group.id)
+        }
         val dialog = AlertDialog.Builder(snackbarCtx)
             .setTitle(R.string.phrase_delete_entry_confirm_title)
             .setMessage(snackbarCtx.getString(R.string.phrase_delete_entry_confirm_message, entry.title))

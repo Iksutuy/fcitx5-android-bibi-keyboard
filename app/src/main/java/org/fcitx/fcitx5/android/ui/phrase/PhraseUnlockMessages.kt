@@ -177,16 +177,24 @@ object PhraseUnlockMessages {
     fun deviceLockedMessage(): PhraseUnlockMessage = PhraseUnlockMessage.DEVICE_LOCKED
 
     /**
-     * 是否属于认证失败类消息（用于决定是否提示“重试”而非“已取消”）。
+     * 是否允许在错误面板显示“重试”按钮。
+     *
+     * 用户操作/环境可恢复的错误允许重试；密钥永久失效、密钥状态不一致、密钥不可用、
+     * 系统版本不支持设备凭据等不可恢复错误只允许关闭（避免误导用户反复重试）。
+     * 设备锁屏在用户解锁设备后可重试；取消不进入错误面板，仍返回 false。
      *
      * @param message 消息类别。
-     * @return 认证失败/超时/锁定返回 true；取消与设备锁屏返回 false。
+     * @return 允许重试返回 true。
      */
-    fun isAuthenticationFailure(message: PhraseUnlockMessage): Boolean = when (message) {
-        PhraseUnlockMessage.AUTH_FAILED,
-        PhraseUnlockMessage.TIMEOUT,
-        PhraseUnlockMessage.LOCKED_OUT,
-        PhraseUnlockMessage.PERMANENTLY_LOCKED_OUT -> true
-        else -> false
+    fun canRetry(message: PhraseUnlockMessage): Boolean = when (message) {
+        PhraseUnlockMessage.KEY_INVALIDATED,
+        PhraseUnlockMessage.KEY_UNAVAILABLE,
+        PhraseUnlockMessage.KEY_STATE_MISMATCH,
+        PhraseUnlockMessage.API_UNSUPPORTED,
+        PhraseUnlockMessage.DEVICE_CREDENTIAL_REQUIRES_API_30,
+        PhraseUnlockMessage.CANCELLED,
+        PhraseUnlockMessage.GROUP_NOT_FOUND,
+        PhraseUnlockMessage.GROUP_NOT_ENCRYPTED -> false
+        else -> true
     }
 }

@@ -5,11 +5,11 @@
 package org.fcitx.fcitx5.android.ui.phrase
 
 import android.app.Activity
-import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.view.WindowManager
@@ -22,11 +22,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.fcitx.fcitx5.android.R
@@ -52,18 +54,26 @@ import org.fcitx.fcitx5.android.databinding.ActivityPhraseEditBinding
  * - 编辑既有条目时分组成员关系固定（数据层无跨组移动接口），分组下拉禁用；
  * - 普通组走 `PhraseRepository.addPlainEntry/updatePlainEntry`；加密组走
  *   `PhraseVaultManager.addEncryptedEntry/updateEncryptedEntry`；目标加密组未解锁时先拉起
- *   `PhraseUnlockActivity`，成功后继续加载/保存，取消则提示并保留草稿；
- * - 保存失败展示资源化错误且不静默退出；保存成功前写入待恢复分组/选中组。
+ *   `PhraseUnlockActivity`，成功后继续加载/保存，取消则提示并清理临时草稿；
+ * - 保存失败展示资源化错误且不静默退出；保存成功前写入待恢复分组/选中组并清理解锁错误；
+ * - 加密组保存/加载期间受 60s 会话 TTL 监视（`sweepExpired`/`isUnlocked`），过期/锁定时立即
+ *   清空标题/内容并提示重新解锁。
  *
  * 安全：
  * - 运行时 `FLAG_SECURE`、`excludeFromRecents=true`（Manifest）；
- * - `EditText` 设置 `saveEnabled=false`、`freezesText=false`、禁用 autofill，不写入
+ * - `EditText` 设置 `saveEnabled=false`、`freezesText=false`、API 26+ 禁用 autofill，不写入
  *   `onSaveInstanceState`；不记录标题/内容；
- * - `onStop` 默认清空标题/内容；仅当正在等待解锁页返回时短暂保留草稿（否则保存流程会丢失输入），
- *   此时若屏幕关闭/锁屏由接收器立即清空草稿，解锁返回后不自动保存；
+ * - `onStop` 无条件清空标题/内容并取消加载/监视协程，停止态不回填明文；
+ * - 保存前需要解锁时，草稿暂存到进程内 [PhraseEditDraftHolder] 后立即清空字段；解锁成功才取回，
+ *   取消/离开/屏幕关闭/Activity 销毁时清理；不把草稿放入 Intent/日志/剪贴板/结果 extra；
  * - 不把标题/内容/密码放入 Intent、日志、剪贴板或结果 extra。
  */
 class PhraseEditActivity : AppCompatActivity() {
+
+    companion object {
+        /** 加密会话过期/锁定轮询间隔（毫秒）：超时或外部锁定时尽快清空已输入字段。 */
+        private const val LOCK_POLL_INTERVAL_MS = 1_000L
+    }
 
     /** 视图绑定；在 [onCreate] 中初始化。 */
     private lateinit var binding: ActivityPhraseEditBinding
@@ -125,10 +135,14 @@ class PhraseEditActivity : AppCompatActivity() {
     /** 当前展示的新建分组对话框；停止/销毁时关闭。 */
     private var currentDialog: AlertDialog? = null
 
-    /** 系统锁屏服务，用于 onStop 时判断是否必须清空草稿。 */
-    private val keyguardManager: KeyguardManager? by lazy {
-        getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-    }
+    /** 页面是否处于 started 状态；停止后不得再写回标题/内容。 */
+    private var screenActive: Boolean = false
+
+    /** 初始化/加载条目协程；onStop 取消，避免后台写回明文或启动解锁。 */
+    private var loadJob: Job? = null
+
+    /** 加密会话过期/锁定轮询协程。 */
+    private var lockWatchJob: Job? = null
 
     /** 解锁页结果回调；解锁成功后继续加载/保存。 */
     private val unlockLauncher: ActivityResultLauncher<Intent> =
@@ -137,7 +151,7 @@ class PhraseEditActivity : AppCompatActivity() {
         }
 
     /**
-     * 屏幕关闭接收器：等待解锁期间息屏/锁屏立即清空草稿，避免 Activity 在后台保留明文。
+     * 屏幕关闭接收器：息屏/锁屏立即清空临时草稿与输入字段，避免 Activity 在后台保留明文。
      *
      * 在 onCreate 注册、onDestroy 注销（而非 onStart/onStop），因此解锁页覆盖期间仍能收到。
      */
@@ -147,6 +161,7 @@ class PhraseEditActivity : AppCompatActivity() {
                 if (awaitingUnlock) {
                     screenOffWhileAwaitingUnlock = true
                 }
+                PhraseEditDraftHolder.clear()
                 clearSensitiveFields()
             }
         }
@@ -175,31 +190,59 @@ class PhraseEditActivity : AppCompatActivity() {
         binding.screenTitle.setText(
             if (editingEntry) R.string.phrase_edit_title else R.string.phrase_edit_new_title
         )
-        binding.cancelButton.setOnClickListener { finish() }
+        binding.cancelButton.setOnClickListener {
+            PhraseEditDraftHolder.clear()
+            finish()
+        }
         binding.saveButton.setOnClickListener { onSaveClicked() }
         binding.saveButton.isEnabled = false
         binding.groupSpinner.isEnabled = false
         registerScreenOffReceiver()
-
-        lifecycleScope.launch { initialize() }
     }
 
-    /** 页面不可见：等待解锁时短暂保留草稿，其余情况（含锁屏）立即清空标题/内容。 */
+    /**
+     * 进入前台：标记可见；若初始加载被 onStop 取消则重试；按当前目标组恢复会话监视。
+     *
+     * 先设置 `screenActive` 再调用 `super.onStart()`，确保 ActivityResult 回调（在 STARTED 分发）
+     * 中恢复草稿时被视为前台，不向停止态写回明文。
+     */
+    override fun onStart() {
+        screenActive = true
+        super.onStart()
+        if (loading && !awaitingUnlock && loadJob?.isActive != true) {
+            loadJob = lifecycleScope.launch { initialize() }
+        }
+        restartLockWatch()
+    }
+
+    /**
+     * 页面不可见：取消加载/监视协程、关闭对话框并清空标题/内容。
+     *
+     * 草稿在拉起解锁前已转入 [PhraseEditDraftHolder] 并清空字段；解锁取消/离开时由解锁页清理草稿，
+     * 因此这里无条件清空字段，不在后台保留草稿。
+     */
     override fun onStop() {
+        screenActive = false
         super.onStop()
         currentDialog?.dismiss()
         currentDialog = null
-        val locked = keyguardManager?.isKeyguardLocked == true
-        if (!awaitingUnlock || locked) {
-            clearSensitiveFields()
-        }
+        loadJob?.cancel()
+        loadJob = null
+        lockWatchJob?.cancel()
+        lockWatchJob = null
+        clearSensitiveFields()
     }
 
-    /** 销毁时清空字段、关闭对话框、注销接收器并结束 Activity 流程计数。 */
+    /** 销毁时清空字段/草稿、关闭对话框、取消协程、注销接收器并结束 Activity 流程计数。 */
     override fun onDestroy() {
         currentDialog?.dismiss()
         currentDialog = null
+        loadJob?.cancel()
+        loadJob = null
+        lockWatchJob?.cancel()
+        lockWatchJob = null
         clearSensitiveFields()
+        PhraseEditDraftHolder.clear()
         if (screenReceiverRegistered) {
             unregisterReceiver(screenOffReceiver)
             screenReceiverRegistered = false
@@ -215,13 +258,15 @@ class PhraseEditActivity : AppCompatActivity() {
     private fun disableSensitiveStateSaving() {
         binding.editTitle.saveEnabled = false
         binding.editTitle.freezesText = false
-        binding.editTitle.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
         binding.editContent.saveEnabled = false
         binding.editContent.freezesText = false
-        binding.editContent.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            binding.editTitle.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            binding.editContent.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        }
     }
 
-    /** 初始加载：初始化仓库/管理器、读取分组并按新增或编辑模式准备字段。 */
+    /** 初始加载：初始化仓库/管理器、读取分组并按新增或编辑模式准备字段；停止态不写 UI/不启动解锁。 */
     private suspend fun initialize() {
         try {
             val (repo, manager) = withContext(Dispatchers.IO) {
@@ -229,13 +274,16 @@ class PhraseEditActivity : AppCompatActivity() {
                 instance.ensureSeedGroups()
                 instance to PhraseVaultManager.getInstance(applicationContext)
             }
+            if (!screenActive) return
             repository = repo
             vaultManager = manager
             groups = withContext(Dispatchers.IO) { repo.groups().first() }
+            if (!screenActive) return
 
             val entryId = requestedEntryId
             if (entryId != null) {
                 val group = locateEntryGroup(entryId)
+                if (!screenActive) return
                 if (group == null) {
                     loading = false
                     showError(R.string.phrase_error_entry_not_found)
@@ -244,9 +292,11 @@ class PhraseEditActivity : AppCompatActivity() {
                 entryGroupId = group.id
                 selectedGroupId = group.id
                 if (group.encrypted && !manager.isUnlocked(group.id)) {
-                    // 编辑加密条目需要先解锁才能读取标题/内容。
+                    // 编辑加密条目需要先解锁才能读取标题/内容；此处无草稿，清理可能的旧草稿。
+                    PhraseEditDraftHolder.clear()
                     pendingLoadAfterUnlock = true
                     awaitingUnlock = true
+                    restartLockWatch()
                     launchUnlock(group.id)
                     return
                 }
@@ -259,12 +309,15 @@ class PhraseEditActivity : AppCompatActivity() {
                 loading = false
                 renderGroupSpinner(editing = false)
                 binding.saveButton.isEnabled = !groups.isEmpty()
+                restartLockWatch()
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            loading = false
-            showError(R.string.phrase_error_load)
+            if (screenActive) {
+                loading = false
+                showError(R.string.phrase_error_load)
+            }
         }
     }
 
@@ -290,10 +343,12 @@ class PhraseEditActivity : AppCompatActivity() {
      * @param group 条目所属分组。
      */
     private suspend fun loadEntry(entryId: Long, group: PhraseGroup) {
+        if (!screenActive) return
         try {
             val entry = withContext(Dispatchers.IO) {
                 vaultManager.entries(group.id).first().firstOrNull { it.id == entryId }
             }
+            if (!screenActive) return
             if (entry == null) {
                 loading = false
                 showError(R.string.phrase_error_entry_not_found)
@@ -305,17 +360,24 @@ class PhraseEditActivity : AppCompatActivity() {
             selectedGroupId = group.id
             renderGroupSpinner(editing = true)
             binding.saveButton.isEnabled = true
+            restartLockWatch()
         } catch (e: CancellationException) {
             throw e
         } catch (e: PhraseCryptoException) {
-            loading = false
-            showError(R.string.phrase_error_decrypt)
+            if (screenActive) {
+                loading = false
+                showError(R.string.phrase_error_decrypt)
+            }
         } catch (e: PhraseException) {
-            loading = false
-            showError(PhraseErrorMessages.stringRes(e.error))
+            if (screenActive) {
+                loading = false
+                showError(PhraseErrorMessages.stringRes(e.error))
+            }
         } catch (e: Throwable) {
-            loading = false
-            showError(R.string.phrase_error_load)
+            if (screenActive) {
+                loading = false
+                showError(R.string.phrase_error_load)
+            }
         }
     }
 
@@ -353,7 +415,10 @@ class PhraseEditActivity : AppCompatActivity() {
                 if (suppressSpinnerCallback || editing) return
                 val option = options.getOrNull(position) ?: return
                 when (option) {
-                    is PhraseGroupOption.Existing -> selectedGroupId = option.group.id
+                    is PhraseGroupOption.Existing -> {
+                        selectedGroupId = option.group.id
+                        restartLockWatch()
+                    }
                     PhraseGroupOption.NewPlainGroup -> showNewPlainGroupDialog(selectedGroupId)
                 }
             }
@@ -374,7 +439,9 @@ class PhraseEditActivity : AppCompatActivity() {
     private fun showNewPlainGroupDialog(previousGroupId: Long?) {
         val input = EditText(this).apply {
             hint = getString(R.string.phrase_new_group_hint)
-            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            }
             saveEnabled = false
             freezesText = false
             setSingleLine()
@@ -416,7 +483,7 @@ class PhraseEditActivity : AppCompatActivity() {
         }
         dialog.setOnDismissListener {
             if (currentDialog === dialog) currentDialog = null
-            if (!created && !isFinishing && !isDestroyed) {
+            if (!created && screenActive && !isFinishing && !isDestroyed) {
                 selectedGroupId = previousGroupId
                 renderGroupSpinner(editing = false)
             }
@@ -433,12 +500,14 @@ class PhraseEditActivity : AppCompatActivity() {
      */
     private suspend fun refreshGroupsAndSelect(groupId: Long?) {
         val loaded = withContext(Dispatchers.IO) { repository.groups().first() }
+        if (!screenActive) return
         groups = loaded
         selectedGroupId = groupId?.takeIf { id -> loaded.any { it.id == id } }
             ?: loaded.firstOrNull { !it.encrypted }?.id
             ?: loaded.firstOrNull()?.id
         renderGroupSpinner(editing = false)
         binding.saveButton.isEnabled = !loading && groups.isNotEmpty()
+        restartLockWatch()
     }
 
     /**
@@ -468,14 +537,31 @@ class PhraseEditActivity : AppCompatActivity() {
         clearError()
         when (PhraseEditPolicy.saveTarget(targetGroup, vaultManager.isUnlocked(targetGroup.id))) {
             is PhraseSaveTarget.RequiresUnlock -> {
-                pendingSaveAfterUnlock = true
-                awaitingUnlock = true
-                launchUnlock(targetGroup.id)
+                requestUnlockForSave(targetGroup.id, draft.title, draft.content)
             }
             is PhraseSaveTarget.Plain, is PhraseSaveTarget.Encrypted -> {
                 performSave(draft.title, draft.content, targetGroup)
             }
         }
+    }
+
+    /**
+     * 保存前需要解锁：把草稿转入 [PhraseEditDraftHolder] 并立即清空输入框，再拉起解锁页。
+     *
+     * 这样 Activity 停止/进入后台时字段中不保留明文；解锁成功由 [onUnlockResult] 取回草稿继续保存，
+     * 取消/离开/锁屏时草稿由解锁页与编辑页统一清理。
+     *
+     * @param groupId 目标加密分组 id。
+     * @param title 已校验标题。
+     * @param content 已校验内容。
+     */
+    private fun requestUnlockForSave(groupId: Long, title: String, content: String) {
+        PhraseEditDraftHolder.stash(title, content)
+        clearSensitiveFields()
+        pendingSaveAfterUnlock = true
+        awaitingUnlock = true
+        restartLockWatch()
+        launchUnlock(groupId)
     }
 
     /** 解析当前保存目标分组：编辑模式使用条目所属组，新增模式使用下拉选择。 */
@@ -521,31 +607,38 @@ class PhraseEditActivity : AppCompatActivity() {
                 throw e
             } catch (e: PhraseVaultException) {
                 if (e.error == PhraseVaultError.NOT_UNLOCKED) {
-                    pendingSaveAfterUnlock = true
-                    awaitingUnlock = true
-                    launchUnlock(group.id)
-                } else {
+                    // 校验后会话恰好过期：草稿转入临时持有器、清空字段并重新解锁后重试保存。
+                    // 停止态不得再次拉起解锁或写回明文，直接清理草稿，待用户返回后重新输入。
+                    if (screenActive) {
+                        requestUnlockForSave(group.id, title, content)
+                    } else {
+                        PhraseEditDraftHolder.clear()
+                        clearSensitiveFields()
+                    }
+                } else if (screenActive) {
                     showError(PhraseUnlockMessages.stringRes(PhraseUnlockMessages.fromVaultError(e.error)))
                 }
             } catch (e: PhraseException) {
-                showError(PhraseErrorMessages.stringRes(e.error))
+                if (screenActive) showError(PhraseErrorMessages.stringRes(e.error))
             } catch (e: PhraseCryptoException) {
-                showError(R.string.phrase_error_encrypt)
+                if (screenActive) showError(R.string.phrase_error_encrypt)
             } catch (e: Throwable) {
-                showError(R.string.phrase_error_save)
+                if (screenActive) showError(R.string.phrase_error_save)
             } finally {
                 saving = false
-                if (!isFinishing && !isDestroyed) {
+                if (screenActive && !isFinishing && !isDestroyed) {
                     binding.saveButton.isEnabled = !loading && !awaitingUnlock
                 }
             }
         }
     }
 
-    /** 保存成功：写入选中/待恢复分组（仅 id），清空字段并结束；不回传标题/内容。 */
+    /** 保存成功：清理解锁错误/草稿、写入选中/待恢复分组（仅 id）、清空字段并结束；不回传标题/内容。 */
     private fun onSaveSucceeded(groupId: Long) {
+        PhraseUiController.clearUnlockError()
         PhraseUiController.selectGroup(groupId)
         PhraseUiController.requestRestore(groupId, source)
+        PhraseEditDraftHolder.clear()
         clearSensitiveFields()
         setResult(Activity.RESULT_OK)
         finish()
@@ -562,7 +655,9 @@ class PhraseEditActivity : AppCompatActivity() {
     }
 
     /**
-     * 解锁页返回：成功则继续加载待编辑条目或重试保存；取消则提示并保留/结束页面。
+     * 解锁页返回：成功则加载待编辑条目或取回临时草稿重试保存；取消则清空草稿并提示/返回面板。
+     *
+     * 草稿只在解锁成功时从 [PhraseEditDraftHolder] 取回；取回后立即清空持有器。停止态不回填字段。
      *
      * @param resultCode 解锁页 `RESULT_OK` 表示会话已解锁。
      */
@@ -575,25 +670,41 @@ class PhraseEditActivity : AppCompatActivity() {
                 pendingLoadAfterUnlock = false
                 val entryId = requestedEntryId
                 val group = groups.firstOrNull { it.id == entryGroupId }
-                if (entryId != null && group != null) {
-                    lifecycleScope.launch { loadEntry(entryId, group) }
+                if (entryId != null && group != null && screenActive) {
+                    loadJob?.cancel()
+                    loadJob = lifecycleScope.launch {
+                        loadEntry(entryId, group)
+                        restartLockWatch()
+                    }
                     return
                 }
             }
             if (pendingSaveAfterUnlock) {
                 pendingSaveAfterUnlock = false
-                if (draftCleared) {
-                    // 等待解锁期间息屏/锁屏已清空草稿，不自动保存空字段。
+                val draft = PhraseEditDraftHolder.take()
+                if (draftCleared || draft == null) {
+                    // 等待解锁期间息屏/锁屏/离开已清理草稿，不自动保存空字段。
                     showError(R.string.phrase_error_unlock_required)
                     binding.saveButton.isEnabled = !loading
+                    restartLockWatch()
                     return
                 }
+                if (!screenActive) {
+                    // 停止态不向输入框回填明文；草稿已取出并在此丢弃。
+                    showError(R.string.phrase_error_unlock_required)
+                    return
+                }
+                binding.editTitle.setText(draft.title)
+                binding.editContent.setText(draft.content)
+                restartLockWatch()
                 onSaveClicked()
                 return
             }
         } else {
             pendingLoadAfterUnlock = false
             pendingSaveAfterUnlock = false
+            PhraseEditDraftHolder.clear()
+            clearSensitiveFields()
             if (loading && editingEntry && requestedEntryId != null) {
                 // 编辑加密条目但用户取消解锁：无法读取内容，提示后返回面板。
                 loading = false
@@ -603,7 +714,46 @@ class PhraseEditActivity : AppCompatActivity() {
             } else {
                 showError(R.string.phrase_error_unlock_required)
                 binding.saveButton.isEnabled = !loading
+                restartLockWatch()
             }
+        }
+    }
+
+    /**
+     * 启动/重启加密目标组的会话 TTL 监视：会话过期或外部锁定时立即清空输入字段并提示。
+     *
+     * 仅在页面 started、非等待解锁、初始加载完成且目标为已解锁加密组时运行；否则只取消旧监视。
+     */
+    private fun restartLockWatch() {
+        lockWatchJob?.cancel()
+        lockWatchJob = null
+        if (!screenActive || awaitingUnlock || loading || !::vaultManager.isInitialized) return
+        val group = resolveTargetGroup() ?: return
+        if (!group.encrypted || !vaultManager.isUnlocked(group.id)) return
+        val groupId = group.id
+        lockWatchJob = lifecycleScope.launch {
+            while (isActive) {
+                delay(LOCK_POLL_INTERVAL_MS)
+                if (!screenActive || awaitingUnlock) return@launch
+                vaultManager.sweepExpired()
+                if (!vaultManager.isUnlocked(groupId)) {
+                    onSessionLocked()
+                    return@launch
+                }
+            }
+        }
+    }
+
+    /** 加密会话在编辑期间过期/被锁定：清空字段与草稿、显示需重新解锁提示。 */
+    private fun onSessionLocked() {
+        // 由锁定监视协程调用，协程随后返回；不在此处 cancel 自身。
+        lockWatchJob = null
+        PhraseEditDraftHolder.clear()
+        clearSensitiveFields()
+        clearError()
+        showError(R.string.phrase_error_unlock_required)
+        if (!isFinishing && !isDestroyed) {
+            binding.saveButton.isEnabled = !loading
         }
     }
 
@@ -655,15 +805,16 @@ class PhraseEditActivity : AppCompatActivity() {
         binding.editContent.setText("")
     }
 
-    /** 注册屏幕关闭接收器（仅应用内非导出）；在 onDestroy 注销。 */
+    /**
+     * 注册屏幕关闭接收器；在 onDestroy 注销。
+     *
+     * 使用平台 registerReceiver（与 FcitxApplication 一致）：Manifest 移除了
+     * 动态接收器权限，ContextCompat 的不导出接收器分支在 API 23–32 会因缺少权限失败；
+     * ACTION_SCREEN_OFF 为系统保护广播。
+     */
     private fun registerScreenOffReceiver() {
         if (screenReceiverRegistered) return
-        ContextCompat.registerReceiver(
-            this,
-            screenOffReceiver,
-            IntentFilter(Intent.ACTION_SCREEN_OFF),
-            ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
+        registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
         screenReceiverRegistered = true
     }
 }

@@ -142,7 +142,7 @@ object PhraseSearchPolicy {
     fun filterEntries(entries: List<PhraseEntry>, rawQuery: String): List<PhraseEntry> {
         val query = normalizeQuery(rawQuery)
         if (query.isEmpty()) return emptyList()
-        return entries.filter { containsIgnoreAsciiCase(it.title, query) || containsIgnoreAsciiCase(it.content, query) }
+        return entries.filter { matches(it, query) }
     }
 
     /**

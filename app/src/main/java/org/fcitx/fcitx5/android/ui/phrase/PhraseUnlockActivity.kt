@@ -88,6 +88,9 @@ class PhraseUnlockActivity : FragmentActivity() {
     /** 是否已交付结果并结束；用于忽略取消提示后迟到的回调。 */
     private var resultDelivered: Boolean = false
 
+    /** 是否以解锁成功结束；仅成功时保留编辑页临时草稿供其取回，其余路径清理。 */
+    private var resultOk: Boolean = false
+
     /** 是否因跳转系统设置暂时离开，避免 onStop/onUserLeaveHint 直接结束页面。 */
     private var leavingForSettings: Boolean = false
 
@@ -187,35 +190,45 @@ class PhraseUnlockActivity : FragmentActivity() {
         }
     }
 
-    /** 进入前台时再次检查锁屏；锁屏状态下不发起认证。 */
+    /**
+     * 进入前台时再次检查锁屏；锁屏状态下不发起认证，保留设备锁屏错误面板。
+     *
+     * 不立即 finish，避免“设备已锁屏”提示在用户解锁设备后已消失；错误同时写入
+     * [PhraseUiController]（带 UI 消息）供面板展示。
+     */
     override fun onStart() {
         super.onStart()
         if (!resultDelivered && keyguardManager?.isKeyguardLocked == true) {
-            cancelPending()
-            finishWithRestore(
-                reportError = true,
-                error = PhraseVaultError.CANCELLED,
-                message = PhraseUnlockMessages.deviceLockedMessage(),
-            )
+            if (binding.unlockPanel.visibility == View.VISIBLE &&
+                currentErrorMessage == PhraseUnlockMessages.deviceLockedMessage()
+            ) {
+                return
+            }
+            showDeviceLockedPanel()
         }
     }
 
     /**
-     * 页面不可见：清空错误文案；未在认证中且不是跳转系统设置时取消 pending 并结束。
+     * 页面不可见：无错误面板时清空错误文案；未在认证中、无错误面板且不是跳转系统设置时
+     * 取消 pending 并结束（保留锁屏/错误提示面板，等待用户返回处理）。
      *
      * 认证进行中可能因系统生物识别/设备凭据界面而触发 onStop，此时保留 pending handle，
      * 由回调处理结果；用户主动离开由 [onUserLeaveHint] 处理，锁屏由屏幕关闭接收器处理。
      */
     override fun onStop() {
         super.onStop()
-        if (!leavingForSettings && ::binding.isInitialized) {
+        val panelVisible = ::binding.isInitialized && binding.unlockPanel.visibility == View.VISIBLE
+        if (!leavingForSettings && ::binding.isInitialized && !panelVisible) {
             binding.errorText.text = ""
         }
-        if (!authenticationInFlight && !resultDelivered && !leavingForSettings) {
+        // 错误面板可见时保留（设备锁屏/系统界面短暂 stop 后回来仍可看到提示）；用户主动离开由
+        // onUserLeaveHint 处理，锁屏由屏幕关闭接收器处理。
+        if (!authenticationInFlight && !resultDelivered && !leavingForSettings && !panelVisible) {
             cancelPending()
             finishWithRestore(
                 reportError = currentErrorForReport != null,
                 error = currentErrorForReport ?: PhraseVaultError.CANCELLED,
+                message = currentErrorMessage,
             )
         }
     }
@@ -231,12 +244,15 @@ class PhraseUnlockActivity : FragmentActivity() {
         cancelForLeaving()
     }
 
-    /** 销毁时清理接收器、一次性 handle/Cipher 与流程计数；不持久化任何密钥/明文。 */
+    /** 销毁时清理接收器、一次性 handle/Cipher、临时草稿（非成功路径）与流程计数；不持久化密钥/明文。 */
     override fun onDestroy() {
         suppressCallbacks = true
         if (screenReceiverRegistered) {
             unregisterReceiver(screenOffReceiver)
             screenReceiverRegistered = false
+        }
+        if (!resultOk) {
+            PhraseEditDraftHolder.clear()
         }
         if (!resultDelivered) {
             cancelPending(cancelPrompt = false)
@@ -277,11 +293,7 @@ class PhraseUnlockActivity : FragmentActivity() {
         PhraseUiController.clearUnlockError()
 
         if (keyguardManager?.isKeyguardLocked == true) {
-            finishWithRestore(
-                reportError = true,
-                error = PhraseVaultError.CANCELLED,
-                message = PhraseUnlockMessages.deviceLockedMessage(),
-            )
+            showDeviceLockedPanel()
             return
         }
 
@@ -299,6 +311,14 @@ class PhraseUnlockActivity : FragmentActivity() {
                             if (prepared is PhraseUnlockPrepare.Authenticate) {
                                 vaultManager.cancelUnlock(prepared.handle)
                             }
+                            return@launch
+                        }
+                        if (keyguardManager?.isKeyguardLocked == true) {
+                            // prepare 期间设备锁屏：取消一次性 handle，保留锁屏错误面板。
+                            if (prepared is PhraseUnlockPrepare.Authenticate) {
+                                vaultManager.cancelUnlock(prepared.handle)
+                            }
+                            showDeviceLockedPanel()
                             return@launch
                         }
                         when (prepared) {
@@ -392,11 +412,7 @@ class PhraseUnlockActivity : FragmentActivity() {
         }
         if (keyguardManager?.isKeyguardLocked == true) {
             cancelPending(cancelPrompt = false)
-            finishWithRestore(
-                reportError = true,
-                error = PhraseVaultError.CANCELLED,
-                message = PhraseUnlockMessages.deviceLockedMessage(),
-            )
+            showDeviceLockedPanel()
             return
         }
         lifecycleScope.launch {
@@ -469,28 +485,59 @@ class PhraseUnlockActivity : FragmentActivity() {
     }
 
     /**
-     * 写入解锁错误并展示错误面板；错误面板提供重试/系统设置/关闭，不自动结束（用户可操作）。
+     * 写入解锁错误并展示错误面板；错误面板按错误类型提供重试/系统设置/关闭，不自动结束。
+     *
+     * 不可恢复错误（密钥失效/状态不一致/密钥不可用/API 不支持/设备凭据需 API 30+）不显示“重试”，
+     * 仅允许关闭；设备锁屏保留面板并在用户解锁设备后可重试。
      *
      * @param error 稳定错误码。
+     * @param message 界面级消息；默认由 [PhraseUnlockMessages.fromVaultError] 映射。
      */
-    private fun reportAndShowError(error: PhraseVaultError) {
-        val message = PhraseUnlockMessages.fromVaultError(error)
+    private fun reportAndShowError(
+        error: PhraseVaultError,
+        message: PhraseUnlockMessage = PhraseUnlockMessages.fromVaultError(error),
+    ) {
         currentErrorMessage = message
         currentErrorForReport = error
-        PhraseUiController.reportUnlockError(groupId, error)
+        PhraseUiController.reportUnlockError(groupId, error, message)
+        showErrorPanel(message)
+    }
+
+    /**
+     * 展示错误面板并按消息类别控制按钮可见性。
+     *
+     * @param message 界面级消息。
+     */
+    private fun showErrorPanel(message: PhraseUnlockMessage) {
         binding.unlockPanel.visibility = View.VISIBLE
         binding.errorText.text = getString(PhraseUnlockMessages.stringRes(message))
         binding.settingsButton.visibility =
             if (PhraseUnlockMessages.canOpenSecuritySettings(message)) View.VISIBLE else View.GONE
-        binding.retryButton.visibility = View.VISIBLE
+        binding.retryButton.visibility =
+            if (PhraseUnlockMessages.canRetry(message)) View.VISIBLE else View.GONE
         binding.closeButton.visibility = View.VISIBLE
     }
 
-    /** 错误面板“关闭”：结束页面并恢复面板到该分组（错误已写入控制器）。 */
+    /**
+     * 设备锁屏：取消 pending/提示，保留“设备已锁屏”错误面板并写入控制器带 UI 消息的错误。
+     *
+     * 不立即 finish，避免提示在用户解锁设备前被清空；用户解锁后可点重试或关闭。
+     */
+    private fun showDeviceLockedPanel() {
+        if (resultDelivered) return
+        cancelPending()
+        reportAndShowError(
+            error = PhraseVaultError.CANCELLED,
+            message = PhraseUnlockMessages.deviceLockedMessage(),
+        )
+    }
+
+    /** 错误面板“关闭”：结束页面并恢复面板到该分组（错误与 UI 消息已写入控制器）。 */
     private fun finishFromErrorPanel() {
         finishWithRestore(
             reportError = currentErrorForReport != null,
             error = currentErrorForReport ?: PhraseVaultError.CANCELLED,
+            message = currentErrorMessage,
         )
     }
 
@@ -523,7 +570,8 @@ class PhraseUnlockActivity : FragmentActivity() {
         cancelPending(cancelPrompt = false)
         prompt?.cancelAuthentication()
         resultDelivered = true
-        PhraseUiController.reportUnlockError(groupId, cancelError)
+        PhraseEditDraftHolder.clear()
+        PhraseUiController.reportUnlockError(groupId, cancelError, currentErrorMessage)
         PhraseUiController.selectGroup(groupId)
         PhraseUiController.requestRestore(groupId, source)
         setResult(RESULT_CANCELED)
@@ -537,13 +585,19 @@ class PhraseUnlockActivity : FragmentActivity() {
     private fun cancelForLeaving() {
         if (resultDelivered) return
         val error = currentErrorForReport ?: PhraseVaultError.CANCELLED
+        val message = if (keyguardManager?.isKeyguardLocked == true) {
+            PhraseUnlockMessages.deviceLockedMessage()
+        } else {
+            currentErrorMessage
+        }
         suppressCallbacks = true
         authenticationInFlight = false
         val prompt = biometricPrompt
         biometricPrompt = null
         cancelPending(cancelPrompt = false)
         prompt?.cancelAuthentication()
-        finishWithRestore(reportError = true, error = error)
+        PhraseEditDraftHolder.clear()
+        finishWithRestore(reportError = true, error = error, message = message)
     }
 
     /**
@@ -554,6 +608,7 @@ class PhraseUnlockActivity : FragmentActivity() {
     private fun completeSuccess() {
         if (resultDelivered) return
         resultDelivered = true
+        resultOk = true
         authenticationInFlight = false
         pendingHandle = null
         pendingCipher = null
@@ -571,7 +626,7 @@ class PhraseUnlockActivity : FragmentActivity() {
      *
      * @param reportError 是否把 [error] 写入 [PhraseUiController] 供面板展示。
      * @param error 数据层错误码；[reportError] 为 true 时非空。
-     * @param message 仅用于本地界面状态；设备锁屏等 UI 级错误不改变数据层错误码。
+     * @param message 同时写入控制器的 UI 消息（例如设备锁屏），不改变数据层错误码。
      */
     private fun finishWithRestore(
         reportError: Boolean,
@@ -584,10 +639,11 @@ class PhraseUnlockActivity : FragmentActivity() {
             currentErrorMessage = message
         }
         if (reportError && error != null) {
-            PhraseUiController.reportUnlockError(groupId, error)
+            PhraseUiController.reportUnlockError(groupId, error, message ?: currentErrorMessage)
         }
         PhraseUiController.selectGroup(groupId)
         PhraseUiController.requestRestore(groupId, source)
+        PhraseEditDraftHolder.clear()
         cancelPending(cancelPrompt = true)
         setResult(RESULT_CANCELED)
         if (::binding.isInitialized) binding.errorText.text = ""
@@ -599,7 +655,7 @@ class PhraseUnlockActivity : FragmentActivity() {
      *
      * @param cancelPrompt true 时主动取消 BiometricPrompt（先抑制回调，避免重复结束）。
      */
-    private fun cancelPending(cancelPrompt: Boolean) {
+    private fun cancelPending(cancelPrompt: Boolean = true) {
         val handle = pendingHandle
         pendingHandle = null
         pendingCipher = null
@@ -612,15 +668,13 @@ class PhraseUnlockActivity : FragmentActivity() {
         biometricPrompt = null
     }
 
-    /** 注册屏幕关闭接收器（仅应用内非导出）；在 onDestroy 注销。 */
+    /** 注册屏幕关闭接收器（系统保护广播、非导出）；在 onDestroy 注销。 */
     private fun registerScreenOffReceiver() {
         if (screenReceiverRegistered) return
-        ContextCompat.registerReceiver(
-            this,
-            screenOffReceiver,
-            IntentFilter(Intent.ACTION_SCREEN_OFF),
-            ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
+        // 使用平台 registerReceiver（与 FcitxApplication 一致）：Manifest 移除了
+        // 动态接收器权限，ContextCompat 的不导出接收器分支在 API 23–32 会因缺少该权限而失败；
+        // ACTION_SCREEN_OFF 为系统保护广播。
+        registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
         screenReceiverRegistered = true
     }
 
@@ -639,18 +693,21 @@ class PhraseUnlockActivity : FragmentActivity() {
         } else {
             Settings.ACTION_SECURITY_SETTINGS
         }
-        try {
+        val started = try {
             startActivity(Intent(action))
+            true
         } catch (e: RuntimeException) {
-            leavingForSettings = false
             try {
                 startActivity(Intent(Settings.ACTION_SETTINGS))
+                true
             } catch (e2: RuntimeException) {
-                // 系统无设置入口时不崩溃、不降级；用户可关闭后重试。
-                binding.errorText.text = getString(
-                    R.string.phrase_unlock_error_internal
-                )
+                false
             }
+        }
+        if (!started) {
+            // 两个入口都不可用：恢复标志，保留错误面板与重试/关闭按钮。
+            leavingForSettings = false
+            binding.errorText.text = getString(R.string.phrase_unlock_error_internal)
         }
     }
 }

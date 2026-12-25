@@ -6,6 +6,7 @@ package org.fcitx.fcitx5.android.ui.phrase
 
 import android.app.Activity
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
@@ -25,6 +26,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.fcitx.fcitx5.android.R
@@ -43,7 +45,9 @@ import org.fcitx.fcitx5.android.input.phrase.summarizePhraseContent
  * - 已解锁加密组：`PhraseVaultManager.entries` 在内存解密后调用
  *   [PhraseSearchPolicy.filterEntries]，绝不把密文交给 LIKE；
  * - 锁定加密组：不产生搜索目标，展示锁定提示并提供真实解锁按钮（`PhraseUnlockActivity`）；
- * - 从管理页进入时可搜索所有未锁定分组；从面板进入只搜当前分组。
+ * - 从管理页进入时可搜索所有未锁定分组（锁定加密组被排除并在范围提示中注明）；从面板进入只搜当前分组；
+ * - 已解密结果受 60s 会话 TTL 保护：页面可见期间轮询 `sweepExpired`/`isUnlocked`，会话过期或
+ *   锁定时立即清空结果与子视图文本并显示锁定提示；`onStop` 清空查询词/结果。
  *
  * 结果点击：只把 `entryId`/`groupId` 写入 [PhraseUiController]（并登记待恢复分组），不把标题、
  * 内容、密文或密钥放入 Intent/结果 extra；正文由 Task 5 的目标绑定填充消费。
@@ -56,6 +60,9 @@ class PhraseSearchActivity : AppCompatActivity() {
     companion object {
         /** 输入防抖间隔（毫秒）；按钮/键盘搜索立即执行，不受此延迟影响。 */
         private const val SEARCH_DEBOUNCE_MS = 250L
+
+        /** 加密会话锁定/过期轮询间隔（毫秒）：过期后尽快清空已解密搜索结果。 */
+        private const val LOCK_POLL_INTERVAL_MS = 1_000L
 
         /** 无结果/提示类状态在结果区上方展示，不占据列表项。 */
         private const val NO_POSITION = -1
@@ -100,6 +107,9 @@ class PhraseSearchActivity : AppCompatActivity() {
     /** 搜索代次：取消后迟到的结果不渲染。 */
     private var searchGeneration: Long = 0L
 
+    /** 加密会话锁定轮询协程。 */
+    private var lockWatchJob: Job? = null
+
     /** 是否仍在初始化（禁用搜索）。 */
     private var loading: Boolean = true
 
@@ -139,7 +149,9 @@ class PhraseSearchActivity : AppCompatActivity() {
 
         binding.searchInput.saveEnabled = false
         binding.searchInput.freezesText = false
-        binding.searchInput.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            binding.searchInput.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        }
         binding.searchInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -185,6 +197,7 @@ class PhraseSearchActivity : AppCompatActivity() {
         searchJob?.cancel()
         searchJob = null
         searchGeneration += 1
+        stopLockWatch()
         clearResults()
         binding.searchInput.setText("")
         hideStatus()
@@ -196,6 +209,7 @@ class PhraseSearchActivity : AppCompatActivity() {
     override fun onDestroy() {
         searchJob?.cancel()
         searchJob = null
+        stopLockWatch()
         clearResults()
         if (flowRegistered) {
             PhraseUiController.endActivityFlow()
@@ -248,6 +262,7 @@ class PhraseSearchActivity : AppCompatActivity() {
         val query = PhraseSearchPolicy.normalizeQuery(binding.searchInput.text?.toString().orEmpty())
         updateScopeText()
         if (query.isEmpty()) {
+            stopLockWatch()
             clearResults()
             unlockGroupId = null
             binding.unlockButton.visibility = View.GONE
@@ -263,6 +278,7 @@ class PhraseSearchActivity : AppCompatActivity() {
             rawQuery = query,
         )
         if (targets.isEmpty()) {
+            stopLockWatch()
             clearResults()
             showLockedOrEmptyStatus()
             return
@@ -272,8 +288,9 @@ class PhraseSearchActivity : AppCompatActivity() {
         binding.unlockButton.visibility = View.GONE
         showStatus(R.string.phrase_search_loading)
         try {
-            val loaded = withContext(Dispatchers.IO) {
+            val outcome = withContext(Dispatchers.IO) {
                 val collected = mutableListOf<SearchResult>()
+                val protected = mutableSetOf<Long>()
                 for (target in targets) {
                     when (target) {
                         is PhraseSearchPolicy.SearchTarget.Plain -> {
@@ -290,6 +307,7 @@ class PhraseSearchActivity : AppCompatActivity() {
                         is PhraseSearchPolicy.SearchTarget.EncryptedInMemory -> {
                             val entries = manager.entries(target.groupId).first()
                             PhraseSearchPolicy.filterEntries(entries, target.query).forEach { entry ->
+                                protected += target.groupId
                                 collected += SearchResult(
                                     entryId = entry.id,
                                     groupId = entry.groupId,
@@ -301,24 +319,63 @@ class PhraseSearchActivity : AppCompatActivity() {
                         }
                     }
                 }
-                collected
+                collected to protected
             }
             if (generation != searchGeneration) return
+            val loaded = outcome.first
             if (loaded.isEmpty()) {
+                stopLockWatch()
                 clearResults()
                 showStatus(R.string.phrase_search_no_results)
             } else {
                 results = loaded
                 resultAdapter.replace(loaded)
                 hideStatus()
+                startLockWatch(outcome.second)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             if (generation != searchGeneration) return
+            stopLockWatch()
             clearResults()
             showStatus(R.string.phrase_search_error)
         }
+    }
+
+    /**
+     * 启动已解密结果的会话 TTL 监视：任一结果所属加密组过期/锁定时立即清空结果与子视图文本。
+     *
+     * @param groupIds 当前结果涉及的加密分组 id；为空时只停止旧监视。
+     */
+    private fun startLockWatch(groupIds: Set<Long>) {
+        lockWatchJob?.cancel()
+        lockWatchJob = null
+        if (groupIds.isEmpty()) return
+        lockWatchJob = lifecycleScope.launch {
+            while (isActive) {
+                delay(LOCK_POLL_INTERVAL_MS)
+                vaultManager.sweepExpired()
+                val lockedId = groupIds.firstOrNull { !vaultManager.isUnlocked(it) }
+                if (lockedId != null) {
+                    clearResults()
+                    val group = groups.firstOrNull { it.id == lockedId }
+                    if (group != null) {
+                        unlockGroupId = group.id
+                        binding.unlockButton.visibility = View.VISIBLE
+                    }
+                    showStatus(R.string.phrase_search_locked)
+                    lockWatchJob = null
+                    return@launch
+                }
+            }
+        }
+    }
+
+    /** 停止会话锁定轮询。 */
+    private fun stopLockWatch() {
+        lockWatchJob?.cancel()
+        lockWatchJob = null
     }
 
     /** 目标为空时展示锁定/空分组/无结果状态，并仅在存在锁定加密组时显示解锁按钮。 */
@@ -401,16 +458,28 @@ class PhraseSearchActivity : AppCompatActivity() {
         PhraseUiController.offerSelection(result.entryId, result.groupId)
         PhraseUiController.requestRestore(result.groupId, source)
         screenActive = false
+        stopLockWatch()
         clearResults()
         binding.searchInput.setText("")
         setResult(Activity.RESULT_OK)
         finish()
     }
 
-    /** 更新搜索范围提示（当前分组名或“所有未锁定分组”）。 */
+    /**
+     * 更新搜索范围提示（当前分组名或“所有未锁定分组”）。
+     *
+     * 所有未锁定分组范围下，若加密组处于锁定态则在范围提示中明确注明其未参与搜索。
+     */
     private fun updateScopeText() {
         if (searchAllGroups) {
-            binding.scopeText.text = getString(R.string.phrase_search_scope_all)
+            val hasLockedEncrypted = groups.any { it.encrypted && !vaultManager.isUnlocked(it.id) }
+            binding.scopeText.text = getString(
+                if (hasLockedEncrypted) {
+                    R.string.phrase_search_scope_all_locked
+                } else {
+                    R.string.phrase_search_scope_all
+                }
+            )
             return
         }
         val group = groups.firstOrNull { it.id == currentGroupId }
@@ -421,9 +490,22 @@ class PhraseSearchActivity : AppCompatActivity() {
         }
     }
 
-    /** 清空结果列表与适配器引用，立即释放已解密的标题/摘要。 */
+    /**
+     * 同步清空结果列表、ListView 子视图文本与适配器引用，立即释放已解密的标题/摘要。
+     *
+     * 不负责取消 [lockWatchJob]（调用方按需 [stopLockWatch]），避免监视协程清理自身。
+     */
     private fun clearResults() {
         results = emptyList()
+        if (::binding.isInitialized) {
+            val list = binding.resultsList
+            for (index in 0 until list.childCount) {
+                val child = list.getChildAt(index)
+                child.findViewById<TextView>(R.id.result_title).text = ""
+                child.findViewById<TextView>(R.id.result_summary).text = ""
+                child.findViewById<TextView>(R.id.result_group).text = ""
+            }
+        }
         resultAdapter.replace(emptyList())
     }
 

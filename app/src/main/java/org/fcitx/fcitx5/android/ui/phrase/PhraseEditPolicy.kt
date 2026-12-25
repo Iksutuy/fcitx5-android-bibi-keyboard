@@ -185,13 +185,4 @@ object PhraseEditPolicy {
             else -> PhraseSaveTarget.RequiresUnlock(group.id)
         }
 
-    /**
-     * 保存前是否需要先拉起解锁认证。
-     *
-     * @param group 目标分组。
-     * @param isUnlocked 加密分组会话是否仍解锁。
-     * @return 仅加密组且未解锁时返回 true。
-     */
-    fun requiresUnlockForSave(group: PhraseGroup, isUnlocked: Boolean): Boolean =
-        saveTarget(group, isUnlocked) is PhraseSaveTarget.RequiresUnlock
 }

@@ -69,9 +69,9 @@ class PhraseUiControllerTest {
     /** 待恢复请求允许未知分组（新增后清空选择等场景），仍保持一次性语义。 */
     @Test
     fun `restore request supports null group`() {
-        PhraseUiController.requestRestore(null, PhraseActivitySource.EDIT)
+        PhraseUiController.requestRestore(null, PhraseActivitySource.SEARCH)
         assertEquals(
-            PhraseRestoreRequest(null, PhraseActivitySource.EDIT),
+            PhraseRestoreRequest(null, PhraseActivitySource.SEARCH),
             PhraseUiController.consumeRestore(),
         )
         assertNull(PhraseUiController.consumeRestore())
@@ -96,6 +96,16 @@ class PhraseUiControllerTest {
         )
         assertNull(PhraseUiController.consumeUnlockError())
 
+        PhraseUiController.reportUnlockError(
+            3L,
+            PhraseVaultError.CANCELLED,
+            PhraseUnlockMessage.DEVICE_LOCKED,
+        )
+        assertEquals(
+            PhraseUnlockError(3L, PhraseVaultError.CANCELLED, PhraseUnlockMessage.DEVICE_LOCKED),
+            PhraseUiController.consumeUnlockError(),
+        )
+
         PhraseUiController.reportUnlockError(1L, PhraseVaultError.CANCELLED)
         PhraseUiController.clearUnlockError()
         assertNull(PhraseUiController.consumeUnlockError())
@@ -110,6 +120,7 @@ class PhraseUiControllerTest {
         PhraseUiController.reportUnlockError(1L, PhraseVaultError.CANCELLED)
         PhraseUiController.beginActivityFlow()
         PhraseUiController.clearForTest()
+        PhraseEditDraftHolder.clearForTest()
         assertNull(PhraseUiController.selectedGroupId())
         assertNull(PhraseUiController.consumeRestore())
         assertNull(PhraseUiController.consumeSelection())

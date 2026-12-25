@@ -36,8 +36,8 @@ object PhraseErrorMessages {
         PhraseError.GroupNotPlain -> R.string.phrase_error_group_not_plain
         PhraseError.GroupNotEncrypted -> R.string.phrase_error_group_not_encrypted
         PhraseError.EntryNotFound -> R.string.phrase_error_entry_not_found
-        PhraseError.EntryNotPlain,
-        PhraseError.EntryNotEncrypted,
+        PhraseError.EntryNotPlain -> R.string.phrase_error_entry_not_plain
+        PhraseError.EntryNotEncrypted -> R.string.phrase_error_entry_not_encrypted
         PhraseError.InvalidUid,
         PhraseError.InvalidPayload,
         PhraseError.InvalidNonce,

@@ -57,6 +57,20 @@ class PhraseActivityWiringTest {
             assertTrue("$name must end activity flow guard", source.contains("endActivityFlow"))
             assertTrue("$name must not put title/content in Intent extras", !source.contains("EXTRA_TITLE") && !source.contains("EXTRA_CONTENT"))
         }
+        // Manifest 移除了 DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION：不得使用 ContextCompat.RECEIVER_NOT_EXPORTED。
+        listOf("PhraseEditActivity", "PhraseUnlockActivity").forEach { name ->
+            val source = activitySource(name)
+            assertFalse("$name must use platform registerReceiver", source.contains("RECEIVER_NOT_EXPORTED"))
+            assertTrue("$name must register ACTION_SCREEN_OFF", source.contains("registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))"))
+        }
+        // importantForAutofill setter 仅 API 26+ 可用，程序化设置必须带版本守卫。
+        listOf("PhraseEditActivity", "PhraseSearchActivity", "PhraseManageActivity").forEach { name ->
+            val source = activitySource(name)
+            assertTrue(
+                "$name must guard importantForAutofill with API 26 check",
+                source.contains("Build.VERSION.SDK_INT >= Build.VERSION_CODES.O"),
+            )
+        }
     }
 
     /** 编辑页禁用输入框状态保存，且 onStop/onDestroy 清空字段，不读取/保存状态中的明文。 */
@@ -92,6 +106,33 @@ class PhraseActivityWiringTest {
         assertTrue(source.contains("onUserLeaveHint"))
         assertFalse("unlock must not use ComponentActivity directly", source.contains(": ComponentActivity()"))
         assertFalse("unlock must not downgrade", source.contains("startActivity(Intent(Intent.ACTION_VIEW"))
+    }
+
+    /** 搜索/编辑具备 60s 会话 TTL 监视；编辑草稿经临时持有器清理；解锁页支持不可恢复错误不可重试。 */
+    @Test
+    fun `lock watchers draft holder and retry policy are wired`() {
+        val search = activitySource("PhraseSearchActivity")
+        assertTrue(search.contains("LOCK_POLL_INTERVAL_MS"))
+        assertTrue(search.contains("sweepExpired()"))
+        assertTrue(search.contains("startLockWatch("))
+        assertTrue(search.contains("clearResults()"))
+        assertTrue(search.contains("phrase_search_scope_all_locked"))
+        val edit = activitySource("PhraseEditActivity")
+        assertTrue(edit.contains("LOCK_POLL_INTERVAL_MS"))
+        assertTrue(edit.contains("sweepExpired()"))
+        assertTrue(edit.contains("restartLockWatch("))
+        assertTrue(edit.contains("PhraseEditDraftHolder"))
+        assertTrue(edit.contains("PhraseEditDraftHolder.take()"))
+        val unlock = activitySource("PhraseUnlockActivity")
+        assertTrue(unlock.contains("PhraseEditDraftHolder.clear()"))
+        assertTrue(unlock.contains("PhraseUnlockMessages.canRetry"))
+        assertTrue(unlock.contains("showDeviceLockedPanel"))
+        assertFalse(unlock.contains("PhraseUnlockMessages.isAuthenticationFailure"))
+        val manage = activitySource("PhraseManageActivity")
+        assertTrue(manage.contains("clearEntries()"))
+        assertTrue(manage.contains("activeDialog?.dismiss()"))
+        assertTrue(manage.contains("getGroupSecret"))
+        assertTrue(manage.contains("isKeyHardwareBacked"))
     }
 
     /** 搜索结果只写 id，不把标题/内容/明文写入 Intent 或结果 extra。 */
@@ -199,6 +240,7 @@ class PhraseActivityWiringTest {
         val body = source.substring(start, end)
         assertTrue(body.contains("PhraseUiController.isActivityFlowActive()"))
         assertTrue(body.contains("PhraseUiController.peekRestore()"))
+        assertTrue(body.contains("dismissActiveDialog()"))
         assertTrue(body.contains("manager.cancelUnlock()"))
         assertTrue(body.contains("manager.lockAll()"))
         val guardIndex = body.indexOf("internalFlowActive")
@@ -218,11 +260,28 @@ class PhraseActivityWiringTest {
             "item_phrase_manage_group.xml",
             "item_phrase_manage_entry.xml",
         )
+        val activityLayouts = listOf(
+            "activity_phrase_edit.xml",
+            "activity_phrase_search.xml",
+            "activity_phrase_manage.xml",
+            "activity_phrase_unlock.xml",
+        )
         val hardcoded = Regex("android:(text|hint|contentDescription)=\"(?!@string/)[^\"]+\"")
         layouts.forEach { name ->
             val text = repoText("app/src/main/res/layout/$name")
             assertFalse("$name contains hardcoded user-visible text", hardcoded.containsMatchIn(text))
-            assertTrue("$name must reference at least one string resource", text.contains("@string/"))
+            if (name in activityLayouts) {
+                assertTrue("$name must reference at least one string resource", text.contains("@string/"))
+            }
+        }
+        // 列表项布局由适配器运行时设置文本（标题/摘要为运行时数据）；断言其包含真实可复用 id 控件。
+        listOf(
+            "item_phrase_search_result.xml",
+            "item_phrase_manage_group.xml",
+            "item_phrase_manage_entry.xml",
+        ).forEach { name ->
+            val text = repoText("app/src/main/res/layout/$name")
+            assertTrue("$name must contain runtime-bound TextView ids", text.contains("@+id/"))
         }
     }
 

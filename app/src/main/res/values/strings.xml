@@ -441,6 +441,7 @@
     <string name="phrase_search_loading">Searching…</string>
     <string name="phrase_search_scope_group">Searching: %1$s</string>
     <string name="phrase_search_scope_all">Searching: all unlocked groups</string>
+    <string name="phrase_search_scope_all_locked">Searching: all unlocked groups (encrypted group is locked)</string>
     <string name="phrase_search_no_results">No matching phrases</string>
     <string name="phrase_search_locked">This group is locked. Unlock it to search.</string>
     <string name="phrase_search_all_locked">No searchable groups. Unlock the encrypted group first.</string>

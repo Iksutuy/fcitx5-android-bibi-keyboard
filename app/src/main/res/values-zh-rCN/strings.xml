@@ -441,6 +441,7 @@
     <string name="phrase_search_loading">正在搜索…</string>
     <string name="phrase_search_scope_group">搜索范围：%1$s</string>
     <string name="phrase_search_scope_all">搜索范围：所有未锁定分组</string>
+    <string name="phrase_search_scope_all_locked">搜索范围：所有未锁定分组（加密分组已锁定）</string>
     <string name="phrase_search_no_results">没有匹配的常用语</string>
     <string name="phrase_search_locked">该分组已锁定，解锁后可搜索。</string>
     <string name="phrase_search_all_locked">没有可搜索的分组，请先解锁加密分组。</string>
