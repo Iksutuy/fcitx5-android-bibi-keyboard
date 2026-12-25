@@ -15,7 +15,6 @@ import android.security.keystore.UserNotAuthenticatedException
 import androidx.biometric.BiometricManager
 import java.io.IOException
 import java.security.GeneralSecurityException
-import java.security.ProviderException
 import java.security.UnrecoverableKeyException
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
@@ -78,9 +77,11 @@ class AndroidPhraseKeyProvider(context: Context) : PhraseKeyProvider {
      * 读取失败在 create 路径映射为 [PhraseKeyError.KEY_CREATION_FAILED]，不会误报为“密钥失效”。
      *
      * OEM 兼容：部分小米/OPPO 设备的 Keymaster 会拒绝 `setInvalidatedByBiometricEnrollment(true)`
-     * 并抛出 `ProviderException`。首次生成失败时仅对该异常做一次降级重试（false）；成功生成的
-     * KEK 仍是 AES-256-GCM、auth-per-use、强生物/设备凭据，但该设备上新增/删除生物识别不会自动
-     * 失效 KEK（安全残余，必须在真机验收记录中标注）。重试仍失败则 fail-closed，不删除/覆盖旧 alias。
+     * 并抛出 `ProviderException`。Android Keystore 会把多种 KeyStoreException 包装为该异常，无法
+     * 仅按类型区分根因；因此明确接受：仅 API 24+ 对任意 `ProviderException` 做一次降级重试（false），
+     * API 23 不重试。成功生成的 KEK 仍是 AES-256-GCM、auth-per-use、强生物/设备凭据，但该设备上
+     * 新增/删除生物识别不会自动失效 KEK（已记录安全残余；验收记录见 docs/research 验收文档）。
+     * 重试仍失败则 fail-closed，不删除既有 alias；alias 存在时不会进入生成路径。
      *
      * @return Android Keystore 中的 AES-256 KEK 引用。
      * @throws PhraseKeyException [PhraseKeyError.KEY_UNAVAILABLE] 旧 KEK 不兼容/Alias 类型异常；
@@ -97,13 +98,10 @@ class AndroidPhraseKeyProvider(context: Context) : PhraseKeyProvider {
                 }
                 return existing
             }
-            return try {
-                generateKey(invalidateOnBiometricEnrollment = true)
-            } catch (e: ProviderException) {
-                // 某些 OEM Keymaster 拒绝显式 true 的失效标志；仅对此异常降级重试一次。
-                if (!PhraseKeygenFallbackPolicy.shouldRetryWithoutBiometricInvalidation(e)) throw e
-                generateKey(invalidateOnBiometricEnrollment = false)
-            }
+            return PhraseKeygenFallbackPolicy.generateWithFallback(
+                supportsBiometricInvalidation = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N,
+                generate = { invalidate -> generateKey(invalidate) },
+            )
         } catch (e: PhraseKeyException) {
             throw e
         } catch (e: UnrecoverableKeyException) {
