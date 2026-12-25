@@ -338,6 +338,9 @@ jobs:
           fi
           echo "Room schema export matches committed app/schemas."
 
+      - name: Compile Android instrumented tests
+        run: ./gradlew :app:compileDebugAndroidTestKotlin --no-daemon --console=plain
+
       - name: Upload unit test reports
         if: always()
         uses: actions/upload-artifact@v4

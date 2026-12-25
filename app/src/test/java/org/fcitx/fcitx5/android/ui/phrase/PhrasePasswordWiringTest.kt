@@ -260,7 +260,12 @@ class PhrasePasswordWiringTest {
         )
         assertTrue("manager must guard canceled password ops with ensureActive", managerSource.contains("ensureActive"))
         val ci = repoText(".github/workflows/ci.yml")
-        listOf("room-schemas", "Verify Room schema export is committed", "git status --porcelain -- app/schemas/")
+        listOf(
+            "room-schemas",
+            "Verify Room schema export is committed",
+            "git status --porcelain -- app/schemas/",
+            "compileDebugAndroidTestKotlin",
+        )
             .forEach { token ->
                 assertTrue("CI must upload/verify KSP-generated Room schema: `$token`", ci.contains(token))
             }
