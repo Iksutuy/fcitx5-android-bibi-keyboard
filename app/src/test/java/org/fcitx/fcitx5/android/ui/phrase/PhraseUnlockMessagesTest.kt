@@ -113,6 +113,10 @@ class PhraseUnlockMessagesTest {
             PhraseUnlockMessages.fromVaultError(PhraseVaultError.PASSWORD_CONTAINS_WHITESPACE),
         )
         assertEquals(
+            PhraseUnlockMessage.PASSWORD_INVALID_CHARACTER,
+            PhraseUnlockMessages.fromVaultError(PhraseVaultError.PASSWORD_INVALID_CHARACTER),
+        )
+        assertEquals(
             PhraseUnlockMessage.PASSWORD_COOLDOWN,
             PhraseUnlockMessages.fromVaultError(PhraseVaultError.PASSWORD_COOLDOWN),
         )
@@ -174,6 +178,7 @@ class PhraseUnlockMessagesTest {
             PhraseUnlockMessage.PASSWORD_TOO_SHORT,
             PhraseUnlockMessage.PASSWORD_TOO_LONG,
             PhraseUnlockMessage.PASSWORD_CONTAINS_WHITESPACE,
+            PhraseUnlockMessage.PASSWORD_INVALID_CHARACTER,
             PhraseUnlockMessage.PASSWORD_COOLDOWN,
             PhraseUnlockMessage.PASSWORD_SETUP_REQUIRES_FINGERPRINT,
         ).forEach { message ->

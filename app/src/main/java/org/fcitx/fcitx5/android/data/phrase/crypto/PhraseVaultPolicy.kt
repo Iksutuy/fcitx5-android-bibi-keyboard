@@ -164,6 +164,9 @@ enum class PhraseVaultError {
     /** 备用密码包含空白字符。 */
     PASSWORD_CONTAINS_WHITESPACE,
 
+    /** 备用密码包含未配对的 Unicode 代理项（非法字符）。 */
+    PASSWORD_INVALID_CHARACTER,
+
     /** 错误密码尝试次数过多，当前处于冷却期；可稍后重试。 */
     PASSWORD_COOLDOWN,
 

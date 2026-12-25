@@ -6,6 +6,7 @@ package org.fcitx.fcitx5.android.data.phrase.crypto
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -13,8 +14,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withContext
 import org.fcitx.fcitx5.android.data.phrase.PhraseEntry
 import org.fcitx.fcitx5.android.data.phrase.PhraseError
 import org.fcitx.fcitx5.android.data.phrase.PhraseException
@@ -1343,6 +1346,99 @@ class PhraseVaultManagerTest {
         assertEquals("标题", manager.entries(1L).first().single().title)
     }
 
+    /**
+     * KDF 完成后取消（重读元数据 gate 中取消）：不得提交会话或累计失败次数。
+     */
+    @Test
+    fun cancelAfterPasswordKdfPreventsSessionCommit() = runBlocking {
+        repository.addEncryptedGroup(1L)
+        initializeWithPassword(1L, "1234")
+        manager.lock(1L)
+        val enteredGate = CompletableDeferred<Unit>()
+        val releaseGate = CompletableDeferred<Unit>()
+        var calls = 0
+        repository.getGroupSecretGate = {
+            calls++
+            if (calls == 2) {
+                // NonCancellable 让 job.cancel() 不提前打断 gate，确保取消发生在 KDF 后、提交前窗口。
+                withContext(NonCancellable) {
+                    enteredGate.complete(Unit)
+                    releaseGate.await()
+                }
+            }
+        }
+        val job = launch(Dispatchers.Default) {
+            runCatching { manager.unlockWithPassword(1L, "1234".toCharArray()) }
+        }
+        enteredGate.await()
+        job.cancel()
+        releaseGate.complete(Unit)
+        job.join()
+        repository.getGroupSecretGate = null
+
+        assertFalse(manager.isUnlocked(1L))
+        assertNull(vault.get(1L))
+        assertEquals(2, calls)
+        assertEquals(0, manager.passwordThrottleState(1L).failedAttempts)
+    }
+
+    /**
+     * 纯密码初始化写库后取消（initializePasswordWrap gate 中取消）：不得提交会话；密码包装可保留，
+     * 之后仍可用该密码解锁。
+     */
+    @Test
+    fun cancelAfterInitializePasswordWritePreventsSessionCommit() = runBlocking {
+        repository.addEncryptedGroup(1L)
+        val enteredGate = CompletableDeferred<Unit>()
+        val releaseGate = CompletableDeferred<Unit>()
+        repository.afterInitializePasswordWrapGate = {
+            withContext(NonCancellable) {
+                enteredGate.complete(Unit)
+                releaseGate.await()
+            }
+        }
+        val job = launch(Dispatchers.Default) {
+            runCatching { manager.initializeWithPassword(1L, "1234".toCharArray()) }
+        }
+        enteredGate.await()
+        job.cancel()
+        releaseGate.complete(Unit)
+        job.join()
+        repository.afterInitializePasswordWrapGate = null
+
+        assertFalse(manager.isUnlocked(1L))
+        assertNull(vault.get(1L))
+        assertNotNull(repository.getGroupSecret(1L).passwordWrap)
+
+        unlockWithPassword(1L, "1234")
+        assertTrue(manager.isUnlocked(1L))
+    }
+
+    /**
+     * 节流重置边界：指纹解锁成功、设置/修改密码、移除密码都不清零错误次数；仅成功密码解锁清零。
+     */
+    @Test
+    fun fingerprintUnlockAndPasswordManagementDoNotResetPasswordThrottle() = runBlocking {
+        repository.addEncryptedGroup(1L)
+        unlock(1L)
+        manager.addEncryptedEntry(1L, "标题", "内容")
+        manager.setPasswordFallback(1L, "1234".toCharArray())
+        manager.lock(1L)
+        repeat(2) {
+            unlockWithPasswordExpecting(PhraseVaultError.WRONG_PASSWORD, "0000")
+        }
+        assertEquals(2, manager.passwordThrottleState(1L).failedAttempts)
+
+        unlock(1L)
+        assertEquals(2, manager.passwordThrottleState(1L).failedAttempts)
+
+        manager.setPasswordFallback(1L, "5678".toCharArray())
+        assertEquals(2, manager.passwordThrottleState(1L).failedAttempts)
+
+        manager.clearPasswordFallback(1L)
+        assertEquals(2, manager.passwordThrottleState(1L).failedAttempts)
+    }
+
     /** 密码包装状态机：空组、指纹组、双包装与纯密码组状态准确；无包装条目组 fail-closed。 */
     @Test
     fun passwordFallbackStateTransitions() = runBlocking {
@@ -1466,6 +1562,10 @@ private class FakePhraseRepository(
     /** 测试注入的“savePasswordWrap 已写入后”挂起 gate；用于制造密码包装写库后的锁定竞态。 */
     @Volatile
     var afterSavePasswordWrapGate: (suspend () -> Unit)? = null
+
+    /** 测试注入的“initializePasswordWrap 已写入后”挂起 gate；用于制造写库后取消/锁定竞态。 */
+    @Volatile
+    var afterInitializePasswordWrapGate: (suspend () -> Unit)? = null
 
     /**
      * 添加一个加密分组。
@@ -1701,6 +1801,7 @@ private class FakePhraseRepository(
             )
             initializePasswordWrapCalls.incrementAndGet()
         }
+        afterInitializePasswordWrapGate?.invoke()
     }
 
     /** 设置/修改密码包装：不改变共享 keyVersion；允许指纹包装组或纯密码组。 */

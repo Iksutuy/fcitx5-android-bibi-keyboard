@@ -522,6 +522,7 @@
     <string name="phrase_unlock_error_password_too_short">密码至少需要 4 个字符。</string>
     <string name="phrase_unlock_error_password_too_long">密码不能超过 64 个字符。</string>
     <string name="phrase_unlock_error_password_contains_whitespace">密码不能包含空白字符。</string>
+    <string name="phrase_unlock_error_password_invalid_character">密码包含非法字符。</string>
     <string name="phrase_unlock_error_password_cooldown">尝试次数过多，请稍后重试。</string>
     <string name="phrase_unlock_error_password_not_configured">此加密分组尚未设置备用密码。</string>
     <!-- Monica 密码桥 -->

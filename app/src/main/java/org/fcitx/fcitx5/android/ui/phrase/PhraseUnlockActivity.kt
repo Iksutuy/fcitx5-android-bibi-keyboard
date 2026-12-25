@@ -272,6 +272,21 @@ class PhraseUnlockActivity : FragmentActivity() {
     }
 
     /**
+     * 暂停（屏幕关闭、系统覆盖层、切后台前）：密码面板可见时清空输入、取消在途任务并锁定分组，
+     * 避免 KDF/写库后仍提交会话或密码残留；返回前台后需重新输入。
+     */
+    override fun onPause() {
+        if (passwordMode != null) {
+            clearPasswordInputs()
+            cancelPasswordJobs()
+            if (::binding.isInitialized) {
+                binding.passwordSubmitButton.isEnabled = true
+            }
+        }
+        super.onPause()
+    }
+
+    /**
      * 页面不可见：无错误面板时清空错误文案；未在认证中、无错误面板且不是跳转系统设置时
      * 取消 pending 并结束（保留锁屏/错误提示面板，等待用户返回处理）。
      *
@@ -338,7 +353,7 @@ class PhraseUnlockActivity : FragmentActivity() {
         }
         passwordStateJob?.cancel()
         passwordStateJob = null
-        cancelPasswordJobs()
+        cancelPasswordJobs(lockGroup = !resultDelivered)
         clearPasswordInputs()
         pendingHandle = null
         pendingCipher = null
@@ -697,8 +712,19 @@ class PhraseUnlockActivity : FragmentActivity() {
         binding.passwordConfirmInput.setText("")
     }
 
-    /** 取消在途密码解锁/初始化与冷却倒计时。 */
-    private fun cancelPasswordJobs() {
+    /**
+     * 取消在途密码解锁/初始化与冷却倒计时，并默认立即锁定当前分组。
+     *
+     * 解锁/初始化在 KDF 或写库后可能仍会继续执行到提交点，取消协程本身不足以保证不提交会话；
+     * 调用 `vaultManager.lock(groupId)` 递增锁定纪元并清空 pending/会话，使管理器在提交前
+     * fail-closed（STATE_CHANGED），同时管理器自身也有 `ensureActive()` 兜底。
+     *
+     * @param lockGroup 是否锁定分组；仅成功路径销毁清理时传 false，避免锁掉刚解锁的会话。
+     */
+    private fun cancelPasswordJobs(lockGroup: Boolean = true) {
+        if (lockGroup && groupId > 0L) {
+            vaultManager.lock(groupId)
+        }
         passwordJob?.cancel()
         passwordJob = null
         passwordCooldownJob?.cancel()
@@ -762,8 +788,8 @@ class PhraseUnlockActivity : FragmentActivity() {
                         PasswordPanelMode.INITIALIZE -> vaultManager.initializeWithPassword(groupId, password)
                     }
                 }
-                if (resultDelivered || isFinishing || isDestroyed) {
-                    // 页面已离开/销毁：不保留刚建立的会话。
+                if (!isActive || resultDelivered || isFinishing || isDestroyed) {
+                    // 页面已离开/销毁/协程已取消：不保留刚建立的会话。
                     vaultManager.lock(groupId)
                     return@launch
                 }
@@ -850,6 +876,7 @@ class PhraseUnlockActivity : FragmentActivity() {
         PhrasePasswordError.TOO_SHORT -> R.string.phrase_unlock_error_password_too_short
         PhrasePasswordError.TOO_LONG -> R.string.phrase_unlock_error_password_too_long
         PhrasePasswordError.CONTAINS_WHITESPACE -> R.string.phrase_unlock_error_password_contains_whitespace
+        PhrasePasswordError.INVALID_CHARACTER -> R.string.phrase_unlock_error_password_invalid_character
     }
 
     /** “取消”密码面板：清空输入并回到解锁方式选择（纯密码组则取消整个流程）。 */

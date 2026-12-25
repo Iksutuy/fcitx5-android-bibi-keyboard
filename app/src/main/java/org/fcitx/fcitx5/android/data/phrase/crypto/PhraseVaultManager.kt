@@ -8,6 +8,8 @@ import android.content.Context
 import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
@@ -346,7 +348,12 @@ class PhraseVaultManager(
     /** 串行化 prepare/complete 的互斥锁；不用于非 suspend 的 lock/lockAll。 */
     private val operationMutex = Mutex()
 
-    /** 备用密码失败次数与冷却（仅内存；锁定不重置，成功解锁清零）。 */
+    /**
+     * 备用密码失败次数与冷却（仅内存）。
+     *
+     * 仅成功的密码解锁/纯密码初始化清零（[PhrasePasswordThrottle.recordSuccess]）；指纹/设备凭据
+     * 解锁成功、设置/修改/移除备用密码、锁定与进程重启均不清零（避免用其他路径绕过密码节流）。
+     */
     private val passwordThrottle = PhrasePasswordThrottle(clock)
 
     /** 保护 [pendingUnlocks]、[lockEpoch] 与“提交会话”临界区的短锁；不跨 suspend 持有。 */
@@ -503,9 +510,13 @@ class PhraseVaultManager(
                     throw PhraseVaultException(PhraseVaultError.PASSWORD_COOLDOWN)
                 }
                 ensureEpochCurrent(epochAtStart)
+                currentCoroutineContext().ensureActive()
                 val dek = withContext(Dispatchers.Default) {
                     unwrapDekWithPassword(groupId, wrap, secret.keyVersion, password)
                 }
+                // withContext 返回后可能已被取消（尤其 KDF 在 Default 线程完成而 UI 已离开）：
+                // 在计数/比较/提交会话前必须重新检查协程活性。
+                currentCoroutineContext().ensureActive()
                 if (dek == null) {
                     ensureEpochCurrent(epochAtStart)
                     passwordThrottle.recordFailure(groupId)
@@ -513,6 +524,8 @@ class PhraseVaultManager(
                 }
                 ensureEpochCurrent(epochAtStart)
                 val latest = repository.getGroupSecret(groupId)
+                // 重读元数据期间也可能被取消；提交会话前再次检查，避免 KDF 后取消仍提交会话。
+                currentCoroutineContext().ensureActive()
                 if (latest.keyVersion != secret.keyVersion || latest.passwordWrap != wrap) {
                     throw PhraseVaultException(PhraseVaultError.STATE_CHANGED)
                 }
@@ -560,12 +573,14 @@ class PhraseVaultManager(
                     throw PhraseVaultException(PhraseVaultError.KEY_STATE_MISMATCH)
                 }
                 ensureEpochCurrent(epochAtStart)
+                currentCoroutineContext().ensureActive()
                 val dek = generateDek()
                 val salt = generatePasswordSalt()
                 val keyVersion = PhraseLimits.MIN_KEY_VERSION
                 val ciphertext = withContext(Dispatchers.Default) {
                     wrapDekWithPassword(groupId, dek, password, salt, passwordIterations, keyVersion)
                 }
+                currentCoroutineContext().ensureActive()
                 ensureEpochCurrent(epochAtStart)
                 repository.initializePasswordWrap(
                     groupId = groupId,
@@ -575,6 +590,8 @@ class PhraseVaultManager(
                     iterations = passwordIterations,
                     keyVersion = keyVersion,
                 )
+                // 写库后、提交会话前再次检查取消/锁定；取消时密码包装可留待下次解锁，但不得建立会话。
+                currentCoroutineContext().ensureActive()
                 ensureEpochCurrent(epochAtStart)
                 synchronized(stateLock) {
                     if (lockEpoch != epochAtStart) {
@@ -623,10 +640,12 @@ class PhraseVaultManager(
                     throw PhraseVaultException(PhraseVaultError.KEY_STATE_MISMATCH)
                 }
                 ensureEpochCurrent(epochAtStart)
+                currentCoroutineContext().ensureActive()
                 val salt = generatePasswordSalt()
                 val ciphertext = withContext(Dispatchers.Default) {
                     wrapDekWithPassword(groupId, dek, password, salt, passwordIterations, secret.keyVersion)
                 }
+                currentCoroutineContext().ensureActive()
                 ensureEpochCurrent(epochAtStart)
                 if (!vault.isUnlocked(groupId)) {
                     throw PhraseVaultException(PhraseVaultError.NOT_UNLOCKED)
@@ -639,6 +658,7 @@ class PhraseVaultManager(
                     iterations = passwordIterations,
                     expectedKeyVersion = secret.keyVersion,
                 )
+                currentCoroutineContext().ensureActive()
                 ensureEpochCurrent(epochAtStart)
                 if (vault.isUnlocked(groupId)) {
                     vault.touch(groupId)
@@ -669,8 +689,10 @@ class PhraseVaultManager(
             if (secret.wrappedDek == null || secret.wrapNonce == null || secret.passwordWrap == null) {
                 throw PhraseVaultException(PhraseVaultError.KEY_STATE_MISMATCH)
             }
+            currentCoroutineContext().ensureActive()
             ensureEpochCurrent(epochAtStart)
             repository.clearPasswordWrap(groupId)
+            currentCoroutineContext().ensureActive()
             ensureEpochCurrent(epochAtStart)
             if (vault.isUnlocked(groupId)) {
                 vault.touch(groupId)
@@ -692,6 +714,7 @@ class PhraseVaultManager(
                     PhrasePasswordError.TOO_SHORT -> PhraseVaultError.PASSWORD_TOO_SHORT
                     PhrasePasswordError.TOO_LONG -> PhraseVaultError.PASSWORD_TOO_LONG
                     PhrasePasswordError.CONTAINS_WHITESPACE -> PhraseVaultError.PASSWORD_CONTAINS_WHITESPACE
+                    PhrasePasswordError.INVALID_CHARACTER -> PhraseVaultError.PASSWORD_INVALID_CHARACTER
                 }
             )
         }

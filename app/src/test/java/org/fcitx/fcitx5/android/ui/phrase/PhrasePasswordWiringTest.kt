@@ -4,6 +4,7 @@
  */
 package org.fcitx.fcitx5.android.ui.phrase
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -65,6 +66,7 @@ class PhrasePasswordWiringTest {
         "phrase_unlock_error_password_too_short",
         "phrase_unlock_error_password_too_long",
         "phrase_unlock_error_password_contains_whitespace",
+        "phrase_unlock_error_password_invalid_character",
         "phrase_unlock_error_password_cooldown",
         "phrase_unlock_error_password_not_configured",
     )
@@ -94,6 +96,10 @@ class PhrasePasswordWiringTest {
             "beginActivityFlow",
             "endActivityFlow",
             "PhraseUiController",
+            "override fun onPause",
+            "vaultManager.lock(groupId)",
+            "cancelPasswordJobs(lockGroup = !resultDelivered)",
+            "!isActive",
         ).forEach { token ->
             assertTrue("PhraseUnlockActivity must contain `$token`", source.contains(token))
         }
@@ -125,6 +131,21 @@ class PhrasePasswordWiringTest {
             "passwordConfirmInput",
             "PhraseVaultError.NOT_UNLOCKED",
             "updatePasswordEntryVisibility",
+            "passwordSaving",
+            "passwordSaveJob",
+            "passwordRemoveJob",
+            "activePasswordDialog",
+            "applySavingUi",
+            "dialog.setCancelable(!saving)",
+            "AlertDialog.BUTTON_NEGATIVE",
+            "AlertDialog.BUTTON_NEUTRAL",
+            "dialog.window?.setFlags",
+            "override fun onPause",
+            "override fun onStop",
+            "override fun onDestroy",
+            "passwordRemoveJob === thisJob",
+            "if (passwordSaving) return@setOnClickListener",
+            "if (passwordSaving) return@setOnEditorActionListener true",
         ).forEach { token ->
             assertTrue("PhraseManageActivity must contain `$token`", source.contains(token))
         }
@@ -178,8 +199,12 @@ class PhrasePasswordWiringTest {
         )
         assertTrue(schemaV1.contains("\"version\": 1"))
         assertTrue(schemaV2.contains("\"version\": 2"))
-        assertTrue(schemaV2.contains("\"identityHash\": \"c1bf52e9fce3292f0f20fb8ca85db73b\""))
-        assertFalse(schemaV2.contains("bbfeda81dd343218f3c57e5785d7e0bc"))
+        // 不在此处断言 identityHash 字面量：真实 hash 由云端 KSP 生成 + git diff 门禁核验。
+        assertTrue(schemaV2.contains("\"identityHash\""))
+        val schemaV1Asset = repoText(
+            "app/src/androidTest/assets/schemas/org.fcitx.fcitx5.android.data.phrase.db.PhraseDatabase/1.json"
+        )
+        assertEquals("androidTest v1 fixture must equal committed schema v1", schemaV1, schemaV1Asset)
         listOf("passwordWrappedDek", "passwordWrapNonce", "passwordSalt", "passwordIterations")
             .forEach { column -> assertTrue("schema v2 missing $column", schemaV2.contains("\"$column\"")) }
         // 新列必须可空（无 notNull 字段）；由字段片段逐项断言。
@@ -208,5 +233,36 @@ class PhrasePasswordWiringTest {
         )
         listOf("initializePasswordWrap", "savePasswordWrap", "clearPasswordWrap", "readPasswordWrap")
             .forEach { method -> assertTrue("repository must contain $method", repository.contains(method)) }
+        listOf("PASSWORD_WRAP_MIN_PAYLOAD_BYTES", "NONCE_SIZE_BYTES")
+            .forEach { token -> assertTrue("repository must validate $token", repository.contains(token)) }
+
+        val migrationTest = repoText(
+            "app/src/androidTest/java/org/fcitx/fcitx5/android/data/phrase/PhraseDatabaseMigrationTest.kt"
+        )
+        listOf(
+            "androidTest/assets",
+            "schemas/org.fcitx.fcitx5.android.data.phrase.db.PhraseDatabase/1.json",
+            "setupQueries",
+            "createSql",
+            "savePasswordWrap",
+            "initializePasswordWrap",
+            "clearPasswordWrap",
+        ).forEach { token ->
+            assertTrue("migration test must use real 1.json fixture / password write path: `$token`", migrationTest.contains(token))
+        }
+        assertFalse(
+            "migration test must not hardcode the handwritten v1 identity hash",
+            migrationTest.contains("bbfeda81dd343218f3c57e5785d7e0bc"),
+        )
+
+        val managerSource = repoText(
+            "app/src/main/java/org/fcitx/fcitx5/android/data/phrase/crypto/PhraseVaultManager.kt"
+        )
+        assertTrue("manager must guard canceled password ops with ensureActive", managerSource.contains("ensureActive"))
+        val ci = repoText(".github/workflows/ci.yml")
+        listOf("room-schemas", "Verify Room schema export is committed", "git status --porcelain -- app/schemas/")
+            .forEach { token ->
+                assertTrue("CI must upload/verify KSP-generated Room schema: `$token`", ci.contains(token))
+            }
     }
 }

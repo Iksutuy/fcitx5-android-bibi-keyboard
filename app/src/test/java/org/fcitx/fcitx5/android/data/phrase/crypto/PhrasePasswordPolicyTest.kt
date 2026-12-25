@@ -60,6 +60,11 @@ class PhrasePasswordPolicyTest {
         assertInvalid(PhrasePasswordError.CONTAINS_WHITESPACE, "abcd\nefgh")
         assertInvalid(PhrasePasswordError.CONTAINS_WHITESPACE, "abcd\u00A0efgh")
         assertInvalid(PhrasePasswordError.CONTAINS_WHITESPACE, "    ")
+        // 未配对的代理项无法稳定编码为 UTF-8，必须拒绝而不是静默替换为相同码点数。
+        assertInvalid(PhrasePasswordError.INVALID_CHARACTER, "\uD800")
+        assertInvalid(PhrasePasswordError.INVALID_CHARACTER, "\uDC00")
+        assertInvalid(PhrasePasswordError.INVALID_CHARACTER, "abc\uD800")
+        assertInvalid(PhrasePasswordError.INVALID_CHARACTER, "\uDC00abc")
     }
 
     /** 允许 5 次失败；前 4 次失败不冷却，第 5 次失败后开始冷却 30 秒，之后每次失败翻倍并封顶 300 秒。 */

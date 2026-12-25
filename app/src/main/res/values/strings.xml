@@ -522,6 +522,7 @@
     <string name="phrase_unlock_error_password_too_short">Password must be at least 4 characters.</string>
     <string name="phrase_unlock_error_password_too_long">Password must be at most 64 characters.</string>
     <string name="phrase_unlock_error_password_contains_whitespace">Password must not contain whitespace.</string>
+    <string name="phrase_unlock_error_password_invalid_character">Password contains invalid characters.</string>
     <string name="phrase_unlock_error_password_cooldown">Too many attempts. Try again later.</string>
     <string name="phrase_unlock_error_password_not_configured">No backup password is set for this group.</string>
     <!-- Monica password bridge -->

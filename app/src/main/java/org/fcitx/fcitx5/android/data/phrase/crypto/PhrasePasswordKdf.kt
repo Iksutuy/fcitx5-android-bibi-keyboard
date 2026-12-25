@@ -17,8 +17,10 @@ import javax.crypto.spec.SecretKeySpec
  *
  * 背景：`PBKDF2WithHmacSHA256` 的 `SecretKeyFactory` 在 Android API 26 才可用，而本项目 minSdk
  * 为 23；为保证 API 23+ 与 JVM 测试行为一致，直接基于 `HmacSHA256`（`Mac`）按 RFC 8018 实现
- * PBKDF2，输出固定 32 字节 AES-256 密钥。所有中间密码/密钥字节在 `finally` 中清零；密码字符
- * 数组由调用方（PhraseVaultManager）负责清零，本对象不保存密码或派生密钥。
+ * PBKDF2，输出固定 32 字节 AES-256 密钥。本方法会尽力清零自己创建的临时字节数组（密码 UTF-8
+ * 字节、salt|counter、每轮 u/t），但 JVM/GC 与 `SecretKeySpec` 内部仍可能保留不可控副本，无法
+ * 保证进程内存彻底擦除；密码字符数组由调用方（PhraseVaultManager）负责清零，本对象不保存密码
+ * 或派生密钥引用。
  *
  * 参数边界：盐必须非空（生产为 16 字节随机盐），迭代次数必须 >= 1（生产范围由
  * [PhraseLimits.MIN_PASSWORD_ITERATIONS]..[PhraseLimits.MAX_PASSWORD_ITERATIONS] 限制）。
@@ -38,7 +40,8 @@ object PhrasePasswordKdf {
      * 派生密码 KEK。
      *
      * 密码按 UTF-8 编码后参与 PBKDF2-HMAC-SHA256；返回的 [SecretKey] 为 AES-256 `SecretKeySpec`，
-     * 仅应在内存中短暂用于包装/解包 DEK，随后丢弃引用。临时字节数组在返回前清零。
+     * 仅应在内存中短暂用于包装/解包 DEK，随后丢弃引用。本方法会尽力清零自己创建的临时字节数组，
+     * 但无法保证 `SecretKeySpec` 内部副本或 JVM 临时内存被擦除。
      *
      * @param password 密码字符数组；本方法不修改该数组（调用方负责清空）。
      * @param salt 随机盐（生产为 16 字节）。

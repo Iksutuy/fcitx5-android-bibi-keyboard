@@ -20,6 +20,9 @@ enum class PhrasePasswordError {
 
     /** 密码包含空白字符（空格、制表符、换行、NBSP 等）。 */
     CONTAINS_WHITESPACE,
+
+    /** 密码包含非法 Unicode 代理项（未配对的 high/low surrogate，无法按 UTF-8 正确编码）。 */
+    INVALID_CHARACTER,
 }
 
 /**
@@ -74,10 +77,16 @@ object PhrasePasswordPolicy {
         var index = 0
         while (index < password.size) {
             val codePoint = Character.codePointAt(password, index)
+            val charCount = Character.charCount(codePoint)
+            // 未配对的 high/low surrogate 会让 codePointAt 返回代理项码元本身，UTF-8 编码会被替换；
+            // 明确拒绝而不是静默替换成相同密码的不同字节。
+            if (charCount == 1 && Character.isSurrogate(password[index])) {
+                return PhrasePasswordValidation.Invalid(PhrasePasswordError.INVALID_CHARACTER)
+            }
             if (Character.isWhitespace(codePoint) || Character.isSpaceChar(codePoint)) {
                 return PhrasePasswordValidation.Invalid(PhrasePasswordError.CONTAINS_WHITESPACE)
             }
-            index += Character.charCount(codePoint)
+            index += charCount
             codePoints++
             if (codePoints > PhraseLimits.MAX_PASSWORD_LENGTH) {
                 return PhrasePasswordValidation.Invalid(PhrasePasswordError.TOO_LONG)
@@ -140,8 +149,9 @@ data class PhrasePasswordThrottleState(
  * 进程内密码失败节流器（按分组隔离）。
  *
  * 线程安全：内部短锁保护 map；[clock] 返回单调毫秒（生产传 `SystemClock.elapsedRealtime`，JVM
- * 测试可注入 fake 时钟）。锁定事件不会重置节流（避免通过反复锁定绕过冷却）；成功解锁通过
- * [recordSuccess] 清零。仅保存失败次数与时间戳，不保存密码/派生密钥。
+ * 测试可注入 fake 时钟）。仅成功的密码解锁/纯密码初始化通过 [recordSuccess] 清零；指纹/设备
+ * 凭据解锁成功、设置/修改/移除备用密码以及锁定事件均不会重置节流（避免通过其他路径绕过冷却）；
+ * 进程重启后内存状态归零。仅保存失败次数与时间戳，不保存密码/派生密钥。
  *
  * @param clock 单调毫秒时钟。
  */

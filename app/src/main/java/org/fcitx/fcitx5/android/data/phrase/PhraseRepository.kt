@@ -6,11 +6,16 @@ package org.fcitx.fcitx5.android.data.phrase
 
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.fcitx.fcitx5.android.data.phrase.crypto.PhraseCryptoConstants
 import org.fcitx.fcitx5.android.data.phrase.db.PhraseDao
 import org.fcitx.fcitx5.android.data.phrase.db.PhraseEntryEntity
 import org.fcitx.fcitx5.android.data.phrase.db.PhraseGroupEntity
 import java.util.Locale
 import java.util.UUID
+
+/** 密码包装密文最短长度：32 字节 DEK 明文 + 16 字节 GCM 标签；短于此长度无法是合法包装。 */
+private const val PASSWORD_WRAP_MIN_PAYLOAD_BYTES: Int =
+    PhraseCryptoConstants.KEY_SIZE_BYTES + PhraseCryptoConstants.TAG_SIZE_BITS / 8
 
 /**
  * 常用语存储与策略入口。
@@ -206,8 +211,9 @@ interface PhraseRepository {
      * 任一条件不满足即 fail-closed，不覆盖已有 DEK 或条目。
      *
      * @param groupId 分组主键；必须是加密组。
-     * @param wrappedDek 密码 KEK 包装后的 DEK 密文，非空；实现会拷贝保存。
-     * @param wrapNonce 密码包装 nonce，非空；实现会拷贝保存。
+     * @param wrappedDek 密码 KEK 包装后的 DEK 密文，长度至少为 32 字节 DEK + 16 字节 GCM 标签；
+     * 实现会拷贝保存。
+     * @param wrapNonce 密码包装 nonce，必须为 12 字节（96-bit GCM nonce）；实现会拷贝保存。
      * @param salt 密码 KDF 随机盐，长度必须为 [PhraseLimits.PASSWORD_SALT_SIZE_BYTES]。
      * @param iterations 密码 KDF 迭代次数，必须在
      * [PhraseLimits.MIN_PASSWORD_ITERATIONS]..[PhraseLimits.MAX_PASSWORD_ITERATIONS] 内。
@@ -675,10 +681,10 @@ class DefaultPhraseRepository(
         wrapNonce: ByteArray,
         keyVersion: Int,
     ) {
-        if (wrappedDek.isEmpty()) {
+        if (wrappedDek.size < PASSWORD_WRAP_MIN_PAYLOAD_BYTES) {
             throw PhraseException(PhraseError.InvalidWrappedDek)
         }
-        if (wrapNonce.isEmpty()) {
+        if (wrapNonce.size != PhraseCryptoConstants.NONCE_SIZE_BYTES) {
             throw PhraseException(PhraseError.InvalidWrapNonce)
         }
         if (keyVersion < PhraseLimits.MIN_KEY_VERSION) {
@@ -729,8 +735,8 @@ class DefaultPhraseRepository(
      * 事务内首次写入备用密码包装；拒绝已有包装/条目、非加密组与非法参数。
      *
      * @param groupId 加密分组 id。
-     * @param wrappedDek 密码包装后的 DEK 密文（非空）。
-     * @param wrapNonce 密码包装 nonce（非空）。
+     * @param wrappedDek 密码包装后的 DEK 密文（至少 32 字节 DEK + 16 字节 GCM 标签）。
+     * @param wrapNonce 密码包装 nonce（必须为 12 字节 GCM nonce）。
      * @param salt 密码 KDF 随机盐（16 字节）。
      * @param iterations 密码 KDF 迭代次数（合法范围）。
      * @param keyVersion 首次版本（固定为 1）。
@@ -783,8 +789,8 @@ class DefaultPhraseRepository(
      * 事务内设置/修改备用密码包装；不改变共享 keyVersion，要求已有指纹包装或完整密码包装。
      *
      * @param groupId 加密分组 id。
-     * @param wrappedDek 密码包装后的 DEK 密文（非空）。
-     * @param wrapNonce 密码包装 nonce（非空）。
+     * @param wrappedDek 密码包装后的 DEK 密文（至少 32 字节 DEK + 16 字节 GCM 标签）。
+     * @param wrapNonce 密码包装 nonce（必须为 12 字节 GCM nonce）。
      * @param salt 密码 KDF 随机盐（16 字节）。
      * @param iterations 密码 KDF 迭代次数（合法范围）。
      * @param expectedKeyVersion 期望的当前共享版本（>= 1）。
@@ -879,7 +885,8 @@ class DefaultPhraseRepository(
         if (wrapped == null || nonce == null || salt == null || iterations == null) {
             throw PhraseException(PhraseError.KeyStateMismatch)
         }
-        if (wrapped.isEmpty() || nonce.isEmpty() ||
+        if (wrapped.size < PASSWORD_WRAP_MIN_PAYLOAD_BYTES ||
+            nonce.size != PhraseCryptoConstants.NONCE_SIZE_BYTES ||
             salt.size != PhraseLimits.PASSWORD_SALT_SIZE_BYTES ||
             iterations !in PhraseLimits.MIN_PASSWORD_ITERATIONS..PhraseLimits.MAX_PASSWORD_ITERATIONS ||
             keyVersion < PhraseLimits.MIN_KEY_VERSION
@@ -897,7 +904,7 @@ class DefaultPhraseRepository(
     /**
      * 校验写入密码包装的参数范围（不读取数据库）。
      *
-     * @throws PhraseException 空密文/nonce、盐长度非 16 或迭代次数越界时抛出。
+     * @throws PhraseException 密文短于最小长度、nonce 非 12 字节、盐长度非 16 或迭代次数越界时抛出。
      */
     private fun requirePasswordWrapArgs(
         wrappedDek: ByteArray,

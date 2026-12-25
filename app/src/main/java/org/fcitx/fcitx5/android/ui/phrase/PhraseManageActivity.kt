@@ -25,6 +25,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -117,6 +118,18 @@ class PhraseManageActivity : AppCompatActivity() {
     /** 读取备用密码状态/打开对话框的协程；onStop 取消。 */
     private var passwordEntryJob: Job? = null
 
+    /** 当前是否正在保存备用密码（对话框处于保存中）。 */
+    private var passwordSaving: Boolean = false
+
+    /** 备用密码保存协程；onPause/onStop 取消，保存中禁止取消/移除/IME 提交。 */
+    private var passwordSaveJob: Job? = null
+
+    /** 备用密码移除协程；onPause/onStop 取消，避免与保存/重复移除竞态。 */
+    private var passwordRemoveJob: Job? = null
+
+    /** 当前备份密码对话框引用；onPause 关闭以清理输入。 */
+    private var activePasswordDialog: AlertDialog? = null
+
     /** 分组列表适配器。 */
     private val groupAdapter = GroupAdapter()
 
@@ -196,10 +209,33 @@ class PhraseManageActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * 暂停：取消在途密码保存/移除/状态读取并关闭备份密码对话框，清空其输入，避免后台写库或残留。
+     */
+    override fun onPause() {
+        cancelPasswordOperations()
+        passwordEntryJob?.cancel()
+        passwordEntryJob = null
+        activePasswordDialog?.let { dialog ->
+            if (dialog.isShowing) dialog.dismiss()
+        }
+        super.onPause()
+    }
+
+    /** 取消在途备用密码保存/移除并重置保存状态；可在任意生命周期清理路径调用。 */
+    private fun cancelPasswordOperations() {
+        passwordSaveJob?.cancel()
+        passwordSaveJob = null
+        passwordSaving = false
+        passwordRemoveJob?.cancel()
+        passwordRemoveJob = null
+    }
+
     /** 离开页面：关闭对话框、取消加载/监视协程、同步清空条目子视图文本与状态提示。 */
     override fun onStop() {
         screenActive = false
         super.onStop()
+        cancelPasswordOperations()
         activeDialog?.dismiss()
         activeDialog = null
         entriesJob?.cancel()
@@ -219,6 +255,7 @@ class PhraseManageActivity : AppCompatActivity() {
 
     /** 销毁时清理协程、条目子视图与流程计数。 */
     override fun onDestroy() {
+        cancelPasswordOperations()
         activeDialog?.dismiss()
         activeDialog = null
         entriesJob?.cancel()
@@ -558,6 +595,7 @@ class PhraseManageActivity : AppCompatActivity() {
      * 仅在分组为加密组且会话已解锁时可用；状态读取失败只显示资源化提示，不展示异常 message。
      */
     private fun openPasswordFallbackDialog() {
+        if (passwordSaving || passwordRemoveJob?.isActive == true) return
         val group = groups.firstOrNull { it.id == selectedGroupId } ?: return
         if (!group.encrypted || !vaultManager.isUnlocked(group.id)) {
             updatePasswordEntryVisibility()
@@ -590,6 +628,7 @@ class PhraseManageActivity : AppCompatActivity() {
      * @param state 已读取的密码包装状态。
      */
     private fun showPasswordFallbackDialog(group: PhraseGroup, state: PhrasePasswordFallbackState) {
+        if (passwordSaving) return
         val configured = state == PhrasePasswordFallbackState.CONFIGURED_FINGERPRINT ||
             state == PhrasePasswordFallbackState.CONFIGURED_PASSWORD_ONLY
         val dialogBinding = DialogPhrasePasswordBinding.inflate(layoutInflater)
@@ -608,8 +647,37 @@ class PhraseManageActivity : AppCompatActivity() {
         }
         val dialog = builder.create()
         dialog.setOnShowListener {
+            // 对话框是独立 Window，必须单独加 FLAG_SECURE，防止备份密码输入出现在截屏/最近任务。
+            dialog.window?.setFlags(
+                WindowManager.LayoutParams.FLAG_SECURE,
+                WindowManager.LayoutParams.FLAG_SECURE,
+            )
             val positive = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            val negative = dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
+            val neutral = if (removable) dialog.getButton(AlertDialog.BUTTON_NEUTRAL) else null
+            val applySavingUi: (Boolean) -> Unit = { saving ->
+                positive.isEnabled = !saving
+                negative.isEnabled = !saving
+                neutral?.isEnabled = !saving
+                dialogBinding.passwordInput.isEnabled = !saving
+                dialogBinding.passwordConfirmInput.isEnabled = !saving
+                // 保存中禁止返回键/点击外部关闭，避免取消后写库/状态竞态。
+                dialog.setCancelable(!saving)
+            }
+            applySavingUi(false)
+            negative.setOnClickListener {
+                if (passwordSaving) return@setOnClickListener
+                dialog.dismiss()
+            }
+            if (neutral != null) {
+                neutral.setOnClickListener {
+                    if (passwordSaving) return@setOnClickListener
+                    dialog.dismiss()
+                    confirmRemovePasswordFallback(group)
+                }
+            }
             positive.setOnClickListener {
+                if (passwordSaving) return@setOnClickListener
                 val password = readPasswordField(dialogBinding.passwordInput)
                 val confirm = readPasswordField(dialogBinding.passwordConfirmInput)
                 dialogBinding.passwordInput.error = null
@@ -635,9 +703,11 @@ class PhraseManageActivity : AppCompatActivity() {
                     confirm.fill('\u0000')
                     return@setOnClickListener
                 }
-                positive.isEnabled = false
+                passwordSaving = true
+                applySavingUi(true)
                 dialogBinding.passwordErrorText.text = ""
-                lifecycleScope.launch {
+                passwordSaveJob = lifecycleScope.launch {
+                    val thisJob = currentCoroutineContext()[Job]
                     try {
                         withContext(Dispatchers.IO) {
                             vaultManager.setPasswordFallback(group.id, password)
@@ -663,24 +733,28 @@ class PhraseManageActivity : AppCompatActivity() {
                             dialog.dismiss()
                             if (screenActive) loadEntries()
                         } else if (dialog.isShowing) {
-                            positive.isEnabled = true
                             dialogBinding.passwordErrorText.text =
                                 getString(passwordOperationErrorRes(e))
                         }
                     } finally {
                         password.fill('\u0000')
                         confirm.fill('\u0000')
+                        if (passwordSaveJob === thisJob) {
+                            passwordSaveJob = null
+                            passwordSaving = false
+                            if (dialog.isShowing) {
+                                applySavingUi(false)
+                            }
+                        }
                     }
                 }
             }
-            if (removable) {
-                dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-                    dialog.dismiss()
-                    confirmRemovePasswordFallback(group)
-                }
-            }
         }
+        activePasswordDialog = dialog
         showDialog(dialog) {
+            if (activePasswordDialog === dialog) {
+                activePasswordDialog = null
+            }
             dialogBinding.passwordInput.setText("")
             dialogBinding.passwordConfirmInput.setText("")
             dialogBinding.passwordErrorText.text = ""
@@ -693,6 +767,8 @@ class PhraseManageActivity : AppCompatActivity() {
      * @param group 当前选中的固定加密组。
      */
     private fun confirmRemovePasswordFallback(group: PhraseGroup) {
+        // 正常 UI 在保存中禁用移除按钮；若仍有在途保存（例如回调/测试路径），先取消再确认移除。
+        cancelPasswordSave()
         val dialog = AlertDialog.Builder(this)
             .setTitle(R.string.phrase_password_remove_confirm_title)
             .setMessage(R.string.phrase_password_remove_confirm_message)
@@ -704,13 +780,22 @@ class PhraseManageActivity : AppCompatActivity() {
         showDialog(dialog)
     }
 
+    /** 仅取消在途保存并重置保存状态（不取消移除任务，供移除前取消保存）。 */
+    private fun cancelPasswordSave() {
+        passwordSaveJob?.cancel()
+        passwordSaveJob = null
+        passwordSaving = false
+    }
+
     /**
      * 在 IO 线程清除备用密码包装并显示资源化结果；会话过期时刷新条目状态。
      *
      * @param group 当前选中的固定加密组。
      */
     private fun performRemovePasswordFallback(group: PhraseGroup) {
-        lifecycleScope.launch {
+        if (passwordRemoveJob?.isActive == true) return
+        passwordRemoveJob = lifecycleScope.launch {
+            val thisJob = currentCoroutineContext()[Job]
             try {
                 withContext(Dispatchers.IO) { vaultManager.clearPasswordFallback(group.id) }
                 if (screenActive) {
@@ -728,6 +813,10 @@ class PhraseManageActivity : AppCompatActivity() {
                     loadEntries()
                 } else {
                     showStatus(passwordOperationErrorRes(e))
+                }
+            } finally {
+                if (passwordRemoveJob === thisJob) {
+                    passwordRemoveJob = null
                 }
             }
         }
@@ -761,6 +850,7 @@ class PhraseManageActivity : AppCompatActivity() {
         field.imeOptions = EditorInfo.IME_ACTION_DONE
         field.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_DONE) {
+                if (passwordSaving) return@setOnEditorActionListener true
                 activeDialog?.getButton(AlertDialog.BUTTON_POSITIVE)?.performClick()
                 true
             } else {
@@ -779,6 +869,7 @@ class PhraseManageActivity : AppCompatActivity() {
         PhrasePasswordError.TOO_SHORT -> R.string.phrase_unlock_error_password_too_short
         PhrasePasswordError.TOO_LONG -> R.string.phrase_unlock_error_password_too_long
         PhrasePasswordError.CONTAINS_WHITESPACE -> R.string.phrase_unlock_error_password_contains_whitespace
+        PhrasePasswordError.INVALID_CHARACTER -> R.string.phrase_unlock_error_password_invalid_character
     }
 
     /**
@@ -1014,6 +1105,10 @@ class PhraseManageActivity : AppCompatActivity() {
         activeDialog?.dismiss()
         activeDialog = dialog
         dialog.show()
+        dialog.window?.setFlags(
+            WindowManager.LayoutParams.FLAG_SECURE,
+            WindowManager.LayoutParams.FLAG_SECURE,
+        )
     }
 
     /**

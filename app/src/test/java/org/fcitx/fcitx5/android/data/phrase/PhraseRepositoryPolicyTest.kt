@@ -653,6 +653,36 @@ class PhraseRepositoryPolicyTest {
         expectPhraseError(PhraseError.KeyStateMismatch) { repository.getGroupSecret(encrypted) }
     }
 
+    /** 密码包装密文短于 48 字节（32B DEK + 16B tag）或 nonce 非 12 字节时，getGroupSecret fail-closed。 */
+    @Test
+    fun getGroupSecretRejectsMalformedPasswordWrapLengths() = runBlocking {
+        repository.ensureSeedGroups()
+        val encrypted = encryptedId()
+        val initial = dao.getGroup(encrypted)!!
+
+        dao.updateGroup(
+            initial.copy(
+                passwordWrappedDek = ByteArray(47) { 1 },
+                passwordWrapNonce = ByteArray(12) { 2 },
+                passwordSalt = ByteArray(PhraseLimits.PASSWORD_SALT_SIZE_BYTES) { 3 },
+                passwordIterations = passwordIterations,
+                keyVersion = PhraseLimits.MIN_KEY_VERSION,
+            )
+        )
+        expectPhraseError(PhraseError.KeyStateMismatch) { repository.getGroupSecret(encrypted) }
+
+        dao.updateGroup(
+            initial.copy(
+                passwordWrappedDek = ByteArray(PhraseLimits.PASSWORD_SALT_SIZE_BYTES * 3) { 1 },
+                passwordWrapNonce = ByteArray(11) { 2 },
+                passwordSalt = ByteArray(PhraseLimits.PASSWORD_SALT_SIZE_BYTES) { 3 },
+                passwordIterations = passwordIterations,
+                keyVersion = PhraseLimits.MIN_KEY_VERSION,
+            )
+        )
+        expectPhraseError(PhraseError.KeyStateMismatch) { repository.getGroupSecret(encrypted) }
+    }
+
     /** 已有包装密钥但 keyVersion=0 属于异常元数据，getGroupSecret 必须 fail-closed。 */
     @Test
     fun getGroupSecretRejectsWrappedKeyWithZeroKeyVersion() = runBlocking {
@@ -1087,8 +1117,14 @@ class PhraseRepositoryPolicyTest {
         expectPhraseError(PhraseError.InvalidWrappedDek) {
             repository.initializePasswordWrap(encrypted, ByteArray(0), passwordNonce(1), passwordSalt, passwordIterations, 1)
         }
+        expectPhraseError(PhraseError.InvalidWrappedDek) {
+            repository.initializePasswordWrap(encrypted, passwordWrapped(1, 47), passwordNonce(1), passwordSalt, passwordIterations, 1)
+        }
         expectPhraseError(PhraseError.InvalidWrapNonce) {
             repository.initializePasswordWrap(encrypted, passwordWrapped(1), ByteArray(0), passwordSalt, passwordIterations, 1)
+        }
+        expectPhraseError(PhraseError.InvalidWrapNonce) {
+            repository.initializePasswordWrap(encrypted, passwordWrapped(1), ByteArray(11), passwordSalt, passwordIterations, 1)
         }
         expectPhraseError(PhraseError.InvalidPasswordSalt) {
             repository.initializePasswordWrap(encrypted, passwordWrapped(1), passwordNonce(1), ByteArray(15), passwordIterations, 1)

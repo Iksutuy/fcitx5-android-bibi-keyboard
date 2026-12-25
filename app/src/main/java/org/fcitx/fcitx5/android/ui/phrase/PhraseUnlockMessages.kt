@@ -93,6 +93,9 @@ enum class PhraseUnlockMessage {
     /** 备用密码包含空白字符。 */
     PASSWORD_CONTAINS_WHITESPACE,
 
+    /** 备用密码包含非法 Unicode 代理项。 */
+    PASSWORD_INVALID_CHARACTER,
+
     /** 错误密码尝试次数过多，处于冷却期（可稍后重试）。 */
     PASSWORD_COOLDOWN,
 
@@ -143,6 +146,7 @@ object PhraseUnlockMessages {
         PhraseVaultError.PASSWORD_TOO_SHORT -> PhraseUnlockMessage.PASSWORD_TOO_SHORT
         PhraseVaultError.PASSWORD_TOO_LONG -> PhraseUnlockMessage.PASSWORD_TOO_LONG
         PhraseVaultError.PASSWORD_CONTAINS_WHITESPACE -> PhraseUnlockMessage.PASSWORD_CONTAINS_WHITESPACE
+        PhraseVaultError.PASSWORD_INVALID_CHARACTER -> PhraseUnlockMessage.PASSWORD_INVALID_CHARACTER
         PhraseVaultError.PASSWORD_COOLDOWN -> PhraseUnlockMessage.PASSWORD_COOLDOWN
         PhraseVaultError.PASSWORD_NOT_CONFIGURED -> PhraseUnlockMessage.PASSWORD_NOT_CONFIGURED
     }
@@ -181,6 +185,7 @@ object PhraseUnlockMessages {
         PhraseUnlockMessage.PASSWORD_TOO_SHORT -> R.string.phrase_unlock_error_password_too_short
         PhraseUnlockMessage.PASSWORD_TOO_LONG -> R.string.phrase_unlock_error_password_too_long
         PhraseUnlockMessage.PASSWORD_CONTAINS_WHITESPACE -> R.string.phrase_unlock_error_password_contains_whitespace
+        PhraseUnlockMessage.PASSWORD_INVALID_CHARACTER -> R.string.phrase_unlock_error_password_invalid_character
         PhraseUnlockMessage.PASSWORD_COOLDOWN -> R.string.phrase_unlock_error_password_cooldown
         PhraseUnlockMessage.PASSWORD_NOT_CONFIGURED -> R.string.phrase_unlock_error_password_not_configured
         PhraseUnlockMessage.PASSWORD_SETUP_REQUIRES_FINGERPRINT -> R.string.phrase_password_requires_fingerprint
