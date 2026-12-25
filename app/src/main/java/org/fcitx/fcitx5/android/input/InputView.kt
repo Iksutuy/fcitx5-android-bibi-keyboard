@@ -334,7 +334,10 @@ class InputView(
         returnKeyDrawable.updateDrawableOnEditorInfo(info)
         // Task 0 真机焦点恢复 spike 未通过前 PHRASE_INPUT_VIEW_RESTORE_ENABLED=false：
         // shouldRestorePhraseWindow() 恒为 false，始终按原逻辑回到 KeyboardWindow（失败回退安全）；
-        // 目标绑定提交/手动打开面板不受影响。spike 通过后仅需开启该 feature flag。
+        // 目标绑定提交/手动打开面板仍可用，但 Activity 返回的 restore/搜索选中条目不会自动弹出；
+        // 它们可能随返回后的锁定/过期/TTL 被清理，若仍保留则需用户手动打开面板才消费。
+        // spike 通过后不能只改常量：需真机验收 + flag=true 下旧窗口 onDetached 受保护、新窗口
+        // onAttached 成功消费 restore 的测试/验收。
         if (service.phraseSessionController.shouldRestorePhraseWindow()) {
             windowManager.attachWindow(PhraseWindow())
             return

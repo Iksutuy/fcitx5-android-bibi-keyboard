@@ -78,7 +78,10 @@ class PhraseSessionControllerTest {
     }
 
     /** 测试夹具：控制器 + 可变当前目标 + fake 依赖。 */
-    private class Fixture(nowMs: Long = 10_000L) {
+    private class Fixture(
+        nowMs: Long = 10_000L,
+        restoreWindowEnabled: Boolean = PhraseInputViewRestorePolicy.PHRASE_INPUT_VIEW_RESTORE_ENABLED,
+    ) {
         val clock = FakeClock(nowMs)
         val vault = FakeVault()
         val uiState = FakeUiState()
@@ -90,6 +93,7 @@ class PhraseSessionControllerTest {
             vault = vault,
             currentTarget = { current },
             uiState = uiState,
+            restoreWindowEnabled = restoreWindowEnabled,
         )
     }
 
@@ -273,6 +277,79 @@ class PhraseSessionControllerTest {
 
         assertEquals(1, fixture.vault.lockAllCount)
         assertEquals(1, fixture.uiState.clearRestoreCount)
+    }
+
+    /**
+     * flag=true 时：宿主返回不提前结束保护；旧窗口 detach 不 lockAll/清 restore；新窗口消费
+     * restore 后才结束保护，之后键盘隐藏仍能正常锁定。
+     */
+    @Test
+    fun `enabled restore keeps protection through old window detach until new window consumes restore`() {
+        val fixture = Fixture(restoreWindowEnabled = true)
+        val original = newTarget(connectionToken = 7L, inputSessionId = 1L)
+        fixture.current = original
+        fixture.uiState.restorePending = true
+        fixture.controller.onInternalActivityLaunched()
+
+        val returned = newTarget(connectionToken = 9L, inputSessionId = 2L)
+        fixture.current = returned
+        fixture.controller.onInputSessionStarted(returned)
+        assertTrue(
+            "host return must keep protection while auto restore is enabled",
+            fixture.controller.isRestoreProtectionActive(),
+        )
+        assertTrue(fixture.controller.shouldRestorePhraseWindow())
+        assertTrue(
+            "policy true must not end protection before new window attach consumes restore",
+            fixture.controller.isRestoreProtectionActive(),
+        )
+
+        // 旧窗口 onDetached 先于新窗口 onAttached：保护期内不得 lockAll/清 restore/selection。
+        fixture.controller.onPanelClosed()
+        assertEquals(0, fixture.vault.lockAllCount)
+        assertEquals(0, fixture.uiState.clearRestoreCount)
+        assertEquals(0, fixture.uiState.clearSelectionCount)
+        assertTrue(fixture.controller.isRestoreProtectionActive())
+
+        // 新窗口 onAttached 消费 restore（无搜索结果选中条目路径）。
+        fixture.controller.onRestoreCompleted()
+        assertFalse(fixture.controller.isRestoreProtectionActive())
+        assertEquals(0, fixture.vault.lockAllCount)
+
+        fixture.controller.onKeyboardHidden()
+        assertEquals(1, fixture.vault.lockAllCount)
+        assertEquals(1, fixture.uiState.clearRestoreCount)
+    }
+
+    /** flag=true 时：旧窗口 detach 受保护后，新窗口按原宿主目标绑定选中条目；offer 后保护结束。 */
+    @Test
+    fun `enabled restore lets new window consume selection before protection ends`() {
+        val fixture = Fixture(restoreWindowEnabled = true)
+        val original = newTarget(connectionToken = 7L, inputSessionId = 1L)
+        fixture.current = original
+        fixture.uiState.restorePending = true
+        fixture.controller.onInternalActivityLaunched()
+
+        val returned = newTarget(connectionToken = 9L, inputSessionId = 2L)
+        fixture.current = returned
+        fixture.controller.onInputSessionStarted(returned)
+        assertTrue(fixture.controller.shouldRestorePhraseWindow())
+
+        // 旧窗口 detach：恢复保护仍有效，不锁定/不清 restore/selection。
+        fixture.controller.onPanelClosed()
+        assertEquals(0, fixture.vault.lockAllCount)
+
+        val request = requireNotNull(fixture.controller.offerRestoredSelection(PhraseFillKind.PLAIN))
+        assertFalse(
+            "offerRestoredSelection clears host target and ends protection",
+            fixture.controller.isRestoreProtectionActive(),
+        )
+        assertEquals(0, fixture.vault.lockAllCount)
+        assertTrue(fixture.controller.takeForCommit(request.handle) is PhraseFillTakeResult.Accepted)
+
+        // 新窗口挂载后再次隐藏键盘：此时应正常锁定。
+        fixture.controller.onKeyboardHidden()
+        assertEquals(1, fixture.vault.lockAllCount)
     }
 
     /** 任何 onStartInput/会话变化都清 pending，即使仍是同一包名+字段（计划硬约束，不跨会话保留）。 */

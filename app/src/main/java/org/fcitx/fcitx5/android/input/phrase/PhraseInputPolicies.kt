@@ -9,8 +9,15 @@ package org.fcitx.fcitx5.android.input.phrase
  *
  * Task 0 的真机焦点恢复 spike 尚未通过（无设备环境）；在 spike 通过前
  * [PHRASE_INPUT_VIEW_RESTORE_ENABLED] 必须保持 `false`。此时 `InputView` 始终按原逻辑回到
- * `KeyboardWindow`，不自动挂载 `PhraseWindow`；目标绑定填充、手动打开面板与搜索结果显式确认
- * 路径不受影响。spike 通过后仅需把该常量改为 `true` 并补充真机验收记录。
+ * `KeyboardWindow`，不自动挂载 `PhraseWindow`：
+ * - 面板内直接点击条目的目标绑定填充、手动打开面板仍可用；
+ * - Activity 返回后的 restore/搜索结果选中条目**不会自动恢复面板**；它们可能随返回后的锁定/
+ *   过期/TTL 被清理，若仍保留则需用户手动打开面板才会消费（搜索选中条目的确认/自动填充语义
+ *   以实际保留与手动打开路径为准）。
+ *
+ * spike 通过后**不能只改常量**：必须同时完成真机焦点恢复验收，并在 flag=true 下验证 Activity
+ * 返回时旧窗口 `onDetached` 仍受恢复保护、新窗口 `onAttached` 成功 `consumeRestore()` 并消费
+ * 搜索结果/确认；相关 controller 顺序测试见 `PhraseSessionControllerTest`。
  */
 object PhraseInputViewRestorePolicy {
 
@@ -18,7 +25,8 @@ object PhraseInputViewRestorePolicy {
      * 是否允许 `InputView.startInput` 在 Activity 返回后自动恢复 `PhraseWindow`。
      *
      * 默认 `false`：Task 0 真机焦点恢复 spike 未通过前不得启用；失败回退为仅键盘窗口并保留
-     * 目标绑定提交。
+     * 目标绑定提交。启用前需完成真机 spike 与 flag=true 恢复顺序/窗口 detach-attach 验收，
+     * 不是仅修改本常量。
      */
     const val PHRASE_INPUT_VIEW_RESTORE_ENABLED: Boolean = false
 
@@ -28,7 +36,8 @@ object PhraseInputViewRestorePolicy {
      * @param restorePending 是否存在 Task 4 待恢复请求。
      * @param pendingHostTarget 启动内部 Activity 前记录的宿主输入目标。
      * @param currentTarget 当前活跃输入目标。
-     * @param enabled 功能开关；生产固定传默认常量，测试可显式传 `true` 验证匹配逻辑。
+     * @param enabled 功能开关；生产由 `PhraseSessionController` 传默认常量（false），测试可显式
+     * 传 `true`（或给控制器注入 `restoreWindowEnabled = true`）验证匹配与启用后的恢复顺序。
      * @return 仅当开关开启、有恢复请求、原宿主目标与当前目标包名+字段指纹一致且当前可填充时返回 true。
      */
     fun shouldRestore(

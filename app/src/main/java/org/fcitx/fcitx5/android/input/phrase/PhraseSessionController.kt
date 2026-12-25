@@ -124,6 +124,9 @@ interface PhraseUiStateHooks {
  * @param currentTarget 读取当前活跃输入目标（由 IME 服务根据 `InputSessionTracker` 与当前
  * `InputConnection` 构造）。
  * @param uiState Task 4 结果总线钩子（Activity 流程/恢复请求/清理）。
+ * @param restoreWindowEnabled 自动恢复面板开关；生产默认取
+ * [PhraseInputViewRestorePolicy.PHRASE_INPUT_VIEW_RESTORE_ENABLED]（Task 0 spike 前为 false）。
+ * 仅测试注入 true 以覆盖未来启用后的恢复顺序；生产服务不得显式传 true。
  */
 class PhraseSessionController(
     private val clock: () -> Long,
@@ -131,6 +134,8 @@ class PhraseSessionController(
     private val vault: PhraseVaultSession,
     private val currentTarget: () -> PhraseTarget?,
     private val uiState: PhraseUiStateHooks,
+    private val restoreWindowEnabled: Boolean =
+        PhraseInputViewRestorePolicy.PHRASE_INPUT_VIEW_RESTORE_ENABLED,
 ) {
     companion object {
         /**
@@ -272,9 +277,14 @@ class PhraseSessionController(
      * 判断 `InputView.startInput()` 是否应优先恢复 `PhraseWindow` 而非回到键盘。
      *
      * 恢复决策委托给 [PhraseInputViewRestorePolicy]：Task 0 真机 spike 未通过前开关为 false，
-     * 始终返回 false（`InputView` 回退键盘窗口，目标绑定提交不受影响）。即使开关关闭，本方法
-     * 仍会在“恢复请求存在、原宿主目标未过期且与当前目标包名+字段匹配”时标记宿主已返回，从而
-     * 结束恢复保护，避免返回后的键盘隐藏/焦点丢失继续被跳过。
+     * 返回 false（`InputView` 回退键盘窗口，目标绑定提交仍可用）。此时若恢复请求存在且原宿主
+     * 目标与当前目标匹配，会标记宿主已返回从而结束恢复保护；开关开启且策略返回 true 时**不**
+     * 提前结束保护：必须等新 `PhraseWindow.onAttached` 消费 restore/选中条目
+     * （[onRestoreCompleted]/[offerRestoredSelection]）后才结束，否则新窗口 attach 前的旧窗口
+     * `onDetached` 会误锁并清掉 restore/selection/pendingHostTarget。
+     *
+     * 开启开关不能只改常量：还需真机焦点恢复 spike 验收，并验证 flag=true 下旧窗口 `onDetached`
+     * 受恢复保护、新窗口 `onAttached` 成功消费 restore/选中条目（见 `PhraseSessionControllerTest`）。
      *
      * 恢复面板本身不消费 secret；真正提交时由 [PhraseTargetVerifier] 要求活跃连接/强目标，否则
      * 拒绝并清 pending。
@@ -290,16 +300,24 @@ class PhraseSessionController(
         val pending = synchronized(stateLock) { pendingHostTarget } ?: return false
         val restorePending = uiState.isRestorePending()
         val current = currentTarget()
-        if (restorePending && current != null && current.isFillable &&
-            PhraseTargetVerifier.isSameHostField(pending, current)
-        ) {
-            synchronized(stateLock) { pendingHostTargetReturned = true }
-        }
-        return PhraseInputViewRestorePolicy.shouldRestore(
+        val shouldRestore = PhraseInputViewRestorePolicy.shouldRestore(
             restorePending = restorePending,
             pendingHostTarget = pending,
             currentTarget = current,
+            enabled = restoreWindowEnabled,
         )
+        if (shouldRestore) {
+            // 保持恢复保护：新窗口 attach 前旧窗口 onDetached 不能 lockAll 清掉 restore/selection。
+            synchronized(stateLock) { pendingHostTargetReturned = false }
+        } else if (restorePending && (!restoreWindowEnabled ||
+                (current != null && current.isFillable &&
+                    PhraseTargetVerifier.isSameHostField(pending, current)))
+        ) {
+            // 已确认不恢复（feature flag=false，或开启时目标不匹配/不可填充）：结束保护，让旧窗口
+            // detach/隐藏事件走锁定清理。
+            synchronized(stateLock) { pendingHostTargetReturned = true }
+        }
+        return shouldRestore
     }
 
     /**
@@ -331,7 +349,9 @@ class PhraseSessionController(
      *   锁定（避免本应用 EditText/无效输入框让恢复保护长期存在）；若存在 Activity 流程（例如
      *   在编辑页 EditText 中使用本 IME），只清 pending，不清恢复状态/不锁 vault；
      * - 存在启动前记录的宿主目标（Activity 返回）：先 prune 过期目标；包名+字段匹配且仍有恢复
-     *   请求时保留目标并标记宿主已返回；不匹配、过期或没有恢复请求则清空并锁定；
+     *   请求时保留目标；仅当恢复策略确认不恢复（feature flag=false 等）才标记宿主已返回并结束
+     *   保护，flag=true 且策略通过时保持保护直到新窗口消费 restore/选中条目；不匹配、过期或没有
+     *   恢复请求则清空并锁定；
      * - 无 Activity 返回：外部宿主包名变化（切应用）则锁定；同应用字段变化只清 pending。
      *
      * @param target 最新输入目标；无输入会话时可传 null。
@@ -362,11 +382,20 @@ class PhraseSessionController(
             pendingHostTarget to lastExternalPackage
         }
         if (pendingHost != null) {
+            val restorePending = uiState.isRestorePending()
             val sameHostField = PhraseTargetVerifier.isSameHostField(pendingHost, target)
-            if (sameHostField && uiState.isRestorePending()) {
+            if (sameHostField && restorePending) {
+                val shouldRestore = PhraseInputViewRestorePolicy.shouldRestore(
+                    restorePending = restorePending,
+                    pendingHostTarget = pendingHost,
+                    currentTarget = target,
+                    enabled = restoreWindowEnabled,
+                )
                 synchronized(stateLock) {
                     lastExternalPackage = target.packageName
-                    pendingHostTargetReturned = true
+                    // 仅当确认不恢复（flag=false 等）才结束恢复保护；flag=true 时等新窗口 onAttached
+                    // 消费 restore/selection（onRestoreCompleted/offerRestoredSelection）后再结束。
+                    pendingHostTargetReturned = !shouldRestore
                 }
                 return
             }
