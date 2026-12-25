@@ -14,7 +14,10 @@ import org.junit.Assert.fail
 import org.junit.Test
 import java.security.KeyPairGenerator
 import java.security.Signature
+import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
+import java.security.spec.ECParameterSpec
+import java.security.spec.ECPoint
 
 /**
  * `MonicaBridgeIdentity` 的纯 JVM 签名/验签测试。
@@ -92,6 +95,29 @@ class MonicaBridgeIdentityTest {
             sign()
         }
         assertFalse(MonicaBridgeIdentity.verify(data, signature, p384.public.encoded))
+    }
+
+    @Test
+    fun `p256 validation requires exact secp256r1 parameters`() {
+        val p256 = KeyPairGenerator.getInstance("EC").apply {
+            initialize(ECGenParameterSpec("secp256r1"))
+        }.generateKeyPair().public as ECPublicKey
+        val params = p256.params
+        assertTrue(MonicaBridgeIdentity.isP256PublicKey(p256))
+
+        // 同一 256 位域/阶长/cofactor，但生成元不同：旧实现会误接受，精确参数校验必须拒绝。
+        val wrongGenerator = object : ECPublicKey {
+            override val params: ECParameterSpec = ECParameterSpec(
+                params.curve,
+                ECPoint(params.generator.affineX.add(java.math.BigInteger.ONE), params.generator.affineY),
+                params.order,
+                params.cofactor,
+            )
+            override val algorithm: String get() = p256.algorithm
+            override val format: String get() = p256.format
+            override val encoded: ByteArray get() = p256.encoded
+        }
+        assertFalse(MonicaBridgeIdentity.isP256PublicKey(wrongGenerator))
     }
 
     @Test

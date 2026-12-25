@@ -407,7 +407,7 @@ class MonicaBridgeSignedRequestTest {
     }
 
     @Test
-    fun `signed error response verifies with full context or empty context`() {
+    fun `full-context error verifies and empty-context form2 error is rejected as unbound invalid response`() {
         val params = BridgeRequestParams.Search(sessionToken, "邮箱", 20)
         val request = signer.createSignedRequest(
             MonicaBridgeContract.METHOD_SEARCH,
@@ -433,7 +433,15 @@ class MonicaBridgeSignedRequestTest {
             echo = BridgeResponseEcho.None,
             emptyContext = true,
         )
-        signer.verifyErrorResponse(request, params, unparseable, server.serverKeyPair.public.encoded)
+        val unbound = try {
+            signer.verifyErrorResponse(request, params, unparseable, server.serverKeyPair.public.encoded)
+            null
+        } catch (e: MonicaBridgeException) {
+            e
+        }
+        assertTrue(unbound != null)
+        assertEquals(MonicaBridgeError.INVALID_RESPONSE, unbound!!.error)
+        assertTrue(unbound.unboundResponse)
 
         val invalidShape = assertThrows(IllegalArgumentException::class.java) {
             signedEnvelope(

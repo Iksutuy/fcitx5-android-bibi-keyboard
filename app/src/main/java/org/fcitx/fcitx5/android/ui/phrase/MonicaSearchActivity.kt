@@ -313,6 +313,7 @@ class MonicaSearchActivity : AppCompatActivity() {
         }
         authTimeoutJob?.cancel()
         authTimeoutJob = null
+        authInProgress = false
         exchanging = false
         authHostLaunched = false
         MonicaBridgeSession.endExternalAuthorization()
@@ -371,7 +372,11 @@ class MonicaSearchActivity : AppCompatActivity() {
 
     /** 读取输入并校验后启动搜索；空查询等本地错误直接展示且不绑定服务。 */
     private fun performSearch() {
-        if (handedOff || authInProgress || exchanging || fetchingSecret) return
+        if (!screenActive || handedOff || authInProgress || exchanging || fetchingSecret ||
+            isFinishing || isDestroyed
+        ) {
+            return
+        }
         val raw = binding.searchInput.text?.toString().orEmpty()
         val query = try {
             MonicaBridgeInputPolicy.requireSearchQuery(raw)
@@ -388,7 +393,11 @@ class MonicaSearchActivity : AppCompatActivity() {
      * @param query 已校验/规范化查询词。
      */
     private fun startSearch(query: String) {
-        if (handedOff || authInProgress || exchanging || fetchingSecret) return
+        if (!screenActive || handedOff || authInProgress || exchanging || fetchingSecret ||
+            isFinishing || isDestroyed
+        ) {
+            return
+        }
         workJob?.cancel()
         hideAction()
         clearResultsOnly()
@@ -406,7 +415,7 @@ class MonicaSearchActivity : AppCompatActivity() {
                     connecting = false
                     updateBusy()
                 }
-                if (!screenActive || handedOff) return@launch
+                if (!screenActive || handedOff || isFinishing || isDestroyed) return@launch
                 val session = MonicaBridgeSession.session()
                 if (session == null ||
                     !MonicaBridgeContract.scopeAllows(session.scopeMask, MonicaBridgeContract.SCOPE_SEARCH)
@@ -441,11 +450,13 @@ class MonicaSearchActivity : AppCompatActivity() {
                     e.error == MonicaBridgeError.AUTH_REQUIRED ||
                     e.error == MonicaBridgeError.AUTH_EXPIRED
                 ) {
-                    pendingAfterAuth = PendingAfterAuth.Search(
-                        query,
-                        MonicaBridgeInputPolicy.DEFAULT_SEARCH_LIMIT,
-                    )
-                    startAuthorization()
+                    if (screenActive && !handedOff && !isFinishing && !isDestroyed) {
+                        pendingAfterAuth = PendingAfterAuth.Search(
+                            query,
+                            MonicaBridgeInputPolicy.DEFAULT_SEARCH_LIMIT,
+                        )
+                        startAuthorization()
+                    }
                 } else if (screenActive && !handedOff) {
                     showError(e)
                 }
@@ -470,7 +481,9 @@ class MonicaSearchActivity : AppCompatActivity() {
      * 授权期间保留 `pendingAfterAuth` 与 authToken；`onStop` 不会清除，直到结果回调或锁屏/销毁。
      */
     private fun startAuthorization() {
-        if (authInProgress || handedOff || exchanging || isFinishing || isDestroyed) return
+        if (!screenActive || authInProgress || handedOff || exchanging || isFinishing || isDestroyed) {
+            return
+        }
         if (pendingAfterAuth == null) return
         authInProgress = true
         authEpoch += 1L
@@ -551,7 +564,15 @@ class MonicaSearchActivity : AppCompatActivity() {
         authTimeoutJob?.cancel()
         authTimeoutJob = null
         MonicaBridgeSession.endExternalAuthorization()
-        if (handedOff || isFinishing || isDestroyed) return
+        if (!screenActive || handedOff || isFinishing || isDestroyed) {
+            if (!handedOff) {
+                authInProgress = false
+                authHostLaunched = false
+                pendingAfterAuth = null
+                client?.cancelAuthorization()
+            }
+            return
+        }
         authInProgress = false
         authHostLaunched = false
         if (resultCode != Activity.RESULT_OK) {
@@ -639,7 +660,11 @@ class MonicaSearchActivity : AppCompatActivity() {
 
     /** 读取所选条目密码；成功验签后写入进程内 pending 并交接给 IME。 */
     private fun fetchSecret(entry: MonicaBridgeEntrySummary) {
-        if (handedOff || authInProgress || exchanging || fetchingSecret) return
+        if (!screenActive || handedOff || authInProgress || exchanging || fetchingSecret ||
+            isFinishing || isDestroyed
+        ) {
+            return
+        }
         workJob?.cancel()
         fetchingSecret = true
         updateBusy()
@@ -653,8 +678,10 @@ class MonicaSearchActivity : AppCompatActivity() {
                 ) {
                     fetchingSecret = false
                     updateBusy()
-                    pendingAfterAuth = PendingAfterAuth.RevealSecret(entry)
-                    startAuthorization()
+                    if (screenActive && !handedOff && !isFinishing && !isDestroyed) {
+                        pendingAfterAuth = PendingAfterAuth.RevealSecret(entry)
+                        startAuthorization()
+                    }
                     return@launch
                 }
                 val secret = client?.getEntrySecret(entry.id)
@@ -681,8 +708,10 @@ class MonicaSearchActivity : AppCompatActivity() {
                     e.error == MonicaBridgeError.AUTH_REQUIRED ||
                     e.error == MonicaBridgeError.AUTH_EXPIRED
                 ) {
-                    pendingAfterAuth = PendingAfterAuth.RevealSecret(entry)
-                    startAuthorization()
+                    if (screenActive && !handedOff && !isFinishing && !isDestroyed) {
+                        pendingAfterAuth = PendingAfterAuth.RevealSecret(entry)
+                        startAuthorization()
+                    }
                 } else if (screenActive && !handedOff) {
                     showError(e)
                 }

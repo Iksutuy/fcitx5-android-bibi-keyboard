@@ -210,6 +210,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
                     MonicaBridgeSession.clearForExternalActivityLock()
                 }
             },
+            shouldPreserveRestoreTarget = { MonicaBridgeSession.isExternalAuthorizationActive() },
         )
     }
 

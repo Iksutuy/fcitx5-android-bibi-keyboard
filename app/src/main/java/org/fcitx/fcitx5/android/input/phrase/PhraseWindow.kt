@@ -354,10 +354,8 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         MonicaBridgeSession.clearAll()
         selectionJob?.cancel()
         selectionJob = service.lifecycleScope.launch {
-            // 外部 Monica 授权页会使本应用短暂进入后台，会话控制器可能已清掉启动前记录的宿主目标；
-            // 此时回退到当前输入目标（仍走同样的强目标/显式确认校验），避免授权返回后无法填充。
+            // 只按授权前记录的原始宿主目标匹配；不匹配/过期/无目标一律丢弃，不回退到当前目标。
             val request = sessionController.offerRestoredSelection(PhraseFillKind.SECRET)
-                ?: sessionController.offerFill(PhraseFillKind.SECRET)
             if (request == null) {
                 PhraseUiController.clearRestore()
                 sessionController.onRestoreCompleted()

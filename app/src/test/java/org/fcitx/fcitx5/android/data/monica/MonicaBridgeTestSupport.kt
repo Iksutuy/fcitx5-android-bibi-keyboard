@@ -209,6 +209,9 @@ internal class FakeMonicaServer(
     /** 强制 `closeAuthorization` 返回的错误状态。 */
     var forceCloseStatus: Int? = null
 
+    /** 为 true 时错误响应使用空上下文 + None 回显（form-2）；用于空上下文不触发状态变更测试。 */
+    var emptyContextErrors: Boolean = false
+
     /** 篡改握手响应的服务端签名，模拟签名校验失败。 */
     var tamperHandshakeSignature: Boolean = false
 
@@ -429,7 +432,7 @@ internal class FakeMonicaServer(
             else -> MonicaBridgeContract.STATUS_OK
         }
         if (status != MonicaBridgeContract.STATUS_OK) {
-            return authResultError(signError(request, params, MonicaBridgeContract.METHOD_REQUEST_AUTHORIZATION, status))
+            return authResultError(signedErrorEnvelope(request, params, MonicaBridgeContract.METHOD_REQUEST_AUTHORIZATION, status))
         }
         val authToken = newAuthToken()
         val intent = BridgeAuthIntent().apply {
@@ -473,7 +476,7 @@ internal class FakeMonicaServer(
         }
         if (status != MonicaBridgeContract.STATUS_OK) {
             return sessionResultError(
-                signError(request, params, MonicaBridgeContract.METHOD_GET_AUTHORIZATION_STATE, status)
+                signedErrorEnvelope(request, params, MonicaBridgeContract.METHOD_GET_AUTHORIZATION_STATE, status)
             )
         }
         val newSessionId = nextId()
@@ -522,7 +525,7 @@ internal class FakeMonicaServer(
         }
         if (status != MonicaBridgeContract.STATUS_OK) {
             return searchResultError(
-                signError(request, params, MonicaBridgeContract.METHOD_SEARCH, status)
+                signedErrorEnvelope(request, params, MonicaBridgeContract.METHOD_SEARCH, status)
             )
         }
         val entries = searchEntries.take(limit.coerceAtLeast(0)).toTypedArray()
@@ -554,7 +557,7 @@ internal class FakeMonicaServer(
         }
         if (status != MonicaBridgeContract.STATUS_OK) {
             return secretResultError(
-                signError(request, params, MonicaBridgeContract.METHOD_GET_ENTRY_SECRET, status)
+                signedErrorEnvelope(request, params, MonicaBridgeContract.METHOD_GET_ENTRY_SECRET, status)
             )
         }
         val envelope = baseEnvelopeFromRequest(request, MonicaBridgeContract.METHOD_GET_ENTRY_SECRET)
@@ -585,7 +588,7 @@ internal class FakeMonicaServer(
                 signEnvelope(it, BridgeResponsePayload.Close, BridgeResponseEcho.None)
             }
         } else {
-            signError(request, params, MonicaBridgeContract.METHOD_CLOSE_AUTHORIZATION, status)
+            signedErrorEnvelope(request, params, MonicaBridgeContract.METHOD_CLOSE_AUTHORIZATION, status)
         }
         sessionActive = false
         currentSessionToken = null
@@ -669,6 +672,19 @@ internal class FakeMonicaServer(
         signEnvelope(empty, BridgeResponsePayload.Error(status), BridgeResponseEcho.None)
         return empty
     }
+
+    /** 按切换标志构造错误信封：默认完整上下文，空上下文模式使用 form-2（空上下文 + None）。 */
+    private fun signedErrorEnvelope(
+        request: SignedRequest,
+        params: BridgeRequestParams,
+        method: String,
+        status: Int,
+    ): SignedEnvelope =
+        if (emptyContextErrors) {
+            emptyErrorEnvelope(method, status)
+        } else {
+            signError(request, params, method, status)
+        }
 
     /** 构造确认握手错误的已签名信封（请求可解析时的完整上下文 + None 回显）。 */
     private fun confirmErrorEnvelope(

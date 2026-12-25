@@ -230,8 +230,14 @@ class MonicaBridgeSigner(
             }
         }
         if (isUnparseableErrorEnvelope(envelope)) {
+            // 空上下文 form-2 即使签名有效也无法绑定到本请求：只确认签名有效，随后按无效响应
+            // 拒绝；调用方不得使用 envelope.status 映射具体错误或清理 token/会话。
             verifyCanonicalResponse(envelope, payload, BridgeResponseEcho.None, serverPublicKeyDer)
-            return
+            throw MonicaBridgeException(
+                MonicaBridgeError.INVALID_RESPONSE,
+                status = envelope.status,
+                unboundResponse = true,
+            )
         }
         throw MonicaBridgeException(MonicaBridgeError.INVALID_RESPONSE)
     }
@@ -288,9 +294,17 @@ class MonicaBridgeSigner(
         val matches = runCatching {
             BridgeCanonicalizer.requireConfirmResponseMatchesHandshake(request, handshakeResponse, envelope)
         }.isSuccess
-        if (matches || isUnparseableErrorEnvelope(envelope)) {
+        if (matches) {
             verifyCanonicalResponse(envelope, payload, BridgeResponseEcho.None, serverPublicKeyDer)
             return
+        }
+        if (isUnparseableErrorEnvelope(envelope)) {
+            verifyCanonicalResponse(envelope, payload, BridgeResponseEcho.None, serverPublicKeyDer)
+            throw MonicaBridgeException(
+                MonicaBridgeError.INVALID_RESPONSE,
+                status = envelope.status,
+                unboundResponse = true,
+            )
         }
         throw MonicaBridgeException(MonicaBridgeError.INVALID_RESPONSE)
     }

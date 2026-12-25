@@ -129,6 +129,8 @@ interface PhraseUiStateHooks {
  * 仅测试注入 true 以覆盖未来启用后的恢复顺序；生产服务不得显式传 true。
  * @param onSecretsInvalidated 敏感状态失效钩子（Task 9：清理进程内 Monica token/session/pending）；
  * 参数为触发锁定的原因，null 表示启动内部 Activity 前。默认空实现以保持旧测试/调用方兼容。
+ * @param shouldPreserveRestoreTarget 外部 Monica 授权页进行中时为 true；此时普通锁事件保留
+ * 授权前记录的宿主目标，返回后仍只按该原始目标匹配。默认 true 关闭以保持既有行为。
  */
 class PhraseSessionController(
     private val clock: () -> Long,
@@ -139,6 +141,7 @@ class PhraseSessionController(
     private val restoreWindowEnabled: Boolean =
         PhraseInputViewRestorePolicy.PHRASE_INPUT_VIEW_RESTORE_ENABLED,
     private val onSecretsInvalidated: (PhraseLockReason?) -> Unit = { _ -> },
+    private val shouldPreserveRestoreTarget: () -> Boolean = { false },
 ) {
     companion object {
         /**
@@ -593,9 +596,18 @@ class PhraseSessionController(
      * 但避免面板关闭路径重复调用）；状态清理与监听器通知始终执行一次。
      */
     private fun lockInternal(reason: PhraseLockReason, vaultLocked: Boolean = false) {
+        // 外部 Monica 授权页会让本应用短暂进入后台/发生 IME 会话变化；此时保留启动前记录的
+        // 原始宿主目标，返回后 offerRestoredSelection 仍只按该目标匹配（跨应用/新连接走既有
+        // REJECTED/CONFIRMATION_REQUIRED 校验）。锁屏/设备锁定/服务销毁必须清掉目标。
+        val preserveRestoreTarget = shouldPreserveRestoreTarget() &&
+            reason != PhraseLockReason.SCREEN_OFF &&
+            reason != PhraseLockReason.DEVICE_LOCKED &&
+            reason != PhraseLockReason.SERVICE_DESTROYED
         pendingFill.clear()
         synchronized(stateLock) {
-            clearRestoreTargetLocked()
+            if (!preserveRestoreTarget) {
+                clearRestoreTargetLocked()
+            }
             trackedEncryptedGroups.clear()
         }
         uiState.clearSelection()

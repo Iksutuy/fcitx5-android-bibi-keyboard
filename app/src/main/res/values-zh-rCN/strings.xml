@@ -530,7 +530,7 @@
     <string name="monica_bridge_guide_title">使用准备与隐私</string>
     <string name="monica_bridge_guide_summary">密码桥的工作范围、不保存的内容与配对步骤。</string>
     <string name="monica_bridge_guide_dialog_title">Monica 密码桥</string>
-    <string name="monica_bridge_guide_dialog_message">1. 安装包含密码桥服务与授权页的 Monica 分支版本。\n2. 在 Fcitx 设置中启用 Monica 来源并检查信任状态。\n3. 搜索 Monica 条目，按提示在 Monica 中完成授权。\n4. 只有在你选择条目并确认填充目标后，才会获取密码。\n\nFcitx 不会把密码写入剪贴板、日志、备份或 Intent extras。授权 token 与会话只保存在内存中并快速过期。</string>
+    <string name="monica_bridge_guide_dialog_message">1. 安装包含密码桥服务与授权页的 Monica 分支版本（包名 takagi.ru.monica）。debug 构建使用固定的调试证书；release 构建需要下面显示的期望签名证书 pin。\n2. 在 Fcitx 设置中启用 Monica 来源并检查信任状态。\n3. 搜索 Monica 条目，按提示在 Monica 中完成授权。\n4. 选择条目并在密码获取后重新打开 Fcitx 键盘/面板（自动恢复面板已关闭），按提示确认填充目标。\n\nFcitx 不会把密码写入剪贴板、日志、备份或 Intent extras。授权 token 与会话只保存在内存中并快速过期。</string>
     <string name="monica_bridge_open_monica_title">打开 Monica</string>
     <string name="monica_bridge_open_monica_summary">在 Monica 中检查桥白名单、配对与保险库锁定状态。</string>
     <string name="monica_bridge_unpair_title">解除本地配对</string>

@@ -128,6 +128,8 @@ class MonicaBridgeException(
     val error: MonicaBridgeError,
     val status: Int? = null,
     cause: Throwable? = null,
+    /** 服务端返回空上下文 form-2 错误信封：验签通过也不能绑定请求，不得据此改变会话状态。 */
+    internal val unboundResponse: Boolean = false,
 ) : Exception(error.name, cause) {
 
     /** 脱敏字符串：只输出错误码与状态码，不输出 cause 内容。 */

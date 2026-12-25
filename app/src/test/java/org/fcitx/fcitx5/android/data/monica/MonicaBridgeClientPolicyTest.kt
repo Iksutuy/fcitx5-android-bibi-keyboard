@@ -400,22 +400,54 @@ class MonicaBridgeClientPolicyTest {
     }
 
     @Test
-    fun `tampered search response is rejected and session cleared`() {
+    fun `tampered search response is rejected session cleared and transport closed`() {
         runBlocking {
             connectAndAuthorize()
+            val closeBefore = factory.closeCalls
             server.tamperResponseSignature = true
             assertError(MonicaBridgeError.INVALID_SIGNATURE) { client.search("git", 20) }
             assertNull(MonicaBridgeSession.session())
+            assertTrue(factory.closeCalls > closeBefore)
         }
     }
 
     @Test
-    fun `response context mismatch is rejected and results discarded`() {
+    fun `response context mismatch is rejected results discarded and transport closed`() {
         runBlocking {
             connectAndAuthorize()
+            val closeBefore = factory.closeCalls
             server.wrongResponseRequestId = true
             assertError(MonicaBridgeError.INVALID_RESPONSE) { client.search("git", 20) }
             assertNull(MonicaBridgeSession.session())
+            assertTrue(factory.closeCalls > closeBefore)
+        }
+    }
+
+    @Test
+    fun `empty-context form2 error is unbound invalid response and does not change session or transport`() {
+        runBlocking {
+            connectAndAuthorize()
+            val session = MonicaBridgeSession.session()
+            assertTrue(session != null)
+            val closeBefore = factory.closeCalls
+            server.emptyContextErrors = true
+            server.forceSearchStatus = MonicaBridgeContract.STATUS_AUTH_REQUIRED
+            val error = try {
+                client.search("git", 20)
+                fail("expected unbound form-2 error")
+                null
+            } catch (e: MonicaBridgeException) {
+                e
+            }
+            assertTrue(error != null)
+            assertEquals(MonicaBridgeError.INVALID_RESPONSE, error!!.error)
+            assertTrue(error.unboundResponse)
+            assertEquals(session, MonicaBridgeSession.session())
+            assertEquals(closeBefore, factory.closeCalls)
+
+            server.emptyContextErrors = false
+            server.forceSearchStatus = null
+            assertEquals(1, client.search("git", 20).size)
         }
     }
 

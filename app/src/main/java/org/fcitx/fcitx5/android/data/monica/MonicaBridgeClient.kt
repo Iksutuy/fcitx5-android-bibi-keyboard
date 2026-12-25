@@ -789,10 +789,19 @@ class MonicaBridgeClient(
 
     /** 处理本地/传输终端错误：验签失败/上下文不合法/服务死亡/超时清除会话与握手。 */
     private fun handleTerminalError(error: MonicaBridgeException) {
+        // 空上下文 form-2 错误没有可绑定的请求上下文：统一 INVALID_RESPONSE，且不得按其中的
+        // 不可信 status 清 token/会话或关闭传输（保持状态不变）。
+        if (error.unboundResponse) return
         when (error.error) {
             MonicaBridgeError.INVALID_SIGNATURE,
             MonicaBridgeError.INVALID_RESPONSE,
             MonicaBridgeError.REPLAY,
+            -> {
+                // 验签/上下文/重放失败：清理会话与握手并关闭传输，强制重新绑定与握手。
+                MonicaBridgeSession.clearSession()
+                MonicaBridgeSession.clearHandshake()
+                closeTransportLocked()
+            }
             MonicaBridgeError.SERVICE_DIED,
             MonicaBridgeError.SERVICE_UNAVAILABLE,
             MonicaBridgeError.TIMEOUT,

@@ -269,4 +269,58 @@ class MonicaBridgeWiringTest {
         assertTrue(mainSource.contains("SettingsRoute.MonicaBridge"))
         assertTrue(controllerSource.contains("onSecretsInvalidated"))
     }
+
+    @Test
+    fun `bridge api is compiled as an aidl-enabled library module`() {
+        val module = repoText("lib/monica-bridge-api/build.gradle.kts")
+        assertTrue(module.contains("aidl = true"))
+        assertTrue(module.contains("libs/monica-bridge-api/src/main/java"))
+        assertTrue(module.contains("libs/monica-bridge-api/src/main/aidl"))
+        assertTrue(repoText("app/build.gradle.kts").contains("project(\":lib:monica-bridge-api\")"))
+        assertTrue(repoText("settings.gradle.kts").contains("include(\":lib:monica-bridge-api\")"))
+    }
+
+    @Test
+    fun `monica fill has no current-target fallback and search guards lifecycle races`() {
+        val windowSource = repoText(
+            "app/src/main/java/org/fcitx/fcitx5/android/input/phrase/PhraseWindow.kt"
+        )
+        val monicaFill = windowSource
+            .substringAfter("private fun handleMonicaPendingFill()")
+            .substringBefore("private fun maybeConsumeRestoredSelection()")
+        assertTrue(monicaFill.contains("offerRestoredSelection"))
+        assertFalse("monica handoff must not fall back to current target", monicaFill.contains("offerFill"))
+
+        val searchSource = repoText(
+            "app/src/main/java/org/fcitx/fcitx5/android/ui/phrase/MonicaSearchActivity.kt"
+        )
+        val onStop = searchSource
+            .substringAfter("override fun onStop()")
+            .substringBefore("override fun onWindowFocusChanged")
+        assertTrue("onStop must reset authInProgress on normal stop", onStop.contains("authInProgress = false"))
+        assertTrue(
+            "performSearch/startSearch/fetchSecret must guard screenActive/finishing",
+            searchSource.contains(
+                "if (!screenActive || handedOff || authInProgress || exchanging || fetchingSecret ||"
+            ),
+        )
+        assertTrue(
+            "startAuthorization must require active foreground",
+            searchSource.contains(
+                "if (!screenActive || authInProgress || handedOff || exchanging || isFinishing || isDestroyed)"
+            ),
+        )
+        assertTrue(
+            "automatic authorization after auth error must check screenActive",
+            searchSource.contains("if (screenActive && !handedOff && !isFinishing && !isDestroyed)"),
+        )
+
+        val policySource = repoText(
+            "app/src/main/java/org/fcitx/fcitx5/android/input/phrase/PhraseInputPolicies.kt"
+        )
+        assertTrue(
+            "Task 0 gate: automatic panel restore must remain disabled",
+            policySource.contains("PHRASE_INPUT_VIEW_RESTORE_ENABLED: Boolean = false"),
+        )
+    }
 }

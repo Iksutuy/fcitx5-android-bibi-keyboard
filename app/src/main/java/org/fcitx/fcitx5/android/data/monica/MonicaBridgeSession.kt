@@ -292,18 +292,54 @@ object MonicaBridgeSession {
             pendingAuthorization = null
             authorizationIssuedAtMs = 0L
             currentSession = null
+            externalAuthorizationActive = false
         }
     }
 
-    /** 清除全部状态（含 pending secret）；用于锁定/屏幕关闭/服务销毁/显式解除。 */
-    fun clearAll() {
+    /**
+     * 标记“一次性授权入口已交给外部 Monica 授权页”。
+     *
+     * 仅授权页位于前台期间为 true；此期间的普通锁事件（应用切后台/IME 会话变化）用
+     * [clearForExternalActivityLock] 保留握手与一次性 authToken，锁屏/熄屏/服务销毁仍由调用方
+     * 使用 [clearAll] 强制清空。
+     */
+    fun beginExternalAuthorization() {
+        synchronized(lock) { externalAuthorizationActive = true }
+    }
+
+    /** 结束外部授权状态（授权页返回、取消、失败或页面销毁时）。 */
+    fun endExternalAuthorization() {
+        synchronized(lock) { externalAuthorizationActive = false }
+    }
+
+    /** 当前是否处于外部 Monica 授权页等待期。 */
+    fun isExternalAuthorizationActive(): Boolean =
+        synchronized(lock) { externalAuthorizationActive }
+
+    /**
+     * 会话控制器锁事件使用的清理入口。
+     *
+     * 始终清除 pending secret；仅当外部授权期仍有效且握手/authToken 都存在时保留二者用于返回后
+     * 兑换会话（同时清掉旧会话）。其他情况按 [clearAll] 全清。锁屏/熄屏/服务销毁由调用方强制
+     * 调用 [clearAll]，不经过此方法。
+     */
+    fun clearForExternalActivityLock() {
         synchronized(lock) {
-            clearHandshakeLocked()
-            pendingAuthorization = null
-            authorizationIssuedAtMs = 0L
-            currentSession = null
             pendingSecretValue = null
+            if (externalAuthorizationActive &&
+                pendingAuthorization != null &&
+                handshakeIdValue != null
+            ) {
+                currentSession = null
+            } else {
+                clearAllLocked()
+            }
         }
+    }
+
+    /** 清除全部状态（含 pending secret）并复位外部授权标志；用于锁定/屏幕关闭/服务销毁/显式解除。 */
+    fun clearAll() {
+        synchronized(lock) { clearAllLocked() }
     }
 
     /**

@@ -189,13 +189,16 @@ class MonicaBridgeSessionTest {
         )
         MonicaBridgeSession.beginAuthorization(authorization())
         MonicaBridgeSession.offerPendingSecret("secret", "Title", "entry-1")
+        assertFalse(MonicaBridgeSession.isExternalAuthorizationActive())
         MonicaBridgeSession.beginExternalAuthorization()
+        assertTrue(MonicaBridgeSession.isExternalAuthorizationActive())
         MonicaBridgeSession.clearForExternalActivityLock()
         assertEquals(handshakeId, MonicaBridgeSession.handshakeId())
         assertTrue(MonicaBridgeSession.authorization() != null)
         assertNull(MonicaBridgeSession.peekPendingSecret())
 
         MonicaBridgeSession.endExternalAuthorization()
+        assertFalse(MonicaBridgeSession.isExternalAuthorizationActive())
         MonicaBridgeSession.clearForExternalActivityLock()
         assertNull(MonicaBridgeSession.handshakeId())
         assertNull(MonicaBridgeSession.authorization())
@@ -205,6 +208,7 @@ class MonicaBridgeSessionTest {
     fun `clearAll resets external authorization flag`() {
         MonicaBridgeSession.beginExternalAuthorization()
         MonicaBridgeSession.clearAll()
+        assertFalse(MonicaBridgeSession.isExternalAuthorizationActive())
         MonicaBridgeSession.setHandshake(
             handshakeId = handshakeId,
             serverPublicKeyFingerprint = serverFingerprint,

@@ -47,16 +47,6 @@ android {
         }
     }
 
-    sourceSets {
-        // MIT 许可的 monica-bridge-api 协议模块通过 git submodule 固定在 8caa6f4，作为固定源码依赖
-        // 编译进 app；不复制/修改协议仓库，子模块始终是唯一来源。AIDL 与 Kotlin 契约必须分别加入
-        // aidl/kotlin 源集（AGP 的 Kotlin 源集不会自动继承 java 源集）。
-        getByName("main") {
-            kotlin.srcDir("$rootDir/libs/monica-bridge-api/src/main/java")
-            aidl.srcDir("$rootDir/libs/monica-bridge-api/src/main/aidl")
-        }
-    }
-
     buildFeatures {
         viewBinding = true
         resValues = true
@@ -107,6 +97,9 @@ dependencies {
     implementation(project(":lib:libime"))
     implementation(project(":lib:fcitx5-chinese-addons"))
     implementation(project(":lib:common"))
+    // MIT monica-bridge-api 协议库：独立 Android library 模块启用 AIDL 并编译 submodule 源码，
+    // 避免 app 关闭 AIDL 时生成类缺失（app 现有 AIDL 目录为历史未启用文件）。
+    implementation(project(":lib:monica-bridge-api"))
     implementation(libs.kotlinx.coroutines)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.androidx.activity)

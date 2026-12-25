@@ -87,6 +87,7 @@ class PhraseSessionControllerTest {
         val uiState = FakeUiState()
         val pending = PendingPhraseFill(clock = { clock.nowMs })
         var current: PhraseTarget? = null
+        var externalAuthActive: Boolean = false
         val controller = PhraseSessionController(
             clock = { clock.nowMs },
             pendingFill = pending,
@@ -94,6 +95,7 @@ class PhraseSessionControllerTest {
             currentTarget = { current },
             uiState = uiState,
             restoreWindowEnabled = restoreWindowEnabled,
+            shouldPreserveRestoreTarget = { externalAuthActive },
         )
     }
 
@@ -395,6 +397,65 @@ class PhraseSessionControllerTest {
         assertEquals(4, fixture.vault.lockAllCount)
         assertEquals(4, fixture.uiState.clearRestoreCount)
         assertEquals(4, fixture.uiState.clearSelectionCount)
+    }
+
+    /** 外部授权期间后台锁定保留原始宿主目标；返回后跨应用目标被拒绝且不回退到当前目标。 */
+    @Test
+    fun `external auth preserves original target and rejects different app on return`() {
+        val fixture = Fixture()
+        val original = newTarget()
+        fixture.current = original
+        fixture.uiState.restorePending = true
+        fixture.controller.onInternalActivityLaunched()
+        fixture.externalAuthActive = true
+
+        fixture.controller.onAppBackgrounded()
+        assertEquals(1, fixture.vault.lockAllCount)
+        assertFalse(fixture.controller.isRestoreProtectionActive())
+
+        fixture.uiState.restorePending = true
+        fixture.current = newTarget(packageName = "com.other.app")
+        fixture.controller.onInputSessionStarted(fixture.current)
+        val request = fixture.controller.offerRestoredSelection(PhraseFillKind.SECRET)
+        assertNotNull(request)
+        assertEquals("com.example.app", request!!.target.packageName)
+        assertEquals(PhraseTargetVerdict.REJECTED, fixture.controller.evaluate(request))
+    }
+
+    /** 外部授权返回后同一字段的新 InputConnection 不自动填充，必须走显式确认。 */
+    @Test
+    fun `external auth preserves original target and new connection requires confirmation`() {
+        val fixture = Fixture()
+        val original = newTarget(connectionToken = 7L, inputSessionId = 1L)
+        fixture.current = original
+        fixture.uiState.restorePending = true
+        fixture.controller.onInternalActivityLaunched()
+        fixture.externalAuthActive = true
+
+        fixture.controller.onAppBackgrounded()
+        fixture.uiState.restorePending = true
+        val newConnection = original.copy(connectionToken = 8L, inputSessionId = 2L)
+        fixture.current = newConnection
+        fixture.controller.onInputSessionStarted(newConnection)
+
+        val request = fixture.controller.offerRestoredSelection(PhraseFillKind.SECRET)
+        assertNotNull(request)
+        assertEquals(7L, request!!.target.connectionToken)
+        assertEquals(PhraseTargetVerdict.CONFIRMATION_REQUIRED, fixture.controller.evaluate(request))
+    }
+
+    /** 外部授权期间保留的目标超过 TTL 后失效：offerRestoredSelection 返回 null，不绑定当前目标。 */
+    @Test
+    fun `external auth preserved target expires after ttl`() {
+        val fixture = Fixture()
+        fixture.current = newTarget()
+        fixture.uiState.restorePending = true
+        fixture.controller.onInternalActivityLaunched()
+        fixture.externalAuthActive = true
+        fixture.controller.onAppBackgrounded()
+
+        fixture.clock.advance(PhraseSessionController.RESTORE_TTL_MS)
+        assertNull(fixture.controller.offerRestoredSelection(PhraseFillKind.SECRET))
     }
 
     /** 焦点丢失与输入解绑在内部流程中跳过，正常状态下锁定。 */

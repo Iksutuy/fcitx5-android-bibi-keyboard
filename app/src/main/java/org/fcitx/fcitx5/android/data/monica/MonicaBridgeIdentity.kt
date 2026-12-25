@@ -7,6 +7,7 @@ package org.fcitx.fcitx5.android.data.monica
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import dev.monicabridge.api.MonicaBridgeContract
+import java.security.AlgorithmParameters
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.KeyStore
@@ -15,7 +16,9 @@ import java.security.PrivateKey
 import java.security.PublicKey
 import java.security.Signature
 import java.security.interfaces.ECPublicKey
+import java.security.spec.ECFieldFp
 import java.security.spec.ECGenParameterSpec
+import java.security.spec.ECParameterSpec
 import java.security.spec.X509EncodedKeySpec
 
 /**
@@ -125,9 +128,24 @@ class MonicaBridgeIdentity(
         fun isP256PublicKey(publicKey: PublicKey): Boolean {
             if (publicKey !is ECPublicKey) return false
             val params = publicKey.params
-            return params.curve.field.fieldSize == 256 &&
-                params.order.bitLength() == 256 &&
-                params.cofactor == 1
+            val expected = try {
+                AlgorithmParameters.getInstance("EC").run {
+                    init(ECGenParameterSpec("secp256r1"))
+                    getParameterSpec(ECParameterSpec::class.java)
+                }
+            } catch (_: Exception) {
+                return false
+            }
+            val field = params.curve.field
+            val expectedField = expected.curve.field
+            if (field !is ECFieldFp || expectedField !is ECFieldFp) return false
+            return field.p == expectedField.p &&
+                params.curve.a == expected.curve.a &&
+                params.curve.b == expected.curve.b &&
+                params.generator.affineX == expected.generator.affineX &&
+                params.generator.affineY == expected.generator.affineY &&
+                params.order == expected.order &&
+                params.cofactor == expected.cofactor
         }
 
         /**
