@@ -224,5 +224,5 @@
 - 用户在 Xiaomi HyperOS（Android 16 / API 36）安装 release v0.4.7 后，点击“解锁加密分组”出现“加密密钥不可用”弹窗；设备日志未包含 App 内部异常文本。
 - 根因假设：部分小米/OPPO Keymaster 在 `setInvalidatedByBiometricEnrollment(true)` 时抛出 `ProviderException: Keystore key generation failed`；旧实现由 `RuntimeException` → `KEY_CREATION_FAILED` → `KEY_UNAVAILABLE` 展示该弹窗（有公开同类案例，但本机堆栈未取得）。
 - 修复：`PhraseKeygenFallbackPolicy` 仅对支持该失效标志的 API 24+ 的 `ProviderException` 降级重试一次（关闭该标志）；API 23 不重试；二次失败仍 fail-closed；已有 alias 不进入生成路径。
-- 安全残余：Android Keystore 会把多种 `KeyStoreException` 包装为 `ProviderException`，无法仅按类型精确区分；降级成功的 KEK 在新增/删除生物识别时不会自动失效。该残余按已接受风险记录；仍满足 API 30+ 强生物/设备凭据与 API 26–29 强生物/主密码的认证参数（不改变认证器矩阵）。
+- 安全残余：Android Keystore 会把多种 `KeyStoreException` 包装为 `ProviderException`，无法仅按类型精确区分；降级成功的 KEK 在新增/删除生物识别时不会自动失效。该残余按已接受风险记录；仍满足 API 30+ 强生物/设备凭据与 API 23–29 仅强生物识别的认证参数（不改变常用语加密分组的认证器矩阵；常用语加密分组不提供主密码回退）。
 - 未验证：无真机/仪器测试；需用户在安装 v0.4.8 后验证指纹解锁。若仍失败，需要 `adb logcat` 中 `AndroidKeyStore`/`ProviderException`/`UserNotAuthenticatedException` 原始堆栈以区分 Keystore 创建失败与 Cipher.init 失败。
