@@ -13,8 +13,13 @@ import java.io.File
  * 常用语面板与工具栏接线的静态回归测试（纯 JVM，不引入 Robolectric）。
  *
  * 断言计划要求的按钮顺序与真实点击接线、`commitPhrase` 的最小真实实现、
- * 常用语面板不触碰剪贴板数据路径，以及所有 `phrase*` 字符串在默认与简体中文资源中都有定义。
- * 真机面板高度/窄屏布局仍由手工验收清单覆盖。
+ * 常用语面板不触碰剪贴板数据路径、标题栏扩展移除后可见性恢复、面板关闭锁定与同步清空适配器，
+ * 以及所有 `phrase*` 字符串在默认与简体中文资源中都有定义。
+ *
+ * 局限：这些用例只检查源码文本、声明顺序与资源存在性，**不验证运行时行为**（视图可见性/布局、
+ * 点击分发、RecyclerView 实际回收、Snackbar、真实 InputConnection 提交、Splitties DSL 运行期
+ * 行为）。运行时正确性依赖云端 CI 的编译/测试与真机手工验收（面板高度、6 按钮 320dp 窄屏、
+ * Picker→常用语返回后标题/返回键可见、锁定后列表无残留明文、无连接时提示）。
  */
 class PhraseWiringTest {
 
@@ -144,5 +149,85 @@ class PhraseWiringTest {
                 Regex("<string\\s+name=\"$key\"\\s*/>").containsMatchIn(defaultXml)
             )
         }
+    }
+
+    /** 标题/返回键在移除扩展后恢复可见，避免 Picker 的 showTitle=false 残留影响 PhraseWindow。 */
+    @Test
+    fun `title bar visibility is restored when extension is removed`() {
+        val source = repoText(
+            "app/src/main/java/org/fcitx/fcitx5/android/input/bar/ui/TitleUi.kt"
+        )
+        val start = source.indexOf("fun removeExtension()")
+        assertTrue("removeExtension declaration missing", start >= 0)
+        val end = source.indexOf("\n    }", start)
+        assertTrue("removeExtension body not found", end > start)
+        val body = source.substring(start, end)
+        assertTrue(
+            "back button visibility must be restored",
+            body.contains("backButton.isVisible = true")
+        )
+        assertTrue(
+            "title visibility must be restored",
+            body.contains("titleText.isVisible = true")
+        )
+    }
+
+    /** 面板关闭时先清空适配器明文，再取消 pending 解锁并锁定全部加密分组。 */
+    @Test
+    fun `panel close clears plaintext and locks vault`() {
+        val source = repoText(
+            "app/src/main/java/org/fcitx/fcitx5/android/input/phrase/PhraseWindow.kt"
+        )
+        val start = source.indexOf("override fun onDetached()")
+        assertTrue("onDetached declaration missing", start >= 0)
+        val end = source.indexOf("\n    }", start)
+        assertTrue("onDetached body not found", end > start)
+        val body = source.substring(start, end)
+        val adapterClearIndex = body.indexOf("adapter.submitEntries(emptyList())")
+        val cancelUnlockIndex = body.indexOf("manager.cancelUnlock()")
+        val lockAllIndex = body.indexOf("manager.lockAll()")
+        assertTrue("onDetached must clear adapter", adapterClearIndex >= 0)
+        assertTrue("onDetached must cancel pending unlocks", cancelUnlockIndex >= 0)
+        assertTrue("onDetached must lock all vault sessions", lockAllIndex >= 0)
+        assertTrue("plaintext must be cleared before locking", adapterClearIndex < lockAllIndex)
+    }
+
+    /** 清空条目时同步清除 ViewHolder 明文/点击回调并移除回收 RecyclerView 子视图。 */
+    @Test
+    fun `entry views are cleared synchronously on lock`() {
+        val entrySource = repoText(
+            "app/src/main/java/org/fcitx/fcitx5/android/input/phrase/PhraseEntryUi.kt"
+        )
+        val clearStart = entrySource.indexOf("fun clear()")
+        assertTrue("PhraseEntryUi.clear missing", clearStart >= 0)
+        val clearEnd = entrySource.indexOf("\n    }", clearStart)
+        assertTrue("PhraseEntryUi.clear body not found", clearEnd > clearStart)
+        val clearBody = entrySource.substring(clearStart, clearEnd)
+        assertTrue("clear must empty title", clearBody.contains("titleView.text = \"\""))
+        assertTrue("clear must empty summary", clearBody.contains("summaryView.text = \"\""))
+        assertTrue(
+            "clear must drop click listener",
+            clearBody.contains("root.setOnClickListener(null)")
+        )
+
+        val adapterSource = repoText(
+            "app/src/main/java/org/fcitx/fcitx5/android/input/phrase/PhraseAdapter.kt"
+        )
+        assertTrue(
+            "adapter must clear bound holder views",
+            adapterSource.contains(".entryUi?.clear()")
+        )
+        assertTrue(
+            "adapter must remove all child views",
+            adapterSource.contains("layoutManager?.removeAllViews()")
+        )
+        assertTrue(
+            "adapter must clear recycled view pool",
+            adapterSource.contains("recycledViewPool.clear()")
+        )
+        assertTrue(
+            "adapter must clear on recycle",
+            adapterSource.contains("override fun onViewRecycled")
+        )
     }
 }

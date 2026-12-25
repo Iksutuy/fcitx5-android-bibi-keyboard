@@ -89,5 +89,9 @@ class TitleUi(override val ctx: Context, theme: Theme) : Ui {
             root.removeView(it)
             extension = null
         }
+        // 扩展可能由 showTitle=false 的窗口（如 PickerWindow）隐藏了返回键与标题；
+        // 移除后恢复默认可见性，避免后续无扩展窗口（如 PhraseWindow）标题栏空白。
+        backButton.isVisible = true
+        titleText.isVisible = true
     }
 }

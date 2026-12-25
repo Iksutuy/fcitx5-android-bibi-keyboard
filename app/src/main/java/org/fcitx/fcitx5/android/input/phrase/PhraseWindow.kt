@@ -39,7 +39,8 @@ import timber.log.Timber
  * - 状态归约全部交给 [PhrasePanelReducer]，窗口只负责数据加载、生命周期与把快照渲染到 [PhraseUi]；
  * - 点击条目经 [onFill] 调用 [FcitxInputMethodService.commitPhrase]；返回 false 时提示
  *   “请先聚焦输入框”；不写剪贴板；
- * - 加密组条目点击前重新校验解锁会话并 `touch` 续期，过期则回到锁定态，绝不提交残留明文。
+ * - 加密组条目点击前重新校验解锁会话并 `touch` 续期，过期则回到锁定态，绝不提交残留明文；
+ * - 面板关闭（[onDetached]）时调用 `cancelUnlock()`/`lockAll()` 立即锁定加密分组并清空明文引用。
  *
  * Task 3 不提供搜索/新增按钮与解锁入口：这些 Activity 入口在 Task 4 接入。届时可通过
  * [selectGroup] / [refresh] 恢复分组并刷新，通过 `PhraseUi` 扩展栏增加已接线的按钮，
@@ -107,10 +108,12 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
     }
 
     /**
-     * 窗口卸载时取消所有协程并清空明文引用与 snackbar。
+     * 窗口卸载时取消所有协程、清空明文引用，并立即锁定全部加密分组。
      *
-     * 面板关闭后的加密会话锁定与生命周期事件由 Task 5 的控制器统一处理；本窗口只保证
-     * 自身不再持有条目明文或继续渲染。
+     * 先取消协程再清空适配器/状态，避免锁定后仍有在途解密结果渲染；随后调用
+     * [PhraseVaultManager.cancelUnlock] 丢弃进行中的解锁 Cipher 与 pending handle，并调用
+     * [PhraseVaultManager.lockAll] 丢弃全部 DEK 会话。键盘隐藏、锁屏、屏幕关闭、切换应用等
+     * 全局生命周期事件以及进程内 `PendingPhraseFill` 等待填充状态仍由 Task 5 的会话控制器补充。
      */
     override fun onDetached() {
         groupsJob?.cancel()
@@ -126,6 +129,10 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         vaultLocked = false
         panelError = null
         adapter.submitEntries(emptyList())
+        vaultManager?.let { manager ->
+            manager.cancelUnlock()
+            manager.lockAll()
+        }
         snackbarInstance?.dismiss()
         snackbarInstance = null
     }
