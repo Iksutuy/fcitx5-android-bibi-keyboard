@@ -118,6 +118,10 @@
 - 在焦点恢复 spike 通过前，面板自动恢复保持关闭（`PHRASE_INPUT_VIEW_RESTORE_ENABLED=false`）；完成 Monica 授权/搜索后需手动重新打开键盘/面板。
 - 使用官方 Monica 的加密备份迁移时，v1 仅导入本地密码库，KeePass、MDBX、Bitwarden 条目不迁移。fork 保留官方包名但使用不同签名密钥，不是官方 Monica 发布版本。
 
+### 第三方声明
+
+- `libs/monica-bridge-api` 是固定在 `Iksutuy/monica-bridge-api` commit `8caa6f4` 的 git submodule，采用 MIT License；归属与完整许可证文本见 [NOTICE](NOTICE)。本仓库的 `LICENSE` 仍为 LGPL-2.1。
+
 ## 截图
 
 |拼音，Material Light 主题，启用按键边框|自然码双拼，Pixel Dark 主题，禁用按键边框|

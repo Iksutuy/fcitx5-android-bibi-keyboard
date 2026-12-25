@@ -122,6 +122,10 @@ voice/AIDL/P2 customization. See [docs/releases/v0.4.0.md](docs/releases/v0.4.0.
 - Automatic phrase panel restore stays disabled (`PHRASE_INPUT_VIEW_RESTORE_ENABLED=false`) until the focus-restore spike passes; after Monica authorization/search the keyboard/panel must be reopened manually.
 - Migrating from official Monica with its encrypted backup imports only the local vault; KeePass, MDBX and Bitwarden entries are not migrated in v1. The fork keeps the official package name but uses a different signing key and is not an official Monica release.
 
+### Third-party notices
+
+- `libs/monica-bridge-api` is a git submodule pinned to `Iksutuy/monica-bridge-api` commit `8caa6f4` and is licensed under the MIT License. See [NOTICE](NOTICE) for attribution and the full license text; the repository's own `LICENSE` remains LGPL-2.1.
+
 ## Screenshots
 
 |拼音, Material Light theme, key border enabled|自然码双拼, Pixel Dark theme, key border disabled|
