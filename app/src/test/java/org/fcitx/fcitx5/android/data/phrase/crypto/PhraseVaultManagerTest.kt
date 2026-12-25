@@ -21,6 +21,7 @@ import org.fcitx.fcitx5.android.data.phrase.PhraseException
 import org.fcitx.fcitx5.android.data.phrase.PhraseGroup
 import org.fcitx.fcitx5.android.data.phrase.PhraseGroupSecret
 import org.fcitx.fcitx5.android.data.phrase.PhraseLimits
+import org.fcitx.fcitx5.android.data.phrase.PhrasePasswordWrap
 import org.fcitx.fcitx5.android.data.phrase.PhraseRepository
 import org.fcitx.fcitx5.android.data.phrase.db.PhraseEntryEntity
 import org.fcitx.fcitx5.android.data.phrase.db.PhraseGroupEntity

@@ -4,6 +4,7 @@
  */
 package org.fcitx.fcitx5.android.data.phrase.crypto
 
+import org.fcitx.fcitx5.android.data.phrase.PhraseLimits
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
