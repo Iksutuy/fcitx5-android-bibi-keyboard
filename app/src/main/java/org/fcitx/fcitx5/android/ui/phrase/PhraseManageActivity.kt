@@ -7,9 +7,12 @@ package org.fcitx.fcitx5.android.ui.phrase
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.text.InputType
+import android.text.TextUtils
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -34,11 +37,16 @@ import org.fcitx.fcitx5.android.data.phrase.PhraseEntry
 import org.fcitx.fcitx5.android.data.phrase.PhraseException
 import org.fcitx.fcitx5.android.data.phrase.PhraseGroup
 import org.fcitx.fcitx5.android.data.phrase.PhraseRepository
+import org.fcitx.fcitx5.android.data.phrase.crypto.PhrasePasswordError
+import org.fcitx.fcitx5.android.data.phrase.crypto.PhrasePasswordFallbackState
+import org.fcitx.fcitx5.android.data.phrase.crypto.PhrasePasswordPolicy
+import org.fcitx.fcitx5.android.data.phrase.crypto.PhrasePasswordValidation
 import org.fcitx.fcitx5.android.data.phrase.crypto.PhraseVaultError
 import org.fcitx.fcitx5.android.data.phrase.crypto.PhraseVaultException
 import org.fcitx.fcitx5.android.data.phrase.crypto.PhraseVaultManager
 import org.fcitx.fcitx5.android.data.phrase.db.PhraseRepositories
 import org.fcitx.fcitx5.android.databinding.ActivityPhraseManageBinding
+import org.fcitx.fcitx5.android.databinding.DialogPhrasePasswordBinding
 import org.fcitx.fcitx5.android.input.phrase.summarizePhraseContent
 
 /**
@@ -106,6 +114,9 @@ class PhraseManageActivity : AppCompatActivity() {
     /** 分组加载/刷新协程；onStop 取消，避免停止态写回 UI。 */
     private var groupsJob: Job? = null
 
+    /** 读取备用密码状态/打开对话框的协程；onStop 取消。 */
+    private var passwordEntryJob: Job? = null
+
     /** 分组列表适配器。 */
     private val groupAdapter = GroupAdapter()
 
@@ -154,6 +165,8 @@ class PhraseManageActivity : AppCompatActivity() {
         binding.searchButton.setOnClickListener { launchSearch() }
         binding.newGroupButton.setOnClickListener { showNewGroupDialog() }
         binding.newEntryButton.setOnClickListener { launchNewEntry() }
+        binding.passwordFallbackButton.setOnClickListener { openPasswordFallbackDialog() }
+        binding.passwordFallbackButton.visibility = View.GONE
         binding.entriesStatus.visibility = View.GONE
         binding.keyWarningText.visibility = View.GONE
     }
@@ -195,6 +208,8 @@ class PhraseManageActivity : AppCompatActivity() {
         lockWatchJob = null
         groupsJob?.cancel()
         groupsJob = null
+        passwordEntryJob?.cancel()
+        passwordEntryJob = null
         clearEntries()
         if (::binding.isInitialized) {
             binding.entriesStatus.visibility = View.GONE
@@ -212,6 +227,8 @@ class PhraseManageActivity : AppCompatActivity() {
         lockWatchJob = null
         groupsJob?.cancel()
         groupsJob = null
+        passwordEntryJob?.cancel()
+        passwordEntryJob = null
         clearEntries()
         if (flowRegistered) {
             PhraseUiController.endActivityFlow()
@@ -338,6 +355,21 @@ class PhraseManageActivity : AppCompatActivity() {
         } else {
             getString(R.string.phrase_manage_entries_label, group.name)
         }
+        updatePasswordEntryVisibility()
+    }
+
+    /**
+     * 仅当选中固定加密组且当前会话已解锁时显示“设置/修改备用密码”入口。
+     *
+     * 入口本身不读取密码；点击后按密码包装状态弹出设置/修改（以及在指纹包装仍在时的移除）对话框。
+     */
+    private fun updatePasswordEntryVisibility() {
+        if (!::binding.isInitialized) return
+        val group = groups.firstOrNull { it.id == selectedGroupId }
+        val visible = group?.encrypted == true &&
+            ::vaultManager.isInitialized &&
+            vaultManager.isUnlocked(group.id)
+        binding.passwordFallbackButton.visibility = if (visible) View.VISIBLE else View.GONE
     }
 
     /** 加载当前选中分组的条目；加密组要求会话解锁，超时/锁定立即清空；停止态不加载/不写回。 */
@@ -367,6 +399,7 @@ class PhraseManageActivity : AppCompatActivity() {
             binding.entriesStatus.visibility = View.VISIBLE
             binding.entriesStatus.setText(R.string.phrase_locked)
             groupAdapter.notifyDataSetChanged()
+            updatePasswordEntryVisibility()
             return
         }
         entriesJob = lifecycleScope.launch {
@@ -436,6 +469,7 @@ class PhraseManageActivity : AppCompatActivity() {
                     binding.entriesStatus.visibility = View.VISIBLE
                     binding.entriesStatus.setText(R.string.phrase_locked)
                     groupAdapter.notifyDataSetChanged()
+                    updatePasswordEntryVisibility()
                     lockWatchJob = null
                     return@launch
                 }
@@ -508,6 +542,7 @@ class PhraseManageActivity : AppCompatActivity() {
             activeDialog = null
             vaultManager.lock(group.id)
             groupAdapter.notifyDataSetChanged()
+            updatePasswordEntryVisibility()
             loadEntries()
         } else {
             pendingChildResult = true
@@ -515,6 +550,249 @@ class PhraseManageActivity : AppCompatActivity() {
                 PhraseActivityContract.unlockIntent(this, group.id, PhraseActivitySource.MANAGE)
             )
         }
+    }
+
+    /**
+     * 读取当前选中加密组的备用密码状态并弹出设置/修改密码对话框。
+     *
+     * 仅在分组为加密组且会话已解锁时可用；状态读取失败只显示资源化提示，不展示异常 message。
+     */
+    private fun openPasswordFallbackDialog() {
+        val group = groups.firstOrNull { it.id == selectedGroupId } ?: return
+        if (!group.encrypted || !vaultManager.isUnlocked(group.id)) {
+            updatePasswordEntryVisibility()
+            return
+        }
+        passwordEntryJob?.cancel()
+        passwordEntryJob = lifecycleScope.launch {
+            val state = try {
+                withContext(Dispatchers.IO) { vaultManager.passwordFallbackState(group.id) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (screenActive) showStatus(passwordOperationErrorRes(e))
+                return@launch
+            }
+            if (!screenActive || selectedGroupId != group.id || !vaultManager.isUnlocked(group.id)) {
+                return@launch
+            }
+            showPasswordFallbackDialog(group, state)
+        }
+    }
+
+    /**
+     * 弹出备用密码设置/修改对话框；已配置且指纹包装仍在时提供“移除备用密码”按钮。
+     *
+     * 密码输入框使用掩码、禁用保存状态/自动填充；密码仅在提交时以字符数组传给管理器，
+     * 由管理器清零，对话框关闭时清空输入框，不写入 Intent/SharedPreferences/日志。
+     *
+     * @param group 当前选中的固定加密组。
+     * @param state 已读取的密码包装状态。
+     */
+    private fun showPasswordFallbackDialog(group: PhraseGroup, state: PhrasePasswordFallbackState) {
+        val configured = state == PhrasePasswordFallbackState.CONFIGURED_FINGERPRINT ||
+            state == PhrasePasswordFallbackState.CONFIGURED_PASSWORD_ONLY
+        val dialogBinding = DialogPhrasePasswordBinding.inflate(layoutInflater)
+        configureDialogPasswordField(dialogBinding.passwordInput)
+        configureDialogPasswordField(dialogBinding.passwordConfirmInput)
+        val builder = AlertDialog.Builder(this)
+            .setTitle(
+                if (configured) R.string.phrase_password_change else R.string.phrase_password_set
+            )
+            .setView(dialogBinding.root)
+            .setPositiveButton(R.string.phrase_save, null)
+            .setNegativeButton(R.string.phrase_cancel, null)
+        val removable = configured && state == PhrasePasswordFallbackState.CONFIGURED_FINGERPRINT
+        if (removable) {
+            builder.setNeutralButton(R.string.phrase_password_remove, null)
+        }
+        val dialog = builder.create()
+        dialog.setOnShowListener {
+            val positive = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            positive.setOnClickListener {
+                val password = readPasswordField(dialogBinding.passwordInput)
+                val confirm = readPasswordField(dialogBinding.passwordConfirmInput)
+                dialogBinding.passwordInput.error = null
+                dialogBinding.passwordConfirmInput.error = null
+                if (password.isEmpty()) {
+                    dialogBinding.passwordErrorText.text = getString(R.string.phrase_password_empty)
+                    password.fill('\u0000')
+                    confirm.fill('\u0000')
+                    return@setOnClickListener
+                }
+                val validation = PhrasePasswordPolicy.validate(password)
+                if (validation is PhrasePasswordValidation.Invalid) {
+                    dialogBinding.passwordErrorText.text =
+                        getString(passwordValidationMessageRes(validation.error))
+                    password.fill('\u0000')
+                    confirm.fill('\u0000')
+                    return@setOnClickListener
+                }
+                if (!confirm.contentEquals(password)) {
+                    dialogBinding.passwordConfirmInput.error = getString(R.string.phrase_password_mismatch)
+                    dialogBinding.passwordErrorText.text = getString(R.string.phrase_password_mismatch)
+                    password.fill('\u0000')
+                    confirm.fill('\u0000')
+                    return@setOnClickListener
+                }
+                positive.isEnabled = false
+                dialogBinding.passwordErrorText.text = ""
+                lifecycleScope.launch {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            vaultManager.setPasswordFallback(group.id, password)
+                        }
+                        dialogBinding.passwordInput.setText("")
+                        dialogBinding.passwordConfirmInput.setText("")
+                        dialog.dismiss()
+                        if (screenActive) {
+                            Toast.makeText(
+                                this@PhraseManageActivity,
+                                if (configured) {
+                                    R.string.phrase_password_change_success
+                                } else {
+                                    R.string.phrase_password_set_success
+                                },
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        if (e is PhraseVaultException && e.error == PhraseVaultError.NOT_UNLOCKED) {
+                            dialog.dismiss()
+                            if (screenActive) loadEntries()
+                        } else if (dialog.isShowing) {
+                            positive.isEnabled = true
+                            dialogBinding.passwordErrorText.text =
+                                getString(passwordOperationErrorRes(e))
+                        }
+                    } finally {
+                        password.fill('\u0000')
+                        confirm.fill('\u0000')
+                    }
+                }
+            }
+            if (removable) {
+                dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                    dialog.dismiss()
+                    confirmRemovePasswordFallback(group)
+                }
+            }
+        }
+        showDialog(dialog) {
+            dialogBinding.passwordInput.setText("")
+            dialogBinding.passwordConfirmInput.setText("")
+            dialogBinding.passwordErrorText.text = ""
+        }
+    }
+
+    /**
+     * 二次确认后移除备用密码；只在指纹包装仍在时可用（管理器/仓库 fail-closed）。
+     *
+     * @param group 当前选中的固定加密组。
+     */
+    private fun confirmRemovePasswordFallback(group: PhraseGroup) {
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.phrase_password_remove_confirm_title)
+            .setMessage(R.string.phrase_password_remove_confirm_message)
+            .setPositiveButton(R.string.phrase_password_remove_confirm_action) { _, _ ->
+                performRemovePasswordFallback(group)
+            }
+            .setNegativeButton(R.string.phrase_cancel, null)
+            .create()
+        showDialog(dialog)
+    }
+
+    /**
+     * 在 IO 线程清除备用密码包装并显示资源化结果；会话过期时刷新条目状态。
+     *
+     * @param group 当前选中的固定加密组。
+     */
+    private fun performRemovePasswordFallback(group: PhraseGroup) {
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) { vaultManager.clearPasswordFallback(group.id) }
+                if (screenActive) {
+                    Toast.makeText(
+                        this@PhraseManageActivity,
+                        R.string.phrase_password_removed,
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (!screenActive) return@launch
+                if (e is PhraseVaultException && e.error == PhraseVaultError.NOT_UNLOCKED) {
+                    loadEntries()
+                } else {
+                    showStatus(passwordOperationErrorRes(e))
+                }
+            }
+        }
+    }
+
+    /**
+     * 从密码输入框读取字符数组（不创建 String 中间副本）。
+     *
+     * @param field 密码输入框。
+     * @return 新建的密码字符数组；调用方必须在用完后清零。
+     */
+    private fun readPasswordField(field: EditText): CharArray {
+        val text = field.text ?: return CharArray(0)
+        val password = CharArray(text.length)
+        TextUtils.getChars(text, 0, text.length, password, 0)
+        return password
+    }
+
+    /**
+     * 配置对话框密码输入框：掩码、单行、禁用状态保存/自动填充、IME 完成键提交。
+     *
+     * @param field 密码输入框。
+     */
+    private fun configureDialogPasswordField(field: EditText) {
+        field.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        field.isSaveEnabled = false
+        field.freezesText = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            field.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        }
+        field.imeOptions = EditorInfo.IME_ACTION_DONE
+        field.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                activeDialog?.getButton(AlertDialog.BUTTON_POSITIVE)?.performClick()
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    /**
+     * 把密码格式错误映射为字符串资源。
+     *
+     * @param error 密码格式错误。
+     * @return 字符串资源 id。
+     */
+    private fun passwordValidationMessageRes(error: PhrasePasswordError): Int = when (error) {
+        PhrasePasswordError.TOO_SHORT -> R.string.phrase_unlock_error_password_too_short
+        PhrasePasswordError.TOO_LONG -> R.string.phrase_unlock_error_password_too_long
+        PhrasePasswordError.CONTAINS_WHITESPACE -> R.string.phrase_unlock_error_password_contains_whitespace
+    }
+
+    /**
+     * 把密码操作异常映射为资源化错误提示，不读取/展示异常 message。
+     *
+     * @param error 底层异常。
+     * @return 字符串资源 id。
+     */
+    private fun passwordOperationErrorRes(error: Throwable): Int = when (error) {
+        is PhraseVaultException -> PhraseUnlockMessages.stringRes(
+            PhraseUnlockMessages.fromVaultError(error.error)
+        )
+        is PhraseException -> PhraseErrorMessages.stringRes(error.error)
+        else -> R.string.phrase_error_save
     }
 
     /** 弹出新建普通分组对话框；只创建普通组，成功后选中新组。 */
@@ -726,9 +1004,11 @@ class PhraseManageActivity : AppCompatActivity() {
      * 展示对话框并记录为当前对话框；停止/销毁时统一关闭。
      *
      * @param dialog 待展示对话框。
+     * @param onDismiss 对话框关闭时的额外清理回调（例如清空密码输入）。
      */
-    private fun showDialog(dialog: AlertDialog) {
+    private fun showDialog(dialog: AlertDialog, onDismiss: (() -> Unit)? = null) {
         dialog.setOnDismissListener {
+            onDismiss?.invoke()
             if (activeDialog === dialog) activeDialog = null
         }
         activeDialog?.dismiss()

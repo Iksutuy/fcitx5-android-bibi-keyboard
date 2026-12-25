@@ -65,6 +65,9 @@ object PhraseAad {
     /** AAD 协议前缀与版本；修改该值等同于破坏已有数据兼容性。 */
     private const val PREFIX = "phrasedb:v1"
 
+    /** 备用密码包装的独立 AAD domain，与指纹/系统认证包装的 `group` domain 区分。 */
+    private const val PASSWORD_WRAP_DOMAIN = "group-password"
+
     /**
      * 构造条目密文的 AAD。
      *
@@ -96,6 +99,24 @@ object PhraseAad {
             "keyVersion must be >= ${PhraseLimits.MIN_KEY_VERSION}"
         }
         return "$PREFIX:group:$groupId:$keyVersion".toByteArray(Charsets.UTF_8)
+    }
+
+    /**
+     * 构造备用密码包装 DEK 的 AAD。
+     *
+     * 使用独立 domain（`group-password`），与指纹/系统认证包装的 `group` 区分，防止两种包装
+     * 之间互换密文/重放；同样绑定 [groupId] 与共享的 [keyVersion]。密码本身不进入 AAD/日志。
+     *
+     * @param groupId 加密分组 id。
+     * @param keyVersion 共享包装密钥版本（与指纹包装一致，首次为 1）。
+     * @return 形如 `phrasedb:v1:group-password:<groupId>:<keyVersion>` 的 UTF-8 字节数组。
+     * @throws IllegalArgumentException [keyVersion] 小于 `PhraseLimits.MIN_KEY_VERSION` 时抛出。
+     */
+    fun passwordWrap(groupId: Long, keyVersion: Int): ByteArray {
+        require(keyVersion >= PhraseLimits.MIN_KEY_VERSION) {
+            "keyVersion must be >= ${PhraseLimits.MIN_KEY_VERSION}"
+        }
+        return "$PREFIX:$PASSWORD_WRAP_DOMAIN:$groupId:$keyVersion".toByteArray(Charsets.UTF_8)
     }
 }
 

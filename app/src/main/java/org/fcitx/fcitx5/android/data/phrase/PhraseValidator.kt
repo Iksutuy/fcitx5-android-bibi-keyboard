@@ -74,6 +74,12 @@ enum class PhraseError {
     /** keyVersion 小于 [PhraseLimits.MIN_KEY_VERSION]，或试图覆盖/降级已有包装密钥版本。 */
     InvalidKeyVersion,
 
+    /** 密码 KDF 盐长度不是 [PhraseLimits.PASSWORD_SALT_SIZE_BYTES] 字节。 */
+    InvalidPasswordSalt,
+
+    /** 密码 KDF 迭代次数不在 [PhraseLimits.MIN_PASSWORD_ITERATIONS]..[PhraseLimits.MAX_PASSWORD_ITERATIONS] 范围。 */
+    InvalidPasswordIterations,
+
     /** 加密分组的包装密钥元数据不完整、版本非法，或在已有条目时试图首次包装 DEK。 */
     KeyStateMismatch,
 

@@ -87,6 +87,18 @@ class PhraseRepositoryPolicyTest {
         assertArrayEquals(message, expected, actual)
     }
 
+    /** 测试用 16 字节密码盐（内容固定但仅用于断言）。 */
+    private val passwordSalt: ByteArray = ByteArray(PhraseLimits.PASSWORD_SALT_SIZE_BYTES) { (it + 1).toByte() }
+
+    /** 测试用密码包装密文（非真实 AES-GCM，仅验证持久层策略）。 */
+    private fun passwordWrapped(seed: Int, size: Int = 48): ByteArray = ByteArray(size) { (it + seed).toByte() }
+
+    /** 测试用密码包装 nonce（12 字节）。 */
+    private fun passwordNonce(seed: Int): ByteArray = ByteArray(12) { (it + seed).toByte() }
+
+    /** 测试用合法迭代次数。 */
+    private val passwordIterations: Int = PhraseLimits.MIN_PASSWORD_ITERATIONS
+
     /** seed 在空库中创建普通“常用语”与固定加密“加密分组”，重复调用幂等且初始无 wrappedDek。 */
     @Test
     fun seedCreatesBothGroupsIdempotentlyAndEncryptedSecretStartsEmpty() = runBlocking {
@@ -897,8 +909,27 @@ class PhraseRepositoryPolicyTest {
 
         val secret = PhraseGroupSecret(byteArrayOf(11, 12), byteArrayOf(13, 14), 1)
         assertEquals(
-            "PhraseGroupSecret(wrappedDek=<redacted>, wrapNonce=<redacted>, keyVersion=1)",
+            "PhraseGroupSecret(wrappedDek=<redacted>, wrapNonce=<redacted>, keyVersion=1, passwordWrap=<redacted>)",
             secret.toString(),
+        )
+        val secretWithPassword = PhraseGroupSecret(
+            wrappedDek = null,
+            wrapNonce = null,
+            keyVersion = 1,
+            passwordWrap = PhrasePasswordWrap(
+                wrappedDek = byteArrayOf(41, 42),
+                wrapNonce = byteArrayOf(43, 44),
+                salt = byteArrayOf(45, 46),
+                iterations = 10_000,
+            ),
+        )
+        val secretWithPasswordText = secretWithPassword.toString()
+        assertFalse(secretWithPasswordText.contains("41, 42"))
+        assertFalse(secretWithPasswordText.contains("43, 44"))
+        assertFalse(secretWithPasswordText.contains("45, 46"))
+        assertEquals(
+            "PhrasePasswordWrap(wrappedDek=<redacted>, wrapNonce=<redacted>, salt=<redacted>, iterations=10000)",
+            secretWithPassword.passwordWrap!!.toString(),
         )
 
         val entity = PhraseEntryEntity(
@@ -926,6 +957,10 @@ class PhraseRepositoryPolicyTest {
             wrappedDek = byteArrayOf(31, 32),
             wrapNonce = byteArrayOf(33, 34),
             keyVersion = 1,
+            passwordWrappedDek = byteArrayOf(51, 52),
+            passwordWrapNonce = byteArrayOf(53, 54),
+            passwordSalt = byteArrayOf(55, 56),
+            passwordIterations = 10_000,
             sortOrder = 0,
             createdAt = 1L,
             updatedAt = 2L,
@@ -933,6 +968,10 @@ class PhraseRepositoryPolicyTest {
         val groupText = group.toString()
         assertFalse(groupText.contains("31, 32"))
         assertFalse(groupText.contains("33, 34"))
+        assertFalse(groupText.contains("51, 52"))
+        assertFalse(groupText.contains("53, 54"))
+        assertFalse(groupText.contains("55, 56"))
+        assertTrue(groupText.contains("passwordIterations=10000"))
     }
 
     /** 包装密钥元数据按字节内容比较与哈希，不依赖 ByteArray 引用相等。 */
@@ -946,6 +985,443 @@ class PhraseRepositoryPolicyTest {
         assertEquals(first.hashCode(), second.hashCode())
         assertNotEquals(first, different)
         assertNotEquals(first, PhraseGroupSecret(byteArrayOf(1, 2), byteArrayOf(3, 4), 2))
+
+        val wrapFirst = PhrasePasswordWrap(
+            wrappedDek = byteArrayOf(5, 6),
+            wrapNonce = byteArrayOf(7, 8),
+            salt = ByteArray(16) { it.toByte() },
+            iterations = 10_000,
+        )
+        val wrapSecond = PhrasePasswordWrap(
+            wrappedDek = byteArrayOf(5, 6),
+            wrapNonce = byteArrayOf(7, 8),
+            salt = ByteArray(16) { it.toByte() },
+            iterations = 10_000,
+        )
+        val wrapDifferent = wrapSecond.copy(iterations = 10_001)
+        assertEquals(wrapFirst, wrapSecond)
+        assertEquals(wrapFirst.hashCode(), wrapSecond.hashCode())
+        assertNotEquals(wrapFirst, wrapDifferent)
+        assertEquals(
+            PhraseGroupSecret(null, null, 1, wrapFirst),
+            PhraseGroupSecret(null, null, 1, wrapSecond),
+        )
+        assertNotEquals(
+            PhraseGroupSecret(null, null, 1, wrapFirst),
+            PhraseGroupSecret(null, null, 1, wrapDifferent),
+        )
+    }
+
+    /** 空加密组可用 initializePasswordWrap 纯密码初始化；字段持久化且返回防御性拷贝。 */
+    @Test
+    fun passwordWrapInitializesPasswordOnlyGroupAndPersistsDefensively() = runBlocking {
+        repository.ensureSeedGroups()
+        val encrypted = encryptedId()
+        val wrapped = passwordWrapped(10)
+        val nonce = passwordNonce(20)
+        now = 5_000L
+
+        repository.initializePasswordWrap(
+            groupId = encrypted,
+            wrappedDek = wrapped,
+            wrapNonce = nonce,
+            salt = passwordSalt,
+            iterations = passwordIterations,
+            keyVersion = PhraseLimits.MIN_KEY_VERSION,
+        )
+        wrapped[0] = 0
+        nonce[0] = 0
+        passwordSalt[0] = 0
+
+        val secret = repository.getGroupSecret(encrypted)
+        assertNull(secret.wrappedDek)
+        assertNull(secret.wrapNonce)
+        assertEquals(1, secret.keyVersion)
+        val passwordWrap = secret.passwordWrap
+        assertNotNull(passwordWrap)
+        assertBytesEquals(passwordWrapped(10), passwordWrap!!.wrappedDek)
+        assertBytesEquals(passwordNonce(20), passwordWrap.wrapNonce)
+        assertBytesEquals(ByteArray(PhraseLimits.PASSWORD_SALT_SIZE_BYTES) { (it + 1).toByte() }, passwordWrap.salt)
+        assertEquals(passwordIterations, passwordWrap.iterations)
+        assertEquals(5_000L, groups().single { it.id == encrypted }.updatedAt)
+
+        // 返回值必须是拷贝，修改不能影响数据库内容。
+        passwordWrap.wrappedDek[0] = 0
+        passwordWrap.wrapNonce[0] = 0
+        passwordWrap.salt[0] = 0
+        val reloaded = repository.getGroupSecret(encrypted).passwordWrap!!
+        assertBytesEquals(passwordWrapped(10), reloaded.wrappedDek, "password wrap must be defensive copy")
+        assertBytesEquals(passwordNonce(20), reloaded.wrapNonce, "password nonce must be defensive copy")
+        assertBytesEquals(
+            ByteArray(PhraseLimits.PASSWORD_SALT_SIZE_BYTES) { (it + 1).toByte() },
+            reloaded.salt,
+            "salt must be defensive copy",
+        )
+
+        // 已初始化后不得再次 initialize（避免覆盖已有密码包装或 keyVersion）。
+        expectPhraseError(PhraseError.KeyStateMismatch) {
+            repository.initializePasswordWrap(
+                encrypted,
+                passwordWrapped(11),
+                passwordNonce(21),
+                ByteArray(PhraseLimits.PASSWORD_SALT_SIZE_BYTES) { 9 },
+                passwordIterations,
+                1,
+            )
+        }
+    }
+
+    /** initializePasswordWrap 校验分组类型、无指纹包装、无条目与参数范围，失败不改变状态。 */
+    @Test
+    fun initializePasswordWrapFailsClosedOnInvalidArgumentsAndState() = runBlocking {
+        repository.ensureSeedGroups()
+        val encrypted = encryptedId()
+        val plainId = defaultPlainId()
+
+        expectPhraseError(PhraseError.GroupNotEncrypted) {
+            repository.initializePasswordWrap(plainId, passwordWrapped(1), passwordNonce(1), passwordSalt, passwordIterations, 1)
+        }
+        expectPhraseError(PhraseError.GroupNotFound) {
+            repository.initializePasswordWrap(9_999L, passwordWrapped(1), passwordNonce(1), passwordSalt, passwordIterations, 1)
+        }
+        expectPhraseError(PhraseError.InvalidWrappedDek) {
+            repository.initializePasswordWrap(encrypted, ByteArray(0), passwordNonce(1), passwordSalt, passwordIterations, 1)
+        }
+        expectPhraseError(PhraseError.InvalidWrapNonce) {
+            repository.initializePasswordWrap(encrypted, passwordWrapped(1), ByteArray(0), passwordSalt, passwordIterations, 1)
+        }
+        expectPhraseError(PhraseError.InvalidPasswordSalt) {
+            repository.initializePasswordWrap(encrypted, passwordWrapped(1), passwordNonce(1), ByteArray(15), passwordIterations, 1)
+        }
+        expectPhraseError(PhraseError.InvalidPasswordIterations) {
+            repository.initializePasswordWrap(encrypted, passwordWrapped(1), passwordNonce(1), passwordSalt, 9_999, 1)
+        }
+        expectPhraseError(PhraseError.InvalidPasswordIterations) {
+            repository.initializePasswordWrap(
+                encrypted,
+                passwordWrapped(1),
+                passwordNonce(1),
+                passwordSalt,
+                PhraseLimits.MAX_PASSWORD_ITERATIONS + 1,
+                1,
+            )
+        }
+        expectPhraseError(PhraseError.InvalidKeyVersion) {
+            repository.initializePasswordWrap(encrypted, passwordWrapped(1), passwordNonce(1), passwordSalt, passwordIterations, 2)
+        }
+        expectPhraseError(PhraseError.InvalidKeyVersion) {
+            repository.initializePasswordWrap(encrypted, passwordWrapped(1), passwordNonce(1), passwordSalt, passwordIterations, 0)
+        }
+        assertNull(repository.getGroupSecret(encrypted).passwordWrap)
+        assertEquals(0, repository.getGroupSecret(encrypted).keyVersion)
+
+        // 已有条目但无包装密钥：不得纯密码初始化。
+        dao.insertEntry(
+            PhraseEntryEntity(
+                id = 0,
+                uid = "uid-1",
+                groupId = encrypted,
+                payload = byteArrayOf(1),
+                nonce = byteArrayOf(2),
+                cryptoVersion = 1,
+                createdAt = now,
+                updatedAt = now,
+            )
+        )
+        expectPhraseError(PhraseError.KeyStateMismatch) {
+            repository.initializePasswordWrap(encrypted, passwordWrapped(1), passwordNonce(1), passwordSalt, passwordIterations, 1)
+        }
+        assertEquals(0, repository.getGroupSecret(encrypted).keyVersion)
+
+        // 已存在指纹包装：不允许 initializePasswordWrap 覆盖/并列新 DEK。
+        dao.deleteEntriesInGroup(encrypted)
+        repository.saveWrappedDek(encrypted, passwordWrapped(30), passwordNonce(30), 1)
+        expectPhraseError(PhraseError.KeyStateMismatch) {
+            repository.initializePasswordWrap(encrypted, passwordWrapped(31), passwordNonce(31), passwordSalt, passwordIterations, 1)
+        }
+        assertNull(repository.getGroupSecret(encrypted).passwordWrap)
+    }
+
+    /** 指纹包装组首次设置密码包装、再次修改密码包装都不改变 keyVersion 与指纹包装。 */
+    @Test
+    fun savePasswordWrapKeepsSharedKeyVersionAndPersistsModification() = runBlocking {
+        repository.ensureSeedGroups()
+        val encrypted = encryptedId()
+        val fingerprintWrapped = passwordWrapped(40, 64)
+        val fingerprintNonce = passwordNonce(40)
+        repository.saveWrappedDek(encrypted, fingerprintWrapped, fingerprintNonce, 1)
+
+        now = 6_000L
+        repository.savePasswordWrap(
+            groupId = encrypted,
+            wrappedDek = passwordWrapped(41),
+            wrapNonce = passwordNonce(41),
+            salt = passwordSalt,
+            iterations = passwordIterations,
+            expectedKeyVersion = 1,
+        )
+        val first = repository.getGroupSecret(encrypted)
+        assertEquals(1, first.keyVersion)
+        assertBytesEquals(fingerprintWrapped, first.wrappedDek)
+        assertBytesEquals(fingerprintNonce, first.wrapNonce)
+        assertBytesEquals(passwordWrapped(41), first.passwordWrap!!.wrappedDek)
+        assertEquals(6_000L, groups().single { it.id == encrypted }.updatedAt)
+
+        now = 7_000L
+        val salt2 = ByteArray(PhraseLimits.PASSWORD_SALT_SIZE_BYTES) { (it + 9).toByte() }
+        repository.savePasswordWrap(
+            groupId = encrypted,
+            wrappedDek = passwordWrapped(42),
+            wrapNonce = passwordNonce(42),
+            salt = salt2,
+            iterations = passwordIterations + 1,
+            expectedKeyVersion = 1,
+        )
+        val modified = repository.getGroupSecret(encrypted)
+        assertEquals(1, modified.keyVersion)
+        assertBytesEquals(fingerprintWrapped, modified.wrappedDek)
+        assertBytesEquals(passwordWrapped(42), modified.passwordWrap!!.wrappedDek)
+        assertBytesEquals(passwordNonce(42), modified.passwordWrap!!.wrapNonce)
+        assertBytesEquals(salt2, modified.passwordWrap!!.salt)
+        assertEquals(passwordIterations + 1, modified.passwordWrap!!.iterations)
+
+        // 过期 keyVersion 不得写入，避免与指纹包装版本脱节。
+        expectPhraseError(PhraseError.KeyStateMismatch) {
+            repository.savePasswordWrap(
+                encrypted,
+                passwordWrapped(43),
+                passwordNonce(43),
+                salt2,
+                passwordIterations,
+                expectedKeyVersion = 2,
+            )
+        }
+        assertBytesEquals(passwordWrapped(42), repository.getGroupSecret(encrypted).passwordWrap!!.wrappedDek)
+    }
+
+    /** 纯密码组修改密码包装不改 keyVersion；无包装组、普通组与参数错误全部拒绝。 */
+    @Test
+    fun savePasswordWrapAllowsPasswordOnlyModificationAndRejectsInvalidState() = runBlocking {
+        repository.ensureSeedGroups()
+        val encrypted = encryptedId()
+        repository.initializePasswordWrap(
+            encrypted,
+            passwordWrapped(50),
+            passwordNonce(50),
+            passwordSalt,
+            passwordIterations,
+            1,
+        )
+        repository.savePasswordWrap(
+            encrypted,
+            passwordWrapped(51),
+            passwordNonce(51),
+            passwordSalt,
+            passwordIterations + 5,
+            expectedKeyVersion = 1,
+        )
+        val modified = repository.getGroupSecret(encrypted)
+        assertEquals(1, modified.keyVersion)
+        assertNull(modified.wrappedDek)
+        assertBytesEquals(passwordWrapped(51), modified.passwordWrap!!.wrappedDek)
+        assertEquals(passwordIterations + 5, modified.passwordWrap!!.iterations)
+
+        // 新空组没有 DEK 包装，不得直接 savePasswordWrap（必须先 initializeWithPassword）。
+        val freshId = dao.insertGroup(
+            PhraseGroupEntity(
+                name = "另一个组",
+                encrypted = true,
+                sortOrder = 5,
+                createdAt = now,
+                updatedAt = now,
+            )
+        )
+        expectPhraseError(PhraseError.KeyStateMismatch) {
+            repository.savePasswordWrap(freshId, passwordWrapped(52), passwordNonce(52), passwordSalt, passwordIterations, 1)
+        }
+
+        val plainId = defaultPlainId()
+        expectPhraseError(PhraseError.GroupNotEncrypted) {
+            repository.savePasswordWrap(plainId, passwordWrapped(52), passwordNonce(52), passwordSalt, passwordIterations, 1)
+        }
+        expectPhraseError(PhraseError.GroupNotFound) {
+            repository.savePasswordWrap(9_999L, passwordWrapped(52), passwordNonce(52), passwordSalt, passwordIterations, 1)
+        }
+        expectPhraseError(PhraseError.InvalidPasswordSalt) {
+            repository.savePasswordWrap(encrypted, passwordWrapped(52), passwordNonce(52), ByteArray(1), passwordIterations, 1)
+        }
+        expectPhraseError(PhraseError.InvalidPasswordIterations) {
+            repository.savePasswordWrap(encrypted, passwordWrapped(52), passwordNonce(52), passwordSalt, 0, 1)
+        }
+        expectPhraseError(PhraseError.InvalidWrappedDek) {
+            repository.savePasswordWrap(encrypted, ByteArray(0), passwordNonce(52), passwordSalt, passwordIterations, 1)
+        }
+        expectPhraseError(PhraseError.InvalidWrapNonce) {
+            repository.savePasswordWrap(encrypted, passwordWrapped(52), ByteArray(0), passwordSalt, passwordIterations, 1)
+        }
+    }
+
+    /** clearPasswordWrap 仅允许存在指纹包装的组清除密码包装；纯密码组/不完整状态 fail-closed。 */
+    @Test
+    fun clearPasswordWrapOnlyWhenFingerprintWrapRemains() = runBlocking {
+        repository.ensureSeedGroups()
+        val encrypted = encryptedId()
+        repository.saveWrappedDek(encrypted, passwordWrapped(60, 64), passwordNonce(60), 1)
+        repository.savePasswordWrap(encrypted, passwordWrapped(61), passwordNonce(61), passwordSalt, passwordIterations, 1)
+        now = 8_000L
+
+        repository.clearPasswordWrap(encrypted)
+        val cleared = repository.getGroupSecret(encrypted)
+        assertNull(cleared.passwordWrap)
+        assertEquals(1, cleared.keyVersion)
+        assertBytesEquals(passwordWrapped(60, 64), cleared.wrappedDek)
+        assertEquals(8_000L, groups().single { it.id == encrypted }.updatedAt)
+
+        // 已经清除后再清除：fail-closed，不静默成功。
+        expectPhraseError(PhraseError.KeyStateMismatch) { repository.clearPasswordWrap(encrypted) }
+
+        // 只有指纹包装、没有密码包装：不允许“清除”到不一致状态。
+        expectPhraseError(PhraseError.KeyStateMismatch) { repository.clearPasswordWrap(encrypted) }
+
+        // 纯密码组：清除会孤立 DEK 与数据，必须拒绝。
+        val passwordOnly = dao.insertGroup(
+            PhraseGroupEntity(
+                name = "纯密码组",
+                encrypted = true,
+                sortOrder = 6,
+                createdAt = now,
+                updatedAt = now,
+            )
+        )
+        repository.initializePasswordWrap(
+            passwordOnly,
+            passwordWrapped(62),
+            passwordNonce(62),
+            passwordSalt,
+            passwordIterations,
+            1,
+        )
+        expectPhraseError(PhraseError.KeyStateMismatch) { repository.clearPasswordWrap(passwordOnly) }
+        assertNotNull(repository.getGroupSecret(passwordOnly).passwordWrap)
+
+        val plainId = defaultPlainId()
+        expectPhraseError(PhraseError.GroupNotEncrypted) { repository.clearPasswordWrap(plainId) }
+        expectPhraseError(PhraseError.GroupNotFound) { repository.clearPasswordWrap(9_999L) }
+    }
+
+    /** getGroupSecret 对密码包装的缺字段、空 BLOB、非法盐/迭代次数/版本 fail-closed。 */
+    @Test
+    fun getGroupSecretRejectsIncompleteOrInvalidPasswordWrap() = runBlocking {
+        repository.ensureSeedGroups()
+        val encrypted = encryptedId()
+        repository.saveWrappedDek(encrypted, passwordWrapped(70, 64), passwordNonce(70), 1)
+        val base = dao.getGroup(encrypted)!!
+
+        // 只写入部分密码字段。
+        dao.updateGroup(base.copy(passwordWrappedDek = passwordWrapped(71)))
+        expectPhraseError(PhraseError.KeyStateMismatch) { repository.getGroupSecret(encrypted) }
+
+        dao.updateGroup(
+            base.copy(
+                passwordWrappedDek = passwordWrapped(71),
+                passwordWrapNonce = passwordNonce(71),
+                passwordSalt = passwordSalt,
+                passwordIterations = null,
+            )
+        )
+        expectPhraseError(PhraseError.KeyStateMismatch) { repository.getGroupSecret(encrypted) }
+
+        dao.updateGroup(
+            base.copy(
+                passwordWrappedDek = ByteArray(0),
+                passwordWrapNonce = passwordNonce(71),
+                passwordSalt = passwordSalt,
+                passwordIterations = passwordIterations,
+            )
+        )
+        expectPhraseError(PhraseError.KeyStateMismatch) { repository.getGroupSecret(encrypted) }
+
+        dao.updateGroup(
+            base.copy(
+                passwordWrappedDek = passwordWrapped(71),
+                passwordWrapNonce = ByteArray(0),
+                passwordSalt = passwordSalt,
+                passwordIterations = passwordIterations,
+            )
+        )
+        expectPhraseError(PhraseError.KeyStateMismatch) { repository.getGroupSecret(encrypted) }
+
+        dao.updateGroup(
+            base.copy(
+                passwordWrappedDek = passwordWrapped(71),
+                passwordWrapNonce = passwordNonce(71),
+                passwordSalt = ByteArray(PhraseLimits.PASSWORD_SALT_SIZE_BYTES - 1),
+                passwordIterations = passwordIterations,
+            )
+        )
+        expectPhraseError(PhraseError.KeyStateMismatch) { repository.getGroupSecret(encrypted) }
+
+        dao.updateGroup(
+            base.copy(
+                passwordWrappedDek = passwordWrapped(71),
+                passwordWrapNonce = passwordNonce(71),
+                passwordSalt = passwordSalt,
+                passwordIterations = 0,
+            )
+        )
+        expectPhraseError(PhraseError.KeyStateMismatch) { repository.getGroupSecret(encrypted) }
+
+        dao.updateGroup(
+            base.copy(
+                passwordWrappedDek = passwordWrapped(71),
+                passwordWrapNonce = passwordNonce(71),
+                passwordSalt = passwordSalt,
+                passwordIterations = PhraseLimits.MAX_PASSWORD_ITERATIONS + 1,
+            )
+        )
+        expectPhraseError(PhraseError.KeyStateMismatch) { repository.getGroupSecret(encrypted) }
+
+        // 密码包装字段完整但 keyVersion 为 0：不一致。
+        dao.updateGroup(
+            base.copy(
+                keyVersion = 0,
+                passwordWrappedDek = passwordWrapped(71),
+                passwordWrapNonce = passwordNonce(71),
+                passwordSalt = passwordSalt,
+                passwordIterations = passwordIterations,
+            )
+        )
+        expectPhraseError(PhraseError.KeyStateMismatch) { repository.getGroupSecret(encrypted) }
+
+        // 恢复合法指纹包装组后，密码包装字段完整且版本共享即可读取。
+        dao.updateGroup(base)
+        repository.savePasswordWrap(encrypted, passwordWrapped(72), passwordNonce(72), passwordSalt, passwordIterations, 1)
+        val secret = repository.getGroupSecret(encrypted)
+        assertEquals(1, secret.keyVersion)
+        assertNotNull(secret.wrappedDek)
+        assertNotNull(secret.passwordWrap)
+    }
+
+    /** 已有纯密码包装的组不能再通过 saveWrappedDek 写入指纹包装（避免双 DEK/版本错配）。 */
+    @Test
+    fun saveWrappedDekRejectsPasswordOnlyGroup() = runBlocking {
+        repository.ensureSeedGroups()
+        val encrypted = encryptedId()
+        repository.initializePasswordWrap(
+            encrypted,
+            passwordWrapped(80),
+            passwordNonce(80),
+            passwordSalt,
+            passwordIterations,
+            1,
+        )
+        expectPhraseError(PhraseError.KeyStateMismatch) {
+            repository.saveWrappedDek(encrypted, passwordWrapped(81, 64), passwordNonce(81), 2)
+        }
+        val secret = repository.getGroupSecret(encrypted)
+        assertNull(secret.wrappedDek)
+        assertNotNull(secret.passwordWrap)
+        assertEquals(1, secret.keyVersion)
     }
 }
 
@@ -1009,6 +1485,61 @@ private class FakePhraseDao : PhraseDao {
     /** 整体替换已有分组。 */
     override suspend fun updateGroup(group: PhraseGroupEntity) {
         groups[group.id] = group
+        publish()
+    }
+
+    /** 初始化密码包装并写入共享 keyVersion。 */
+    override suspend fun initializePasswordWrap(
+        id: Long,
+        wrappedDek: ByteArray,
+        wrapNonce: ByteArray,
+        salt: ByteArray,
+        iterations: Int,
+        keyVersion: Int,
+        updatedAt: Long,
+    ) {
+        val current = groups[id] ?: return
+        groups[id] = current.copy(
+            passwordWrappedDek = wrappedDek.copyOf(),
+            passwordWrapNonce = wrapNonce.copyOf(),
+            passwordSalt = salt.copyOf(),
+            passwordIterations = iterations,
+            keyVersion = keyVersion,
+            updatedAt = updatedAt,
+        )
+        publish()
+    }
+
+    /** 更新密码包装（不改变 keyVersion）。 */
+    override suspend fun updatePasswordWrap(
+        id: Long,
+        wrappedDek: ByteArray,
+        wrapNonce: ByteArray,
+        salt: ByteArray,
+        iterations: Int,
+        updatedAt: Long,
+    ) {
+        val current = groups[id] ?: return
+        groups[id] = current.copy(
+            passwordWrappedDek = wrappedDek.copyOf(),
+            passwordWrapNonce = wrapNonce.copyOf(),
+            passwordSalt = salt.copyOf(),
+            passwordIterations = iterations,
+            updatedAt = updatedAt,
+        )
+        publish()
+    }
+
+    /** 清除密码包装字段（保留 keyVersion 与指纹包装）。 */
+    override suspend fun clearPasswordWrap(id: Long, updatedAt: Long) {
+        val current = groups[id] ?: return
+        groups[id] = current.copy(
+            passwordWrappedDek = null,
+            passwordWrapNonce = null,
+            passwordSalt = null,
+            passwordIterations = null,
+            updatedAt = updatedAt,
+        )
         publish()
     }
 

@@ -152,6 +152,24 @@ enum class PhraseVaultError {
     /** 目标分组不是加密分组。 */
     GROUP_NOT_ENCRYPTED,
 
+    /** 备用密码错误（AEAD 认证失败；不区分具体原因，不泄露密码或包装细节）。 */
+    WRONG_PASSWORD,
+
+    /** 备用密码少于 4 个 Unicode 码点。 */
+    PASSWORD_TOO_SHORT,
+
+    /** 备用密码超过 64 个 Unicode 码点。 */
+    PASSWORD_TOO_LONG,
+
+    /** 备用密码包含空白字符。 */
+    PASSWORD_CONTAINS_WHITESPACE,
+
+    /** 错误密码尝试次数过多，当前处于冷却期；可稍后重试。 */
+    PASSWORD_COOLDOWN,
+
+    /** 该加密分组尚未设置备用密码包装。 */
+    PASSWORD_NOT_CONFIGURED,
+
     /** 未分类内部错误；界面显示通用失败提示，不展示底层异常。 */
     INTERNAL_ERROR,
 }

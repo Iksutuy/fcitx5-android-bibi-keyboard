@@ -80,6 +80,27 @@ enum class PhraseUnlockMessage {
 
     /** 设备处于锁屏状态，暂不发起认证（界面级状态）。 */
     DEVICE_LOCKED,
+
+    /** 备用密码错误（可重试；Activity 会额外展示剩余次数/冷却提示）。 */
+    WRONG_PASSWORD,
+
+    /** 备用密码过短（少于 4 个字符）。 */
+    PASSWORD_TOO_SHORT,
+
+    /** 备用密码过长（超过 64 个字符）。 */
+    PASSWORD_TOO_LONG,
+
+    /** 备用密码包含空白字符。 */
+    PASSWORD_CONTAINS_WHITESPACE,
+
+    /** 错误密码尝试次数过多，处于冷却期（可稍后重试）。 */
+    PASSWORD_COOLDOWN,
+
+    /** 尚未设置备用密码（需先在已解锁的管理页设置）。 */
+    PASSWORD_NOT_CONFIGURED,
+
+    /** 提示：已有条目的加密组需先用指纹/系统认证解锁后再设置备用密码（界面级提示）。 */
+    PASSWORD_SETUP_REQUIRES_FINGERPRINT,
 }
 
 /**
@@ -118,6 +139,12 @@ object PhraseUnlockMessages {
         PhraseVaultError.GROUP_NOT_FOUND -> PhraseUnlockMessage.GROUP_NOT_FOUND
         PhraseVaultError.GROUP_NOT_ENCRYPTED -> PhraseUnlockMessage.GROUP_NOT_ENCRYPTED
         PhraseVaultError.INTERNAL_ERROR -> PhraseUnlockMessage.INTERNAL_ERROR
+        PhraseVaultError.WRONG_PASSWORD -> PhraseUnlockMessage.WRONG_PASSWORD
+        PhraseVaultError.PASSWORD_TOO_SHORT -> PhraseUnlockMessage.PASSWORD_TOO_SHORT
+        PhraseVaultError.PASSWORD_TOO_LONG -> PhraseUnlockMessage.PASSWORD_TOO_LONG
+        PhraseVaultError.PASSWORD_CONTAINS_WHITESPACE -> PhraseUnlockMessage.PASSWORD_CONTAINS_WHITESPACE
+        PhraseVaultError.PASSWORD_COOLDOWN -> PhraseUnlockMessage.PASSWORD_COOLDOWN
+        PhraseVaultError.PASSWORD_NOT_CONFIGURED -> PhraseUnlockMessage.PASSWORD_NOT_CONFIGURED
     }
 
     /**
@@ -150,6 +177,13 @@ object PhraseUnlockMessages {
         PhraseUnlockMessage.GROUP_NOT_ENCRYPTED -> R.string.phrase_unlock_error_group_not_encrypted
         PhraseUnlockMessage.INTERNAL_ERROR -> R.string.phrase_unlock_error_internal
         PhraseUnlockMessage.DEVICE_LOCKED -> R.string.phrase_unlock_error_device_locked
+        PhraseUnlockMessage.WRONG_PASSWORD -> R.string.phrase_unlock_error_wrong_password
+        PhraseUnlockMessage.PASSWORD_TOO_SHORT -> R.string.phrase_unlock_error_password_too_short
+        PhraseUnlockMessage.PASSWORD_TOO_LONG -> R.string.phrase_unlock_error_password_too_long
+        PhraseUnlockMessage.PASSWORD_CONTAINS_WHITESPACE -> R.string.phrase_unlock_error_password_contains_whitespace
+        PhraseUnlockMessage.PASSWORD_COOLDOWN -> R.string.phrase_unlock_error_password_cooldown
+        PhraseUnlockMessage.PASSWORD_NOT_CONFIGURED -> R.string.phrase_unlock_error_password_not_configured
+        PhraseUnlockMessage.PASSWORD_SETUP_REQUIRES_FINGERPRINT -> R.string.phrase_password_requires_fingerprint
     }
 
     /**
@@ -194,7 +228,8 @@ object PhraseUnlockMessages {
         PhraseUnlockMessage.DEVICE_CREDENTIAL_REQUIRES_API_30,
         PhraseUnlockMessage.CANCELLED,
         PhraseUnlockMessage.GROUP_NOT_FOUND,
-        PhraseUnlockMessage.GROUP_NOT_ENCRYPTED -> false
+        PhraseUnlockMessage.GROUP_NOT_ENCRYPTED,
+        PhraseUnlockMessage.PASSWORD_NOT_CONFIGURED -> false
         else -> true
     }
 }

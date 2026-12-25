@@ -38,4 +38,27 @@ object PhraseLimits {
 
     /** 首次包装 DEK 后 `keyVersion` 的最小合法值。 */
     const val MIN_KEY_VERSION = 1
+
+    /** 备用密码最小长度（Unicode 码点），避免用户设置过短密码。 */
+    const val MIN_PASSWORD_LENGTH = 4
+
+    /** 备用密码最大长度（Unicode 码点），限制 KDF 输入规模。 */
+    const val MAX_PASSWORD_LENGTH = 64
+
+    /** 密码 KDF 随机盐长度（字节，128-bit）。 */
+    const val PASSWORD_SALT_SIZE_BYTES = 16
+
+    /** 密码 KDF 允许的最小迭代次数（仅用于兼容/测试；新写入使用 [DEFAULT_PASSWORD_ITERATIONS]）。 */
+    const val MIN_PASSWORD_ITERATIONS = 10_000
+
+    /** 密码 KDF 允许的最大迭代次数，防止被篡改的数据库触发过长 KDF（拒绝服务）。 */
+    const val MAX_PASSWORD_ITERATIONS = 1_000_000
+
+    /**
+     * 新写入密码包装时使用的默认 PBKDF2-HMAC-SHA256 迭代次数。
+     *
+     * 取值在低端设备解锁延迟与离线暴力成本之间折中；实际迭代次数写入数据库，升级时可通过
+     * 重新设置备用密码提高。4 位数字密码的离线暴力风险仍由密码熵决定，不能仅靠迭代次数弥补。
+     */
+    const val DEFAULT_PASSWORD_ITERATIONS = 210_000
 }

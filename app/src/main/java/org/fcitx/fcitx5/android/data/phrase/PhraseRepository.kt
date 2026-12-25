@@ -200,6 +200,69 @@ interface PhraseRepository {
     )
 
     /**
+     * 为空加密组首次写入备用密码包装（纯密码初始化），并提升共享 `keyVersion` 至 1。
+     *
+     * 仅允许：分组是加密组、不存在任何指纹包装或密码包装、`keyVersion == 0` 且组内没有条目。
+     * 任一条件不满足即 fail-closed，不覆盖已有 DEK 或条目。
+     *
+     * @param groupId 分组主键；必须是加密组。
+     * @param wrappedDek 密码 KEK 包装后的 DEK 密文，非空；实现会拷贝保存。
+     * @param wrapNonce 密码包装 nonce，非空；实现会拷贝保存。
+     * @param salt 密码 KDF 随机盐，长度必须为 [PhraseLimits.PASSWORD_SALT_SIZE_BYTES]。
+     * @param iterations 密码 KDF 迭代次数，必须在
+     * [PhraseLimits.MIN_PASSWORD_ITERATIONS]..[PhraseLimits.MAX_PASSWORD_ITERATIONS] 内。
+     * @param keyVersion 共享包装密钥版本，首次必须为 [PhraseLimits.MIN_KEY_VERSION]。
+     * @throws PhraseException [PhraseError.GroupNotFound]/[PhraseError.GroupNotEncrypted]/
+     * [PhraseError.InvalidWrappedDek]/[PhraseError.InvalidWrapNonce]/[PhraseError.InvalidPasswordSalt]/
+     * [PhraseError.InvalidPasswordIterations]/[PhraseError.InvalidKeyVersion]；
+     * [PhraseError.KeyStateMismatch] 表示已有包装/条目或 `keyVersion` 非初始值。
+     */
+    suspend fun initializePasswordWrap(
+        groupId: Long,
+        wrappedDek: ByteArray,
+        wrapNonce: ByteArray,
+        salt: ByteArray,
+        iterations: Int,
+        keyVersion: Int,
+    )
+
+    /**
+     * 设置或修改备用密码包装（不改变共享 `keyVersion` 与指纹包装）。
+     *
+     * 仅允许：分组是加密组、`keyVersion == expectedKeyVersion >= 1`，且已存在指纹包装或已有
+     * 完整密码包装（纯密码组修改）。首次设置要求指纹包装完整；`expectedKeyVersion` 必须与库中
+     * 当前值一致，避免与指纹包装版本脱节。
+     *
+     * @param groupId 分组主键；必须是加密组。
+     * @param wrappedDek 密码 KEK 包装后的 DEK 密文，非空；实现会拷贝保存。
+     * @param wrapNonce 密码包装 nonce，非空；实现会拷贝保存。
+     * @param salt 密码 KDF 随机盐，长度必须为 [PhraseLimits.PASSWORD_SALT_SIZE_BYTES]。
+     * @param iterations 密码 KDF 迭代次数，必须在合法范围内。
+     * @param expectedKeyVersion 期望的当前共享 `keyVersion`（>= 1）。
+     * @throws PhraseException 参数非法、分组不存在/非加密组，或状态/版本不一致时抛出。
+     */
+    suspend fun savePasswordWrap(
+        groupId: Long,
+        wrappedDek: ByteArray,
+        wrapNonce: ByteArray,
+        salt: ByteArray,
+        iterations: Int,
+        expectedKeyVersion: Int,
+    )
+
+    /**
+     * 清除备用密码包装字段，保留共享 `keyVersion` 与指纹包装。
+     *
+     * 仅允许：分组是加密组、已有完整指纹包装且已有完整密码包装。纯密码组（无指纹包装）清除后
+     * 将无法恢复 DEK/条目，因此 fail-closed；不完整字段同样拒绝。
+     *
+     * @param groupId 分组主键；必须是加密组。
+     * @throws PhraseException [PhraseError.GroupNotFound]/[PhraseError.GroupNotEncrypted]；
+     * [PhraseError.KeyStateMismatch] 表示缺少指纹包装、缺少密码包装或字段不完整。
+     */
+    suspend fun clearPasswordWrap(groupId: Long)
+
+    /**
      * 在普通分组内按标题或内容做明文搜索（不参与加密组搜索；加密组由 PhraseVaultManager
      * 解锁后在内存中过滤）。
      *
@@ -564,13 +627,21 @@ class DefaultPhraseRepository(
         if (!group.encrypted) {
             throw PhraseException(PhraseError.GroupNotEncrypted)
         }
+        val passwordWrap = group.readPasswordWrap()
         val wrappedDek = group.wrappedDek
         val wrapNonce = group.wrapNonce
         if (wrappedDek == null && wrapNonce == null) {
-            if (group.keyVersion != PhraseLimits.INITIAL_KEY_VERSION) {
+            // 无指纹包装：要么是未初始化的空组（keyVersion=0 且无密码包装），要么是纯密码组
+            // （keyVersion>=1 且密码包装完整）。其余组合一律视为状态不一致。
+            if (passwordWrap == null && group.keyVersion != PhraseLimits.INITIAL_KEY_VERSION) {
                 throw PhraseException(PhraseError.KeyStateMismatch)
             }
-            return PhraseGroupSecret(wrappedDek = null, wrapNonce = null, keyVersion = group.keyVersion)
+            return PhraseGroupSecret(
+                wrappedDek = null,
+                wrapNonce = null,
+                keyVersion = group.keyVersion,
+                passwordWrap = passwordWrap,
+            )
         }
         if (wrappedDek == null || wrapNonce == null) {
             throw PhraseException(PhraseError.KeyStateMismatch)
@@ -585,6 +656,7 @@ class DefaultPhraseRepository(
             wrappedDek = wrappedDek.copyOf(),
             wrapNonce = wrapNonce.copyOf(),
             keyVersion = group.keyVersion,
+            passwordWrap = passwordWrap,
         )
     }
 
@@ -650,6 +722,200 @@ class DefaultPhraseRepository(
                     updatedAt = clock(),
                 )
             )
+        }
+    }
+
+    /**
+     * 事务内首次写入备用密码包装；拒绝已有包装/条目、非加密组与非法参数。
+     *
+     * @param groupId 加密分组 id。
+     * @param wrappedDek 密码包装后的 DEK 密文（非空）。
+     * @param wrapNonce 密码包装 nonce（非空）。
+     * @param salt 密码 KDF 随机盐（16 字节）。
+     * @param iterations 密码 KDF 迭代次数（合法范围）。
+     * @param keyVersion 首次版本（固定为 1）。
+     * @throws PhraseException 参数非法或状态不一致时抛出。
+     */
+    override suspend fun initializePasswordWrap(
+        groupId: Long,
+        wrappedDek: ByteArray,
+        wrapNonce: ByteArray,
+        salt: ByteArray,
+        iterations: Int,
+        keyVersion: Int,
+    ) {
+        requirePasswordWrapArgs(wrappedDek, wrapNonce, salt, iterations)
+        if (keyVersion != PhraseLimits.MIN_KEY_VERSION) {
+            throw PhraseException(PhraseError.InvalidKeyVersion)
+        }
+        val wrappedCopy = wrappedDek.copyOf()
+        val nonceCopy = wrapNonce.copyOf()
+        val saltCopy = salt.copyOf()
+        transactionRunner.runInTransaction {
+            val group = dao.getGroup(groupId) ?: throw PhraseException(PhraseError.GroupNotFound)
+            if (!group.encrypted) {
+                throw PhraseException(PhraseError.GroupNotEncrypted)
+            }
+            // readPasswordWrap 会拒绝不完整字段；返回非 null 表示已有密码包装。
+            if (group.readPasswordWrap() != null ||
+                group.wrappedDek != null ||
+                group.wrapNonce != null ||
+                group.keyVersion != PhraseLimits.INITIAL_KEY_VERSION
+            ) {
+                throw PhraseException(PhraseError.KeyStateMismatch)
+            }
+            if (dao.countEntriesInGroup(groupId) > 0) {
+                throw PhraseException(PhraseError.KeyStateMismatch)
+            }
+            dao.initializePasswordWrap(
+                id = groupId,
+                wrappedDek = wrappedCopy,
+                wrapNonce = nonceCopy,
+                salt = saltCopy,
+                iterations = iterations,
+                keyVersion = keyVersion,
+                updatedAt = clock(),
+            )
+        }
+    }
+
+    /**
+     * 事务内设置/修改备用密码包装；不改变共享 keyVersion，要求已有指纹包装或完整密码包装。
+     *
+     * @param groupId 加密分组 id。
+     * @param wrappedDek 密码包装后的 DEK 密文（非空）。
+     * @param wrapNonce 密码包装 nonce（非空）。
+     * @param salt 密码 KDF 随机盐（16 字节）。
+     * @param iterations 密码 KDF 迭代次数（合法范围）。
+     * @param expectedKeyVersion 期望的当前共享版本（>= 1）。
+     * @throws PhraseException 参数非法、分组类型不符或状态/版本不一致时抛出。
+     */
+    override suspend fun savePasswordWrap(
+        groupId: Long,
+        wrappedDek: ByteArray,
+        wrapNonce: ByteArray,
+        salt: ByteArray,
+        iterations: Int,
+        expectedKeyVersion: Int,
+    ) {
+        requirePasswordWrapArgs(wrappedDek, wrapNonce, salt, iterations)
+        if (expectedKeyVersion < PhraseLimits.MIN_KEY_VERSION) {
+            throw PhraseException(PhraseError.InvalidKeyVersion)
+        }
+        val wrappedCopy = wrappedDek.copyOf()
+        val nonceCopy = wrapNonce.copyOf()
+        val saltCopy = salt.copyOf()
+        transactionRunner.runInTransaction {
+            val group = dao.getGroup(groupId) ?: throw PhraseException(PhraseError.GroupNotFound)
+            if (!group.encrypted) {
+                throw PhraseException(PhraseError.GroupNotEncrypted)
+            }
+            val existingPassword = group.readPasswordWrap()
+            val fingerprintAny = group.wrappedDek != null || group.wrapNonce != null
+            val fingerprintComplete = group.wrappedDek != null &&
+                group.wrapNonce != null &&
+                group.wrappedDek.isNotEmpty() &&
+                group.wrapNonce.isNotEmpty()
+            if (fingerprintAny && !fingerprintComplete) {
+                throw PhraseException(PhraseError.KeyStateMismatch)
+            }
+            if (group.keyVersion < PhraseLimits.MIN_KEY_VERSION ||
+                group.keyVersion != expectedKeyVersion
+            ) {
+                throw PhraseException(PhraseError.KeyStateMismatch)
+            }
+            if (!fingerprintComplete && existingPassword == null) {
+                throw PhraseException(PhraseError.KeyStateMismatch)
+            }
+            dao.updatePasswordWrap(
+                id = groupId,
+                wrappedDek = wrappedCopy,
+                wrapNonce = nonceCopy,
+                salt = saltCopy,
+                iterations = iterations,
+                updatedAt = clock(),
+            )
+        }
+    }
+
+    /**
+     * 事务内清除备用密码包装；仅当指纹包装完整且密码包装完整时允许。
+     *
+     * @param groupId 加密分组 id。
+     * @throws PhraseException 分组类型不符、缺少指纹包装或密码包装字段不完整时抛出。
+     */
+    override suspend fun clearPasswordWrap(groupId: Long) {
+        transactionRunner.runInTransaction {
+            val group = dao.getGroup(groupId) ?: throw PhraseException(PhraseError.GroupNotFound)
+            if (!group.encrypted) {
+                throw PhraseException(PhraseError.GroupNotEncrypted)
+            }
+            group.readPasswordWrap() ?: throw PhraseException(PhraseError.KeyStateMismatch)
+            val fingerprintComplete = group.wrappedDek != null &&
+                group.wrapNonce != null &&
+                group.wrappedDek.isNotEmpty() &&
+                group.wrapNonce.isNotEmpty()
+            if (!fingerprintComplete) {
+                throw PhraseException(PhraseError.KeyStateMismatch)
+            }
+            dao.clearPasswordWrap(id = groupId, updatedAt = clock())
+        }
+    }
+
+    /**
+     * 读取并校验密码包装字段；缺字段、空 BLOB、非法盐/迭代次数/版本时 fail-closed。
+     *
+     * @return 密码包装元数据（防御性拷贝）；所有字段均为 null 时返回 null。
+     * @throws PhraseException 字段不完整或内容非法时抛出 [PhraseError.KeyStateMismatch]。
+     */
+    private fun PhraseGroupEntity.readPasswordWrap(): PhrasePasswordWrap? {
+        val wrapped = passwordWrappedDek
+        val nonce = passwordWrapNonce
+        val salt = passwordSalt
+        val iterations = passwordIterations
+        if (wrapped == null && nonce == null && salt == null && iterations == null) {
+            return null
+        }
+        if (wrapped == null || nonce == null || salt == null || iterations == null) {
+            throw PhraseException(PhraseError.KeyStateMismatch)
+        }
+        if (wrapped.isEmpty() || nonce.isEmpty() ||
+            salt.size != PhraseLimits.PASSWORD_SALT_SIZE_BYTES ||
+            iterations !in PhraseLimits.MIN_PASSWORD_ITERATIONS..PhraseLimits.MAX_PASSWORD_ITERATIONS ||
+            keyVersion < PhraseLimits.MIN_KEY_VERSION
+        ) {
+            throw PhraseException(PhraseError.KeyStateMismatch)
+        }
+        return PhrasePasswordWrap(
+            wrappedDek = wrapped.copyOf(),
+            wrapNonce = nonce.copyOf(),
+            salt = salt.copyOf(),
+            iterations = iterations,
+        )
+    }
+
+    /**
+     * 校验写入密码包装的参数范围（不读取数据库）。
+     *
+     * @throws PhraseException 空密文/nonce、盐长度非 16 或迭代次数越界时抛出。
+     */
+    private fun requirePasswordWrapArgs(
+        wrappedDek: ByteArray,
+        wrapNonce: ByteArray,
+        salt: ByteArray,
+        iterations: Int,
+    ) {
+        if (wrappedDek.isEmpty()) {
+            throw PhraseException(PhraseError.InvalidWrappedDek)
+        }
+        if (wrapNonce.isEmpty()) {
+            throw PhraseException(PhraseError.InvalidWrapNonce)
+        }
+        if (salt.size != PhraseLimits.PASSWORD_SALT_SIZE_BYTES) {
+            throw PhraseException(PhraseError.InvalidPasswordSalt)
+        }
+        if (iterations !in PhraseLimits.MIN_PASSWORD_ITERATIONS..PhraseLimits.MAX_PASSWORD_ITERATIONS) {
+            throw PhraseException(PhraseError.InvalidPasswordIterations)
         }
     }
 

@@ -45,6 +45,8 @@ object PhraseErrorMessages {
         PhraseError.InvalidWrappedDek,
         PhraseError.InvalidWrapNonce,
         PhraseError.InvalidKeyVersion,
+        PhraseError.InvalidPasswordSalt,
+        PhraseError.InvalidPasswordIterations,
         PhraseError.KeyStateMismatch,
         PhraseError.MultipleEncryptedGroups -> R.string.phrase_error_internal
     }

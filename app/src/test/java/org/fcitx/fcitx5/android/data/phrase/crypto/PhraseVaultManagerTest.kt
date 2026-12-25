@@ -90,7 +90,46 @@ class PhraseVaultManagerTest {
             crypto = crypto,
             vault = vault,
             clock = clock::now,
+            passwordIterations = TEST_PASSWORD_ITERATIONS,
         )
+    }
+
+    /** 测试用 PBKDF2 迭代次数（取合法下界，避免 JVM 测试过慢；生产默认值由 PhraseLimits 验证）。 */
+    private val TEST_PASSWORD_ITERATIONS: Int = PhraseLimits.MIN_PASSWORD_ITERATIONS
+
+    /** 断言调用方传入的密码字符数组已被清理。 */
+    private fun assertPasswordCleared(password: CharArray) {
+        assertTrue("password char array must be cleared", password.all { it == '\u0000' })
+    }
+
+    /** 以密码完成一次解锁并断言调用方数组被清理。 */
+    private suspend fun unlockWithPassword(groupId: Long = 1L, password: String = "1234") {
+        val chars = password.toCharArray()
+        try {
+            manager.unlockWithPassword(groupId, chars)
+        } finally {
+            assertPasswordCleared(chars)
+        }
+    }
+
+    /** 初始化纯密码分组并断言调用方数组被清理。 */
+    private suspend fun initializeWithPassword(groupId: Long = 1L, password: String = "1234") {
+        val chars = password.toCharArray()
+        try {
+            manager.initializeWithPassword(groupId, chars)
+        } finally {
+            assertPasswordCleared(chars)
+        }
+    }
+
+    /** 执行一次预期失败的密码解锁，并断言调用方数组被清理与错误码稳定。 */
+    private suspend fun unlockWithPasswordExpecting(error: PhraseVaultError, password: String, groupId: Long = 1L) {
+        val chars = password.toCharArray()
+        try {
+            expectVaultError(error) { manager.unlockWithPassword(groupId, chars) }
+        } finally {
+            assertPasswordCleared(chars)
+        }
     }
 
     /** 断言 [block] 抛出带指定错误码的 [PhraseException]。 */
@@ -960,6 +999,413 @@ class PhraseVaultManagerTest {
         assertFalse(text.contains("秘密标题"))
         assertFalse(text.contains("秘密内容"))
     }
+
+    /** 空加密组可纯密码初始化：生成 DEK、密码包装落库、建立会话并可解密条目；指纹路径保持 fail-closed。 */
+    @Test
+    fun passwordOnlyGroupInitializesUnlocksAndDecryptsEntries() = runBlocking {
+        repository.addEncryptedGroup(1L)
+        assertEquals(PhrasePasswordFallbackState.NOT_CONFIGURED_EMPTY, manager.passwordFallbackState(1L))
+
+        initializeWithPassword(1L, "1234")
+        assertTrue(manager.isUnlocked(1L))
+        assertEquals(PhrasePasswordFallbackState.CONFIGURED_PASSWORD_ONLY, manager.passwordFallbackState(1L))
+        val secret = repository.getGroupSecret(1L)
+        assertNull(secret.wrappedDek)
+        assertNull(secret.wrapNonce)
+        assertNotNull(secret.passwordWrap)
+        assertEquals(PhraseLimits.MIN_KEY_VERSION, secret.keyVersion)
+        assertEquals(TEST_PASSWORD_ITERATIONS, secret.passwordWrap!!.iterations)
+        assertEquals(PhraseLimits.PASSWORD_SALT_SIZE_BYTES, secret.passwordWrap!!.salt.size)
+        assertEquals(PhraseCryptoConstants.NONCE_SIZE_BYTES, secret.passwordWrap!!.wrapNonce.size)
+        assertEquals(0, keyProvider.createKeyCalls.get())
+        assertEquals(0, keyProvider.finishWrapCalls.get())
+        assertEquals(0, keyProvider.beginWrapCalls.get())
+        assertEquals(0, keyProvider.beginUnwrapCalls.get())
+        assertEquals("phrasedb:v1:group-password:1:1", crypto.encryptAads.single().decodeToString())
+
+        val entryId = manager.addEncryptedEntry(1L, "标题", "内容")
+        assertTrue(entryId > 0L)
+        val originalDek = vault.get(1L)
+        assertNotNull(originalDek)
+        assertEquals(1, manager.entries(1L).first().size)
+
+        manager.lock(1L)
+        assertFalse(manager.isUnlocked(1L))
+        unlockWithPasswordExpecting(PhraseVaultError.WRONG_PASSWORD, "0000")
+        assertFalse(manager.isUnlocked(1L))
+        assertEquals(1, manager.passwordThrottleState(1L).failedAttempts)
+
+        unlockWithPassword(1L, "1234")
+        assertTrue(manager.isUnlocked(1L))
+        assertEquals(0, manager.passwordThrottleState(1L).failedAttempts)
+        val entry = manager.entries(1L).first().single()
+        assertEquals("标题", entry.title)
+        assertEquals("内容", entry.content)
+        assertEquals(originalDek, vault.get(1L))
+        assertEquals(0, repository.saveWrappedDekCalls.get())
+
+        // 纯密码组没有指纹包装，不能走旧指纹初始化/解锁路径（防止生成第二个 DEK）。
+        manager.lock(1L)
+        expectPhraseError(PhraseError.KeyStateMismatch) { manager.prepareUnlock(1L) }
+        assertFalse(manager.isUnlocked(1L))
+    }
+
+    /** 初始化密码只允许空组；已有条目、已有指纹包装、重复初始化及非法密码全部 fail-closed。 */
+    @Test
+    fun initializeWithPasswordRejectsInvalidStateAndPolicy() = runBlocking {
+        repository.addEncryptedGroup(1L)
+        repository.insertRawEncryptedEntry(1L, "uid-1", byteArrayOf(1), byteArrayOf(2))
+        expectVaultError(PhraseVaultError.KEY_STATE_MISMATCH) {
+            val chars = "1234".toCharArray()
+            try {
+                manager.initializeWithPassword(1L, chars)
+            } finally {
+                assertPasswordCleared(chars)
+            }
+        }
+        assertFalse(manager.isUnlocked(1L))
+
+        repository.addEncryptedGroup(2L)
+        unlock(2L)
+        assertEquals(PhrasePasswordFallbackState.NOT_CONFIGURED_FINGERPRINT, manager.passwordFallbackState(2L))
+        val chars = "1234".toCharArray()
+        try {
+            expectVaultError(PhraseVaultError.KEY_STATE_MISMATCH) { manager.initializeWithPassword(2L, chars) }
+        } finally {
+            assertPasswordCleared(chars)
+        }
+        assertEquals(0, manager.passwordThrottleState(2L).failedAttempts)
+
+        repository.addEncryptedGroup(3L)
+        val short = "123".toCharArray()
+        try {
+            expectVaultError(PhraseVaultError.PASSWORD_TOO_SHORT) { manager.initializeWithPassword(3L, short) }
+        } finally {
+            assertPasswordCleared(short)
+        }
+        val long = "a".repeat(PhraseLimits.MAX_PASSWORD_LENGTH + 1).toCharArray()
+        try {
+            expectVaultError(PhraseVaultError.PASSWORD_TOO_LONG) { manager.initializeWithPassword(3L, long) }
+        } finally {
+            assertPasswordCleared(long)
+        }
+        val whitespace = "12 34".toCharArray()
+        try {
+            expectVaultError(PhraseVaultError.PASSWORD_CONTAINS_WHITESPACE) {
+                manager.initializeWithPassword(3L, whitespace)
+            }
+        } finally {
+            assertPasswordCleared(whitespace)
+        }
+        val secret = repository.getGroupSecret(3L)
+        assertNull(secret.passwordWrap)
+        assertEquals(PhraseLimits.INITIAL_KEY_VERSION, secret.keyVersion)
+        assertFalse(manager.isUnlocked(3L))
+        assertEquals(0, manager.passwordThrottleState(3L).failedAttempts)
+
+        initializeWithPassword(3L, "1234")
+        expectVaultError(PhraseVaultError.KEY_STATE_MISMATCH) {
+            val again = "1234".toCharArray()
+            try {
+                manager.initializeWithPassword(3L, again)
+            } finally {
+                assertPasswordCleared(again)
+            }
+        }
+        expectPhraseError(PhraseError.GroupNotFound) { manager.initializeWithPassword(9_999L, "1234".toCharArray()) }
+        repository.addPlainGroup(4L)
+        expectPhraseError(PhraseError.GroupNotEncrypted) { manager.initializeWithPassword(4L, "1234".toCharArray()) }
+    }
+
+    /** 已解锁的指纹组可设置/修改备用密码：共享 keyVersion、不改指纹包装、可用密码解出同一 DEK。 */
+    @Test
+    fun setPasswordFallbackWrapsSessionDekAndSupportsModificationAndClear() = runBlocking {
+        repository.addEncryptedGroup(1L)
+        unlock(1L)
+        manager.addEncryptedEntry(1L, "标题", "内容")
+        val before = repository.getGroupSecret(1L)
+        val originalDek = vault.get(1L)
+        assertNotNull(before.wrappedDek)
+        assertNotNull(before.wrapNonce)
+        assertNull(before.passwordWrap)
+        val fingerprintWrapped = before.wrappedDek!!.copyOf()
+        val fingerprintNonce = before.wrapNonce!!.copyOf()
+        assertEquals(PhraseLimits.MIN_KEY_VERSION, before.keyVersion)
+
+        val setChars = "1234".toCharArray()
+        try {
+            manager.setPasswordFallback(1L, setChars)
+        } finally {
+            assertPasswordCleared(setChars)
+        }
+        val afterSet = repository.getGroupSecret(1L)
+        assertEquals(before.keyVersion, afterSet.keyVersion)
+        assertArrayEquals(fingerprintWrapped, afterSet.wrappedDek)
+        assertArrayEquals(fingerprintNonce, afterSet.wrapNonce)
+        assertNotNull(afterSet.passwordWrap)
+        assertTrue(manager.isUnlocked(1L))
+        assertEquals("phrasedb:v1:group-password:1:1", crypto.encryptAads.last().decodeToString())
+
+        manager.lock(1L)
+        unlockWithPassword(1L, "1234")
+        assertEquals(originalDek, vault.get(1L))
+        assertEquals("标题", manager.entries(1L).first().single().title)
+
+        // 修改：keyVersion 与指纹包装保持不变，旧密码失效。
+        val changeChars = "5678".toCharArray()
+        try {
+            manager.setPasswordFallback(1L, changeChars)
+        } finally {
+            assertPasswordCleared(changeChars)
+        }
+        val afterChange = repository.getGroupSecret(1L)
+        assertEquals(before.keyVersion, afterChange.keyVersion)
+        assertArrayEquals(fingerprintWrapped, afterChange.wrappedDek)
+        assertArrayEquals(fingerprintNonce, afterChange.wrapNonce)
+        manager.lock(1L)
+        unlockWithPasswordExpecting(PhraseVaultError.WRONG_PASSWORD, "1234")
+        unlockWithPassword(1L, "5678")
+        assertEquals(originalDek, vault.get(1L))
+
+        // 清除：仅允许指纹包装仍在时清除密码包装；指纹解锁仍可用同一 DEK。
+        manager.clearPasswordFallback(1L)
+        val cleared = repository.getGroupSecret(1L)
+        assertNull(cleared.passwordWrap)
+        assertEquals(before.keyVersion, cleared.keyVersion)
+        assertArrayEquals(fingerprintWrapped, cleared.wrappedDek)
+        manager.lock(1L)
+        unlockWithPasswordExpecting(PhraseVaultError.PASSWORD_NOT_CONFIGURED, "5678")
+        assertEquals(0, manager.passwordThrottleState(1L).failedAttempts)
+        unlock(1L)
+        assertEquals(originalDek, vault.get(1L))
+        assertEquals("标题", manager.entries(1L).first().single().title)
+
+        // 锁定状态下的设置/清除必须拒绝，且不写入新包装。
+        manager.lock(1L)
+        val lockedChars = "9999".toCharArray()
+        try {
+            expectVaultError(PhraseVaultError.NOT_UNLOCKED) { manager.setPasswordFallback(1L, lockedChars) }
+        } finally {
+            assertPasswordCleared(lockedChars)
+        }
+        expectVaultError(PhraseVaultError.NOT_UNLOCKED) { manager.clearPasswordFallback(1L) }
+        assertNull(repository.getGroupSecret(1L).passwordWrap)
+    }
+
+    /** 纯密码组可修改密码，但清除备用密码会孤立数据，必须拒绝；修改后旧密码失效。 */
+    @Test
+    fun passwordOnlyGroupCanChangeButNotClearPassword() = runBlocking {
+        repository.addEncryptedGroup(1L)
+        initializeWithPassword(1L, "1234")
+        manager.addEncryptedEntry(1L, "标题", "内容")
+        val originalDek = vault.get(1L)
+
+        val change = "5678".toCharArray()
+        try {
+            manager.setPasswordFallback(1L, change)
+        } finally {
+            assertPasswordCleared(change)
+        }
+        val secret = repository.getGroupSecret(1L)
+        assertEquals(PhraseLimits.MIN_KEY_VERSION, secret.keyVersion)
+        assertNull(secret.wrappedDek)
+        assertNotNull(secret.passwordWrap)
+        expectVaultError(PhraseVaultError.KEY_STATE_MISMATCH) { manager.clearPasswordFallback(1L) }
+        assertNotNull(repository.getGroupSecret(1L).passwordWrap)
+
+        manager.lock(1L)
+        unlockWithPasswordExpecting(PhraseVaultError.WRONG_PASSWORD, "1234")
+        unlockWithPassword(1L, "5678")
+        assertEquals(originalDek, vault.get(1L))
+        assertEquals("标题", manager.entries(1L).first().single().title)
+    }
+
+    /** 错误密码不泄露细节，失败计数与递增冷却生效；冷却期间不放行正确密码，成功后清零。 */
+    @Test
+    fun passwordThrottleCountsFailuresEnforcesCooldownAndResetsOnSuccess() = runBlocking {
+        repository.addEncryptedGroup(1L)
+        initializeWithPassword(1L, "1234")
+        manager.lock(1L)
+
+        repeat(4) { index ->
+            unlockWithPasswordExpecting(PhraseVaultError.WRONG_PASSWORD, "0000")
+            val state = manager.passwordThrottleState(1L)
+            assertEquals(index + 1, state.failedAttempts)
+            assertEquals(0L, state.remainingCooldownMs)
+            assertEquals(3 - index, state.remainingAttempts)
+            assertFalse(manager.isUnlocked(1L))
+        }
+        unlockWithPasswordExpecting(PhraseVaultError.WRONG_PASSWORD, "0000")
+        val cooled = manager.passwordThrottleState(1L)
+        assertEquals(5, cooled.failedAttempts)
+        assertEquals(PhrasePasswordPolicy.BASE_COOLDOWN_MS, cooled.remainingCooldownMs)
+        assertTrue(cooled.isCoolingDown)
+
+        // 冷却期间即使密码正确也拒绝，且不增加失败计数。
+        unlockWithPasswordExpecting(PhraseVaultError.PASSWORD_COOLDOWN, "1234")
+        assertEquals(5, manager.passwordThrottleState(1L).failedAttempts)
+        assertFalse(manager.isUnlocked(1L))
+
+        // 锁事件不重置冷却。
+        manager.lockAll()
+        assertEquals(5, manager.passwordThrottleState(1L).failedAttempts)
+
+        clock.advance(PhrasePasswordPolicy.BASE_COOLDOWN_MS)
+        unlockWithPassword(1L, "1234")
+        assertTrue(manager.isUnlocked(1L))
+        val reset = manager.passwordThrottleState(1L)
+        assertEquals(0, reset.failedAttempts)
+        assertEquals(0L, reset.remainingCooldownMs)
+    }
+
+    /** 错误密码异常只含代码，不含密码；非法密码不进入 KDF/节流计数。 */
+    @Test
+    fun passwordErrorsDoNotLeakPasswordAndPolicyFailuresDoNotThrottle() = runBlocking {
+        repository.addEncryptedGroup(1L)
+        initializeWithPassword(1L, "1234")
+        manager.lock(1L)
+
+        val wrongChars = "secret-wrong".toCharArray()
+        var thrown: Throwable? = null
+        try {
+            manager.unlockWithPassword(1L, wrongChars)
+        } catch (e: Throwable) {
+            thrown = e
+        } finally {
+            assertPasswordCleared(wrongChars)
+        }
+        assertNotNull(thrown)
+        assertTrue(thrown is PhraseVaultException)
+        assertEquals((thrown as PhraseVaultException).error, PhraseVaultError.WRONG_PASSWORD)
+        assertEquals("Phrase vault operation failed: WRONG_PASSWORD", thrown.message)
+        assertFalse(thrown.message!!.contains("secret-wrong"))
+        assertEquals(1, manager.passwordThrottleState(1L).failedAttempts)
+
+        // 格式不合法在 KDF 前拒绝，不计入失败次数，也不触发解密。
+        val decryptCallsBefore = crypto.decryptCalls.get()
+        val invalidChars = "12 34".toCharArray()
+        try {
+            expectVaultError(PhraseVaultError.PASSWORD_CONTAINS_WHITESPACE) {
+                manager.unlockWithPassword(1L, invalidChars)
+            }
+        } finally {
+            assertPasswordCleared(invalidChars)
+        }
+        assertEquals(1, manager.passwordThrottleState(1L).failedAttempts)
+        assertEquals(decryptCallsBefore, crypto.decryptCalls.get())
+    }
+
+    /** 密码解锁的 KDF 期间发生锁定：STATE_CHANGED，不建立会话，不计为错误密码。 */
+    @Test
+    fun lockDuringPasswordUnlockRejectsSessionWithoutCountingFailure() = runBlocking {
+        repository.addEncryptedGroup(1L)
+        initializeWithPassword(1L, "1234")
+        manager.lock(1L)
+        assertEquals(0, manager.passwordThrottleState(1L).failedAttempts)
+
+        var calls = 0
+        repository.getGroupSecretGate = {
+            calls++
+            if (calls == 2) manager.lockAll()
+        }
+        unlockWithPasswordExpecting(PhraseVaultError.STATE_CHANGED, "1234")
+        assertEquals(2, calls)
+        assertFalse(manager.isUnlocked(1L))
+        assertEquals(0, manager.passwordThrottleState(1L).failedAttempts)
+
+        repository.getGroupSecretGate = null
+        unlockWithPassword(1L, "1234")
+        assertTrue(manager.isUnlocked(1L))
+    }
+
+    /** 写库后锁定：setPasswordFallback 返回 STATE_CHANGED，但已落库的密码包装可恢复使用。 */
+    @Test
+    fun lockAfterSavingPasswordWrapReturnsStateChangedButWrapRemainsRecoverable() = runBlocking {
+        repository.addEncryptedGroup(1L)
+        unlock(1L)
+        manager.addEncryptedEntry(1L, "标题", "内容")
+        repository.afterSavePasswordWrapGate = { manager.lockAll() }
+        val chars = "1234".toCharArray()
+        try {
+            expectVaultError(PhraseVaultError.STATE_CHANGED) { manager.setPasswordFallback(1L, chars) }
+        } finally {
+            assertPasswordCleared(chars)
+        }
+        repository.afterSavePasswordWrapGate = null
+        assertFalse(manager.isUnlocked(1L))
+        val secret = repository.getGroupSecret(1L)
+        assertNotNull(secret.passwordWrap)
+        assertNotNull(secret.wrappedDek)
+
+        unlockWithPassword(1L, "1234")
+        assertTrue(manager.isUnlocked(1L))
+        assertEquals("标题", manager.entries(1L).first().single().title)
+    }
+
+    /** 密码包装状态机：空组、指纹组、双包装与纯密码组状态准确；无包装条目组 fail-closed。 */
+    @Test
+    fun passwordFallbackStateTransitions() = runBlocking {
+        repository.addEncryptedGroup(1L)
+        assertEquals(PhrasePasswordFallbackState.NOT_CONFIGURED_EMPTY, manager.passwordFallbackState(1L))
+
+        repository.addEncryptedGroup(2L)
+        unlock(2L)
+        assertEquals(PhrasePasswordFallbackState.NOT_CONFIGURED_FINGERPRINT, manager.passwordFallbackState(2L))
+        val set = "1234".toCharArray()
+        try {
+            manager.setPasswordFallback(2L, set)
+        } finally {
+            assertPasswordCleared(set)
+        }
+        assertEquals(PhrasePasswordFallbackState.CONFIGURED_FINGERPRINT, manager.passwordFallbackState(2L))
+
+        repository.addEncryptedGroup(3L)
+        initializeWithPassword(3L, "1234")
+        assertEquals(PhrasePasswordFallbackState.CONFIGURED_PASSWORD_ONLY, manager.passwordFallbackState(3L))
+
+        repository.addEncryptedGroup(4L)
+        repository.insertRawEncryptedEntry(4L, "uid-4", byteArrayOf(1), byteArrayOf(2))
+        expectPhraseError(PhraseError.KeyStateMismatch) { manager.passwordFallbackState(4L) }
+
+        expectPhraseError(PhraseError.GroupNotFound) { manager.passwordFallbackState(9_999L) }
+        repository.addPlainGroup(5L)
+        expectPhraseError(PhraseError.GroupNotEncrypted) { manager.passwordFallbackState(5L) }
+    }
+
+    /** 密码包装按落库的 iterations 解包，不依赖当前 manager 的默认值；新包装写入当前配置。 */
+    @Test
+    fun passwordIterationsAreStoredAndUsedByLaterManagers() = runBlocking {
+        repository.addEncryptedGroup(1L)
+        initializeWithPassword(1L, "1234")
+        assertEquals(TEST_PASSWORD_ITERATIONS, repository.getGroupSecret(1L).passwordWrap!!.iterations)
+        manager.lock(1L)
+
+        val otherVault = PhraseVault(clock = clock::now)
+        val otherManager = PhraseVaultManager(
+            repository = repository,
+            keyProvider = keyProvider,
+            crypto = crypto,
+            vault = otherVault,
+            clock = clock::now,
+            passwordIterations = TEST_PASSWORD_ITERATIONS + 7,
+        )
+        val chars = "1234".toCharArray()
+        try {
+            otherManager.unlockWithPassword(1L, chars)
+        } finally {
+            assertPasswordCleared(chars)
+        }
+        assertTrue(otherManager.isUnlocked(1L))
+        // 后续修改才使用新 manager 配置的迭代次数。
+        val change = "5678".toCharArray()
+        try {
+            otherManager.setPasswordFallback(1L, change)
+        } finally {
+            assertPasswordCleared(change)
+        }
+        assertEquals(TEST_PASSWORD_ITERATIONS + 7, repository.getGroupSecret(1L).passwordWrap!!.iterations)
+        assertEquals(PhraseLimits.MIN_KEY_VERSION, repository.getGroupSecret(1L).keyVersion)
+    }
 }
 
 /**
@@ -993,6 +1439,12 @@ private class FakePhraseRepository(
     /** saveWrappedDek 成功写入次数。 */
     val saveWrappedDekCalls = AtomicInteger()
 
+    /** savePasswordWrap 成功写入次数。 */
+    val savePasswordWrapCalls = AtomicInteger()
+
+    /** initializePasswordWrap 成功写入次数。 */
+    val initializePasswordWrapCalls = AtomicInteger()
+
     /** getGroupSecret 调用次数。 */
     val getGroupSecretCalls = AtomicInteger()
 
@@ -1009,6 +1461,10 @@ private class FakePhraseRepository(
     /** 测试注入的“saveWrappedDek 已写入后”挂起 gate；用于制造锁定发生在写库后/提交会话前的竞态。 */
     @Volatile
     var afterSaveWrappedDekGate: (suspend () -> Unit)? = null
+
+    /** 测试注入的“savePasswordWrap 已写入后”挂起 gate；用于制造密码包装写库后的锁定竞态。 */
+    @Volatile
+    var afterSavePasswordWrapGate: (suspend () -> Unit)? = null
 
     /**
      * 添加一个加密分组。
@@ -1203,6 +1659,154 @@ private class FakePhraseRepository(
         afterSaveWrappedDekGate?.invoke()
     }
 
+    /** 首次密码包装初始化：仅允许无任何包装、keyVersion=0 且组内无条目的加密组。 */
+    override suspend fun initializePasswordWrap(
+        groupId: Long,
+        wrappedDek: ByteArray,
+        wrapNonce: ByteArray,
+        salt: ByteArray,
+        iterations: Int,
+        keyVersion: Int,
+    ) {
+        validatePasswordWrapArgs(wrappedDek, wrapNonce, salt, iterations)
+        if (keyVersion != PhraseLimits.MIN_KEY_VERSION) {
+            throw PhraseException(PhraseError.InvalidKeyVersion)
+        }
+        val wrappedCopy = wrappedDek.copyOf()
+        val nonceCopy = wrapNonce.copyOf()
+        val saltCopy = salt.copyOf()
+        synchronized(lock) {
+            val group = groups[groupId] ?: throw PhraseException(PhraseError.GroupNotFound)
+            if (!group.encrypted) throw PhraseException(PhraseError.GroupNotEncrypted)
+            if (group.wrappedDek != null || group.wrapNonce != null ||
+                group.passwordWrappedDek != null || group.passwordWrapNonce != null ||
+                group.passwordSalt != null || group.passwordIterations != null
+            ) {
+                throw PhraseException(PhraseError.KeyStateMismatch)
+            }
+            if (group.keyVersion != PhraseLimits.INITIAL_KEY_VERSION) {
+                throw PhraseException(PhraseError.KeyStateMismatch)
+            }
+            if (entries.values.any { it.groupId == groupId }) {
+                throw PhraseException(PhraseError.KeyStateMismatch)
+            }
+            groups[groupId] = group.copy(
+                passwordWrappedDek = wrappedCopy,
+                passwordWrapNonce = nonceCopy,
+                passwordSalt = saltCopy,
+                passwordIterations = iterations,
+                keyVersion = keyVersion,
+                updatedAt = clock(),
+            )
+            initializePasswordWrapCalls.incrementAndGet()
+        }
+    }
+
+    /** 设置/修改密码包装：不改变共享 keyVersion；允许指纹包装组或纯密码组。 */
+    override suspend fun savePasswordWrap(
+        groupId: Long,
+        wrappedDek: ByteArray,
+        wrapNonce: ByteArray,
+        salt: ByteArray,
+        iterations: Int,
+        expectedKeyVersion: Int,
+    ) {
+        validatePasswordWrapArgs(wrappedDek, wrapNonce, salt, iterations)
+        if (expectedKeyVersion < PhraseLimits.MIN_KEY_VERSION) {
+            throw PhraseException(PhraseError.InvalidKeyVersion)
+        }
+        val wrappedCopy = wrappedDek.copyOf()
+        val nonceCopy = wrapNonce.copyOf()
+        val saltCopy = salt.copyOf()
+        synchronized(lock) {
+            val group = groups[groupId] ?: throw PhraseException(PhraseError.GroupNotFound)
+            if (!group.encrypted) throw PhraseException(PhraseError.GroupNotEncrypted)
+            if (group.keyVersion < PhraseLimits.MIN_KEY_VERSION ||
+                group.keyVersion != expectedKeyVersion
+            ) {
+                throw PhraseException(PhraseError.KeyStateMismatch)
+            }
+            val passwordFields = listOf(
+                group.passwordWrappedDek,
+                group.passwordWrapNonce,
+                group.passwordSalt,
+                group.passwordIterations,
+            )
+            val anyPassword = passwordFields.any { it != null }
+            val completePassword = passwordFields.all { it != null }
+            if (anyPassword && !completePassword) throw PhraseException(PhraseError.KeyStateMismatch)
+            val hasFingerprint = group.wrappedDek != null && group.wrapNonce != null &&
+                group.wrappedDek.isNotEmpty() && group.wrapNonce.isNotEmpty()
+            if (group.wrappedDek != null || group.wrapNonce != null) {
+                if (!hasFingerprint) throw PhraseException(PhraseError.KeyStateMismatch)
+            }
+            if (!hasFingerprint && !completePassword) throw PhraseException(PhraseError.KeyStateMismatch)
+            if (completePassword) {
+                val existing = group.passwordWrappedDek!!
+                val existingNonce = group.passwordWrapNonce!!
+                val existingSalt = group.passwordSalt!!
+                val existingIterations = group.passwordIterations!!
+                if (existing.isEmpty() || existingNonce.isEmpty() ||
+                    existingSalt.size != PhraseLimits.PASSWORD_SALT_SIZE_BYTES ||
+                    existingIterations !in PhraseLimits.MIN_PASSWORD_ITERATIONS..PhraseLimits.MAX_PASSWORD_ITERATIONS
+                ) {
+                    throw PhraseException(PhraseError.KeyStateMismatch)
+                }
+            }
+            groups[groupId] = group.copy(
+                passwordWrappedDek = wrappedCopy,
+                passwordWrapNonce = nonceCopy,
+                passwordSalt = saltCopy,
+                passwordIterations = iterations,
+                updatedAt = clock(),
+            )
+            savePasswordWrapCalls.incrementAndGet()
+        }
+        afterSavePasswordWrapGate?.invoke()
+    }
+
+    /** 清除密码包装：仅在指纹包装仍完整且密码包装存在时允许。 */
+    override suspend fun clearPasswordWrap(groupId: Long) {
+        synchronized(lock) {
+            val group = groups[groupId] ?: throw PhraseException(PhraseError.GroupNotFound)
+            if (!group.encrypted) throw PhraseException(PhraseError.GroupNotEncrypted)
+            val hasFingerprint = group.wrappedDek != null && group.wrapNonce != null &&
+                group.wrappedDek.isNotEmpty() && group.wrapNonce.isNotEmpty()
+            if (!hasFingerprint) throw PhraseException(PhraseError.KeyStateMismatch)
+            val passwordFields = listOf(
+                group.passwordWrappedDek,
+                group.passwordWrapNonce,
+                group.passwordSalt,
+                group.passwordIterations,
+            )
+            if (passwordFields.any { it == null }) throw PhraseException(PhraseError.KeyStateMismatch)
+            groups[groupId] = group.copy(
+                passwordWrappedDek = null,
+                passwordWrapNonce = null,
+                passwordSalt = null,
+                passwordIterations = null,
+                updatedAt = clock(),
+            )
+        }
+    }
+
+    /** 校验密码包装参数（与生产 repository 相同的边界）。 */
+    private fun validatePasswordWrapArgs(
+        wrappedDek: ByteArray,
+        wrapNonce: ByteArray,
+        salt: ByteArray,
+        iterations: Int,
+    ) {
+        if (wrappedDek.isEmpty()) throw PhraseException(PhraseError.InvalidWrappedDek)
+        if (wrapNonce.isEmpty()) throw PhraseException(PhraseError.InvalidWrapNonce)
+        if (salt.size != PhraseLimits.PASSWORD_SALT_SIZE_BYTES) {
+            throw PhraseException(PhraseError.InvalidPasswordSalt)
+        }
+        if (iterations !in PhraseLimits.MIN_PASSWORD_ITERATIONS..PhraseLimits.MAX_PASSWORD_ITERATIONS) {
+            throw PhraseException(PhraseError.InvalidPasswordIterations)
+        }
+    }
+
     /** 新增密文条目（校验参数与分组类型）。 */
     override suspend fun addEncryptedEntry(
         groupId: Long,
@@ -1308,18 +1912,54 @@ private class FakePhraseRepository(
         if (!group.encrypted) throw PhraseException(PhraseError.GroupNotEncrypted)
         val wrapped = group.wrappedDek
         val nonce = group.wrapNonce
-        if (wrapped == null && nonce == null) {
-            if (group.keyVersion != PhraseLimits.INITIAL_KEY_VERSION) {
+        val pwWrapped = group.passwordWrappedDek
+        val pwNonce = group.passwordWrapNonce
+        val pwSalt = group.passwordSalt
+        val pwIterations = group.passwordIterations
+
+        val anyPasswordField = pwWrapped != null || pwNonce != null || pwSalt != null || pwIterations != null
+        var passwordWrap: PhrasePasswordWrap? = null
+        if (anyPasswordField) {
+            if (pwWrapped == null || pwNonce == null || pwSalt == null || pwIterations == null) {
                 throw PhraseException(PhraseError.KeyStateMismatch)
             }
-            return PhraseGroupSecret(wrappedDek = null, wrapNonce = null, keyVersion = group.keyVersion)
+            if (pwWrapped.isEmpty() || pwNonce.isEmpty() ||
+                pwSalt.size != PhraseLimits.PASSWORD_SALT_SIZE_BYTES ||
+                pwIterations !in PhraseLimits.MIN_PASSWORD_ITERATIONS..PhraseLimits.MAX_PASSWORD_ITERATIONS ||
+                group.keyVersion < PhraseLimits.MIN_KEY_VERSION
+            ) {
+                throw PhraseException(PhraseError.KeyStateMismatch)
+            }
+            passwordWrap = PhrasePasswordWrap(
+                wrappedDek = pwWrapped.copyOf(),
+                wrapNonce = pwNonce.copyOf(),
+                salt = pwSalt.copyOf(),
+                iterations = pwIterations,
+            )
+        }
+
+        if (wrapped == null && nonce == null) {
+            if (passwordWrap == null && group.keyVersion != PhraseLimits.INITIAL_KEY_VERSION) {
+                throw PhraseException(PhraseError.KeyStateMismatch)
+            }
+            return PhraseGroupSecret(
+                wrappedDek = null,
+                wrapNonce = null,
+                keyVersion = group.keyVersion,
+                passwordWrap = passwordWrap,
+            )
         }
         if (wrapped == null || nonce == null || wrapped.isEmpty() || nonce.isEmpty() ||
             group.keyVersion < PhraseLimits.MIN_KEY_VERSION
         ) {
             throw PhraseException(PhraseError.KeyStateMismatch)
         }
-        return PhraseGroupSecret(wrappedDek = wrapped.copyOf(), wrapNonce = nonce.copyOf(), keyVersion = group.keyVersion)
+        return PhraseGroupSecret(
+            wrappedDek = wrapped.copyOf(),
+            wrapNonce = nonce.copyOf(),
+            keyVersion = group.keyVersion,
+            passwordWrap = passwordWrap,
+        )
     }
 
     /** 校验密文字段参数（与 Task 1 repository 相同的最小约束）。 */

@@ -32,6 +32,14 @@
             android:layout_marginTop="@dimen/phrase_section_spacing"
             android:freezesText="false" />
 
+        <Button
+            android:id="@+id/use_password_button"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/phrase_section_spacing"
+            android:text="@string/phrase_password_use"
+            android:visibility="gone" />
+
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -59,6 +67,90 @@
                 android:layout_height="wrap_content"
                 android:layout_marginStart="@dimen/phrase_item_spacing"
                 android:text="@string/phrase_close" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/password_panel"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:layout_margin="@dimen/phrase_unlock_panel_margin"
+        android:background="?android:attr/colorBackground"
+        android:clickable="true"
+        android:elevation="@dimen/phrase_unlock_panel_elevation"
+        android:focusable="true"
+        android:orientation="vertical"
+        android:padding="@dimen/phrase_unlock_panel_padding"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/password_panel_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/phrase_password_unlock_title"
+            android:textAppearance="?android:attr/textAppearanceMedium"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/password_hint_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/phrase_section_spacing"
+            android:freezesText="false" />
+
+        <EditText
+            android:id="@+id/password_input"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/phrase_section_spacing"
+            android:freezesText="false"
+            android:hint="@string/phrase_password_hint"
+            android:importantForAutofill="no"
+            android:inputType="textPassword"
+            android:saveEnabled="false"
+            android:singleLine="true" />
+
+        <EditText
+            android:id="@+id/password_confirm_input"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/phrase_item_spacing"
+            android:freezesText="false"
+            android:hint="@string/phrase_password_confirm_hint"
+            android:importantForAutofill="no"
+            android:inputType="textPassword"
+            android:saveEnabled="false"
+            android:singleLine="true"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/password_error_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/phrase_item_spacing"
+            android:freezesText="false"
+            android:textColor="@android:color/holo_red_light" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/phrase_section_spacing"
+            android:gravity="end"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/password_submit_button"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/phrase_unlock" />
+
+            <Button
+                android:id="@+id/password_cancel_button"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/phrase_item_spacing"
+                android:text="@string/phrase_cancel" />
         </LinearLayout>
     </LinearLayout>
 </FrameLayout>
