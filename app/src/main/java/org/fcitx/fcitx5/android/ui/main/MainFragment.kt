@@ -115,6 +115,11 @@ class MainFragment : PaddingPreferenceFragment() {
                     SettingsRoute.Plugin
                 )
                 addDestinationPreference(
+                    R.string.monica_bridge_settings_title,
+                    R.drawable.ic_baseline_lock_24,
+                    SettingsRoute.MonicaBridge
+                )
+                addDestinationPreference(
                     R.string.advanced,
                     R.drawable.ic_baseline_more_horiz_24,
                     SettingsRoute.Advanced

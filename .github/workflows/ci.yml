@@ -313,6 +313,10 @@ jobs:
             --tests "*StringEscapeTest*" \
             --tests "*PinyinFuzzyPresetsTest*" \
             --tests "*PinyinLearningBackupRulesTest*" \
+            --tests "*Phrase*Test*" \
+            --tests "*PendingPhraseFillTest*" \
+            --tests "*PhraseBackupRulesTest*" \
+            --tests "*MonicaBridge*Test*" \
             --tests "*FcitxRawConfigStoreTest*" \
             --no-daemon --console=plain
 

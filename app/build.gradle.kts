@@ -9,12 +9,26 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+// Monica 密码桥：release 构建必须显式提供受信任 Monica fork 的签名证书 SHA-256（64 位十六进制，
+// 可带冒号/空格）；未配置时注入空串，MonicaBridgeTrust 在 release 构建下 fail-closed。
+// debug 构建固定只信任已知调试证书，不读取此值（见 MonicaBridgeTrustConfig）。
+val monicaBridgeReleaseCertSha256: String =
+    (providers.gradleProperty("monicaBridgeReleaseCertSha256").orNull
+        ?: providers.environmentVariable("MONICA_BRIDGE_RELEASE_CERT_SHA256").orNull
+        ?: "").trim()
+
 android {
     namespace = "org.fcitx.fcitx5.android"
 
     defaultConfig {
         applicationId = "org.fcitx.fcitx5.android"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Monica 密码桥 release 信任 pin；空值表示当前构建未配置，客户端 fail-closed。
+        buildConfigField(
+            "String",
+            "MONICA_BRIDGE_RELEASE_CERT_SHA256",
+            "\"${monicaBridgeReleaseCertSha256.replace("\\", "\\\\").replace("\"", "\\\"")}\""
+        )
 
         @Suppress("UnstableApiUsage")
         externalNativeBuild {
@@ -83,11 +97,15 @@ dependencies {
     implementation(project(":lib:libime"))
     implementation(project(":lib:fcitx5-chinese-addons"))
     implementation(project(":lib:common"))
+    // MIT monica-bridge-api 协议库：独立 Android library 模块启用 AIDL 并编译 submodule 源码，
+    // 避免 app 关闭 AIDL 时生成类缺失（app 现有 AIDL 目录为历史未启用文件）。
+    implementation(project(":lib:monica-bridge-api"))
     implementation(libs.kotlinx.coroutines)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.androidx.activity)
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.autofill)
+    implementation(libs.androidx.biometric)
     implementation(libs.androidx.constraintlayout)
     implementation(libs.androidx.coordinatorlayout)
     implementation(libs.androidx.core.ktx)

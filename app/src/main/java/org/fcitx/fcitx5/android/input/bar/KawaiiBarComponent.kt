@@ -62,6 +62,7 @@ import org.fcitx.fcitx5.android.input.editing.TextEditingWindow
 import org.fcitx.fcitx5.android.input.keyboard.CommonKeyActionListener
 import org.fcitx.fcitx5.android.input.keyboard.CustomGestureView
 import org.fcitx.fcitx5.android.input.keyboard.KeyboardWindow
+import org.fcitx.fcitx5.android.input.phrase.PhraseWindow
 import org.fcitx.fcitx5.android.input.popup.PopupComponent
 import org.fcitx.fcitx5.android.input.status.StatusAreaWindow
 import org.fcitx.fcitx5.android.input.wm.InputWindow
@@ -303,6 +304,12 @@ class KawaiiBarComponent : UniqueViewComponent<KawaiiBarComponent, FrameLayout>(
                 clipboardButton.setOnClickListener {
                     windowManager.attachWindow(ClipboardWindow())
                 }
+                phraseButton.setOnClickListener {
+                    // PhraseWindow.onAttached 会消费 PhraseUiController 的待恢复分组（Activity 返回后选中）；
+                    // 管理/搜索/新增/解锁 Activity 由面板扩展栏通过 Service 上下文启动并登记恢复；
+                    // PhraseWindow.launchPhraseActivity 会在启动前通过 PhraseSessionController 绑定宿主输入目标。
+                    windowManager.attachWindow(PhraseWindow())
+                }
                 moreButton.setOnClickListener {
                     windowManager.attachWindow(StatusAreaWindow())
                 }
@@ -474,6 +481,9 @@ class KawaiiBarComponent : UniqueViewComponent<KawaiiBarComponent, FrameLayout>(
     }
 
     override fun onWindowDetached(window: InputWindow) {
+        // 常用语面板关闭的锁定/清理由 PhraseWindow.onDetached 单一负责（InputWindowManager 会先
+        // 调用 oldWindow.onDetached()，其中完成适配器清空、vault 锁定与会话控制器 onPanelClosed）。
+        // 这里不再重复调用 lockAll/onPanelClosed，避免重复锁定与重复监听器通知。
         barStateMachine.push(WindowDetached)
     }
 

@@ -56,3 +56,6 @@
 [submodule "plugin/thai/src/main/cpp/fcitx5-libthai"]
 	path = plugin/thai/src/main/cpp/fcitx5-libthai
 	url = https://github.com/fcitx/fcitx5-libthai
+[submodule "libs/monica-bridge-api"]
+	path = libs/monica-bridge-api
+	url = https://github.com/Iksutuy/monica-bridge-api.git

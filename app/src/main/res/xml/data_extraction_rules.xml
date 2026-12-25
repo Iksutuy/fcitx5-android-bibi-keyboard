@@ -49,6 +49,24 @@
         <exclude
             domain="device_file"
             path="data/pinyin/user.typo_alias" />
+        <exclude
+            domain="database"
+            path="phrasedb" />
+        <exclude
+            domain="database"
+            path="phrasedb-wal" />
+        <exclude
+            domain="database"
+            path="phrasedb-shm" />
+        <exclude
+            domain="database"
+            path="phrasedb-journal" />
+        <exclude
+            domain="sharedpref"
+            path="monica_bridge_pairing.xml" />
+        <exclude
+            domain="sharedpref"
+            path="monica_bridge_settings.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude
@@ -99,5 +117,23 @@
         <exclude
             domain="device_file"
             path="data/pinyin/user.typo_alias" />
+        <exclude
+            domain="database"
+            path="phrasedb" />
+        <exclude
+            domain="database"
+            path="phrasedb-wal" />
+        <exclude
+            domain="database"
+            path="phrasedb-shm" />
+        <exclude
+            domain="database"
+            path="phrasedb-journal" />
+        <exclude
+            domain="sharedpref"
+            path="monica_bridge_pairing.xml" />
+        <exclude
+            domain="sharedpref"
+            path="monica_bridge_settings.xml" />
     </device-transfer>
 </data-extraction-rules>

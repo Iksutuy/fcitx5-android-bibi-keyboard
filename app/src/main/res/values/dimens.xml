@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 常用语 Activity 统一间距（避免在布局中散落魔法数字） -->
+    <dimen name="phrase_screen_padding">16dp</dimen>
+    <dimen name="phrase_section_spacing">12dp</dimen>
+    <dimen name="phrase_item_spacing">8dp</dimen>
+    <dimen name="phrase_item_padding">8dp</dimen>
+    <dimen name="phrase_unlock_panel_padding">24dp</dimen>
+    <dimen name="phrase_unlock_panel_margin">24dp</dimen>
+    <dimen name="phrase_unlock_panel_elevation">8dp</dimen>
+</resources>
