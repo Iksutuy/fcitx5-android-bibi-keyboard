@@ -76,6 +76,13 @@ class AndroidPhraseKeyProvider(context: Context) : PhraseKeyProvider {
      * `KeyPermanentlyInvalidatedException` 时统一抛 [PhraseKeyError.KEY_INVALIDATED]；其它 Keystore
      * 读取失败在 create 路径映射为 [PhraseKeyError.KEY_CREATION_FAILED]，不会误报为“密钥失效”。
      *
+     * OEM 兼容：部分小米/OPPO 设备的 Keymaster 会拒绝 `setInvalidatedByBiometricEnrollment(true)`
+     * 并抛出 `ProviderException`。Android Keystore 会把多种 KeyStoreException 包装为该异常，无法
+     * 仅按类型区分根因；因此明确接受：仅 API 24+ 对任意 `ProviderException` 做一次降级重试（false），
+     * API 23 不重试。成功生成的 KEK 仍是 AES-256-GCM、auth-per-use、强生物/设备凭据，但该设备上
+     * 新增/删除生物识别不会自动失效 KEK（已记录安全残余；验收记录见 docs/research 验收文档）。
+     * 重试仍失败则 fail-closed，不删除既有 alias；alias 存在时不会进入生成路径。
+     *
      * @return Android Keystore 中的 AES-256 KEK 引用。
      * @throws PhraseKeyException [PhraseKeyError.KEY_UNAVAILABLE] 旧 KEK 不兼容/Alias 类型异常；
      * [PhraseKeyError.KEY_INVALIDATED] 已有 KEK 已永久失效；
@@ -91,9 +98,10 @@ class AndroidPhraseKeyProvider(context: Context) : PhraseKeyProvider {
                 }
                 return existing
             }
-            val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
-            generator.init(buildKeyGenParameterSpec())
-            return generator.generateKey()
+            return PhraseKeygenFallbackPolicy.generateWithFallback(
+                supportsBiometricInvalidation = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N,
+                generate = { invalidate -> generateKey(invalidate) },
+            )
         } catch (e: PhraseKeyException) {
             throw e
         } catch (e: UnrecoverableKeyException) {
@@ -411,7 +419,9 @@ class AndroidPhraseKeyProvider(context: Context) : PhraseKeyProvider {
      *
      * @return 用于生成 KEK 的 KeyGenParameterSpec。
      */
-    private fun buildKeyGenParameterSpec(): KeyGenParameterSpec {
+    private fun buildKeyGenParameterSpec(
+        invalidateOnBiometricEnrollment: Boolean = true,
+    ): KeyGenParameterSpec {
         val apiLevel = Build.VERSION.SDK_INT
         val builder = KeyGenParameterSpec.Builder(
             KEK_ALIAS,
@@ -434,10 +444,23 @@ class AndroidPhraseKeyProvider(context: Context) : PhraseKeyProvider {
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             builder.setInvalidatedByBiometricEnrollment(
-                PhraseVaultPolicy.shouldInvalidateKeyOnBiometricEnrollment(apiLevel),
+                invalidateOnBiometricEnrollment &&
+                    PhraseVaultPolicy.shouldInvalidateKeyOnBiometricEnrollment(apiLevel),
             )
         }
         return builder.build()
+    }
+
+    /**
+     * 按给定失效标志生成 KEK；供 [createKey] 在 OEM 拒绝失效标志时做一次兼容重试。
+     *
+     * @param invalidateOnBiometricEnrollment 是否请求生物识别变更时失效 KEK。
+     * @return 新生成的 AES-256 SecretKey。
+     */
+    private fun generateKey(invalidateOnBiometricEnrollment: Boolean): SecretKey {
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+        generator.init(buildKeyGenParameterSpec(invalidateOnBiometricEnrollment))
+        return generator.generateKey()
     }
 
     /** Android Keystore 与 KEK 的固定常量。 */
