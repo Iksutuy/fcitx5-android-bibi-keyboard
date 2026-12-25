@@ -7,6 +7,9 @@ package org.fcitx.fcitx5.android.data.phrase.crypto
 import android.content.Context
 import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
@@ -14,11 +17,13 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.fcitx.fcitx5.android.data.phrase.PhraseEntry
 import org.fcitx.fcitx5.android.data.phrase.PhraseError
 import org.fcitx.fcitx5.android.data.phrase.PhraseException
 import org.fcitx.fcitx5.android.data.phrase.PhraseGroup
 import org.fcitx.fcitx5.android.data.phrase.PhraseLimits
+import org.fcitx.fcitx5.android.data.phrase.PhrasePasswordWrap
 import org.fcitx.fcitx5.android.data.phrase.PhraseRepository
 import org.fcitx.fcitx5.android.data.phrase.PhraseValidationResult
 import org.fcitx.fcitx5.android.data.phrase.PhraseValidator
@@ -263,6 +268,25 @@ class PhraseVaultManagerHolder {
 }
 
 /**
+ * 加密分组备用密码包装的状态（供解锁页决定展示哪条路径）。
+ *
+ * 状态只反映元数据组合，不包含密码、DEK 或密文；查询方法对不一致状态 fail-closed。
+ */
+enum class PhrasePasswordFallbackState {
+    /** 无指纹包装、无密码包装且组内没有条目：可调用 `initializeWithPassword` 纯密码初始化。 */
+    NOT_CONFIGURED_EMPTY,
+
+    /** 已有指纹包装但无密码包装：需先通过指纹/系统认证解锁，再调用 `setPasswordFallback`。 */
+    NOT_CONFIGURED_FINGERPRINT,
+
+    /** 同时存在指纹包装与密码包装：可用指纹或备用密码解锁。 */
+    CONFIGURED_FINGERPRINT,
+
+    /** 仅存在密码包装（纯密码新组）：只能用备用密码解锁。 */
+    CONFIGURED_PASSWORD_ONLY,
+}
+
+/**
  * 常用语本地加密分组的唯一入口（进程级单例）。
  *
  * 封装 [PhraseRepository]（只存密文/元数据）、[PhraseKeyProvider]（Keystore KEK 包装 DEK）、
@@ -301,7 +325,10 @@ class PhraseVaultManagerHolder {
  * @param crypto 条目加解密实现。
  * @param vault 进程内会话表。
  * @param clock 单调毫秒时钟（同时用于 pending 过期判断）；生产传 `SystemClock::elapsedRealtime`。
- * @param secureRandom 生成 DEK 与 pending handle 的随机源；生产默认系统安全随机源。
+ * @param secureRandom 生成 DEK、密码盐与 pending handle 的随机源；生产默认系统安全随机源。
+ * @param passwordIterations 新建/修改密码包装时写入的 PBKDF2-HMAC-SHA256 迭代次数；必须在
+ * `PhraseLimits.MIN_PASSWORD_ITERATIONS..PhraseLimits.MAX_PASSWORD_ITERATIONS` 内，生产默认
+ * `PhraseLimits.DEFAULT_PASSWORD_ITERATIONS`（210000）。解锁时始终使用数据库中已存的迭代次数。
  */
 class PhraseVaultManager(
     private val repository: PhraseRepository,
@@ -310,10 +337,24 @@ class PhraseVaultManager(
     private val vault: PhraseVault,
     private val clock: () -> Long,
     private val secureRandom: SecureRandom = SecureRandom(),
+    private val passwordIterations: Int = PhraseLimits.DEFAULT_PASSWORD_ITERATIONS,
 ) {
+    init {
+        require(passwordIterations in PhraseLimits.MIN_PASSWORD_ITERATIONS..PhraseLimits.MAX_PASSWORD_ITERATIONS) {
+            "passwordIterations out of range"
+        }
+    }
 
     /** 串行化 prepare/complete 的互斥锁；不用于非 suspend 的 lock/lockAll。 */
     private val operationMutex = Mutex()
+
+    /**
+     * 备用密码失败次数与冷却（仅内存）。
+     *
+     * 仅成功的密码解锁/纯密码初始化清零（[PhrasePasswordThrottle.recordSuccess]）；指纹/设备凭据
+     * 解锁成功、设置/修改/移除备用密码、锁定与进程重启均不清零（避免用其他路径绕过密码节流）。
+     */
+    private val passwordThrottle = PhrasePasswordThrottle(clock)
 
     /** 保护 [pendingUnlocks]、[lockEpoch] 与“提交会话”临界区的短锁；不跨 suspend 持有。 */
     private val stateLock = Any()
@@ -393,6 +434,391 @@ class PhraseVaultManager(
     fun touch(groupId: Long) {
         vault.touch(groupId)
     }
+
+    /**
+     * 查询备用密码包装状态（只读元数据，不触发认证/KDF）。
+     *
+     * 使用 [operationMutex] 与正在进行的解锁/写入串行，确保读取到一致状态；只校验元数据，
+     * 不读取密码、不生成 DEK。无包装但已有条目或字段不完整时 fail-closed。
+     *
+     * @param groupId 加密分组 id。
+     * @return [PhrasePasswordFallbackState]。
+     * @throws PhraseException 分组不存在/非加密组/元数据不一致时抛出。
+     * @throws PhraseVaultException 元数据状态不一致时抛出 [PhraseVaultError.KEY_STATE_MISMATCH]。
+     */
+    suspend fun passwordFallbackState(groupId: Long): PhrasePasswordFallbackState = operationMutex.withLock {
+        val secret = repository.getGroupSecret(groupId)
+        val passwordWrap = secret.passwordWrap
+        if (passwordWrap != null) {
+            return@withLock if (secret.wrappedDek != null) {
+                PhrasePasswordFallbackState.CONFIGURED_FINGERPRINT
+            } else {
+                PhrasePasswordFallbackState.CONFIGURED_PASSWORD_ONLY
+            }
+        }
+        if (secret.wrappedDek != null) {
+            return@withLock PhrasePasswordFallbackState.NOT_CONFIGURED_FINGERPRINT
+        }
+        if (secret.keyVersion != PhraseLimits.INITIAL_KEY_VERSION) {
+            throw PhraseException(PhraseError.KeyStateMismatch)
+        }
+        if (repository.entriesRaw(groupId).first().isNotEmpty()) {
+            throw PhraseException(PhraseError.KeyStateMismatch)
+        }
+        PhrasePasswordFallbackState.NOT_CONFIGURED_EMPTY
+    }
+
+    /**
+     * 读取指定分组的密码失败节流状态（同步、仅内存；供 UI 展示剩余次数/冷却）。
+     *
+     * @param groupId 加密分组 id。
+     * @return 失败次数与剩余冷却毫秒的快照。
+     */
+    fun passwordThrottleState(groupId: Long): PhrasePasswordThrottleState =
+        passwordThrottle.state(groupId)
+
+    /**
+     * 使用备用密码解锁加密分组。
+     *
+     * 流程（[operationMutex] 内串行）：记录锁定纪元 → 校验密码格式 → 读取并校验密码包装元数据
+     * → 检查冷却 → 在后台线程执行 PBKDF2-HMAC-SHA256 并用派生 KEK 解包 DEK（AAD 绑定
+     * groupId+keyVersion）→ 重新读取元数据校验未变化 → 在 [stateLock] 内确认纪元未变化后写入
+     * 会话并 touch。错误密码不泄露具体原因，只返回 [PhraseVaultError.WRONG_PASSWORD] 并累计失败
+     * 次数/冷却；冷却期间直接返回 [PhraseVaultError.PASSWORD_COOLDOWN]，不执行 KDF。
+     *
+     * 密码字符数组在返回前（成功、错误、取消）一律清零；派生 KEK 只保留局部引用，不写入数据库、
+     * 日志、Intent 或 SharedPreferences。KDF/解密期间发生 `lock`/`lockAll` 时返回
+     * [PhraseVaultError.STATE_CHANGED]，不建立会话且不计为错误密码。
+     *
+     * @param groupId 加密分组 id。
+     * @param password 用户输入的密码字符数组；本方法消费并清零该数组，调用方不得复用。
+     * @throws PhraseVaultException 密码格式非法、未设置密码、错误密码、冷却中、锁定竞态或状态不一致。
+     * @throws PhraseException 分组不存在/非加密组/存储元数据不一致。
+     */
+    suspend fun unlockWithPassword(groupId: Long, password: CharArray) {
+        try {
+            validatePasswordOrThrow(password)
+            operationMutex.withLock {
+                val epochAtStart = synchronized(stateLock) { lockEpoch }
+                val secret = repository.getGroupSecret(groupId)
+                val wrap = secret.passwordWrap
+                    ?: throw PhraseVaultException(PhraseVaultError.PASSWORD_NOT_CONFIGURED)
+                if (secret.keyVersion < PhraseLimits.MIN_KEY_VERSION) {
+                    throw PhraseVaultException(PhraseVaultError.KEY_STATE_MISMATCH)
+                }
+                if (passwordThrottle.state(groupId).isCoolingDown) {
+                    throw PhraseVaultException(PhraseVaultError.PASSWORD_COOLDOWN)
+                }
+                ensureEpochCurrent(epochAtStart)
+                currentCoroutineContext().ensureActive()
+                val dek = withContext(Dispatchers.Default) {
+                    unwrapDekWithPassword(groupId, wrap, secret.keyVersion, password)
+                }
+                // withContext 返回后可能已被取消（尤其 KDF 在 Default 线程完成而 UI 已离开）：
+                // 在计数/比较/提交会话前必须重新检查协程活性。
+                currentCoroutineContext().ensureActive()
+                if (dek == null) {
+                    ensureEpochCurrent(epochAtStart)
+                    passwordThrottle.recordFailure(groupId)
+                    throw PhraseVaultException(PhraseVaultError.WRONG_PASSWORD)
+                }
+                ensureEpochCurrent(epochAtStart)
+                val latest = repository.getGroupSecret(groupId)
+                // 重读元数据期间也可能被取消；提交会话前再次检查，避免 KDF 后取消仍提交会话。
+                currentCoroutineContext().ensureActive()
+                if (latest.keyVersion != secret.keyVersion || latest.passwordWrap != wrap) {
+                    throw PhraseVaultException(PhraseVaultError.STATE_CHANGED)
+                }
+                synchronized(stateLock) {
+                    if (lockEpoch != epochAtStart) {
+                        throw PhraseVaultException(PhraseVaultError.STATE_CHANGED)
+                    }
+                    vault.put(groupId, dek)
+                    vault.touch(groupId)
+                }
+                passwordThrottle.recordSuccess(groupId)
+            }
+        } finally {
+            password.fill('\u0000')
+        }
+    }
+
+    /**
+     * 为新空加密分组设置备用密码并建立纯密码解锁会话。
+     *
+     * 仅允许无任何包装、`keyVersion == 0` 且组内没有条目的加密组；生成随机 AES-256 DEK 与
+     * 16 字节随机盐，派生密码 KEK 包装 DEK（AAD 绑定 groupId+keyVersion=1），原子写入密码包装
+     * 字段（`keyVersion` 升至 1），成功后将同一 DEK 写入会话。不创建/依赖 Android Keystore KEK，
+     * 因此纯密码组没有指纹包装；`prepareUnlock` 对该组会 fail-closed，不会生成第二个 DEK。
+     *
+     * @param groupId 目标加密分组 id。
+     * @param password 备用密码字符数组；本方法消费并清零该数组。
+     * @throws PhraseVaultException 密码格式非法、已有包装/条目、锁定竞态或存储失败。
+     * @throws PhraseException 分组不存在/非加密组/存储状态不一致。
+     */
+    suspend fun initializeWithPassword(groupId: Long, password: CharArray) {
+        try {
+            validatePasswordOrThrow(password)
+            operationMutex.withLock {
+                val epochAtStart = synchronized(stateLock) { lockEpoch }
+                val secret = repository.getGroupSecret(groupId)
+                if (secret.wrappedDek != null ||
+                    secret.wrapNonce != null ||
+                    secret.passwordWrap != null ||
+                    secret.keyVersion != PhraseLimits.INITIAL_KEY_VERSION
+                ) {
+                    throw PhraseVaultException(PhraseVaultError.KEY_STATE_MISMATCH)
+                }
+                if (repository.entriesRaw(groupId).first().isNotEmpty()) {
+                    throw PhraseVaultException(PhraseVaultError.KEY_STATE_MISMATCH)
+                }
+                ensureEpochCurrent(epochAtStart)
+                currentCoroutineContext().ensureActive()
+                val dek = generateDek()
+                val salt = generatePasswordSalt()
+                val keyVersion = PhraseLimits.MIN_KEY_VERSION
+                val ciphertext = withContext(Dispatchers.Default) {
+                    wrapDekWithPassword(groupId, dek, password, salt, passwordIterations, keyVersion)
+                }
+                currentCoroutineContext().ensureActive()
+                ensureEpochCurrent(epochAtStart)
+                repository.initializePasswordWrap(
+                    groupId = groupId,
+                    wrappedDek = ciphertext.payload,
+                    wrapNonce = ciphertext.nonce,
+                    salt = salt,
+                    iterations = passwordIterations,
+                    keyVersion = keyVersion,
+                )
+                // 写库后、提交会话前再次检查取消/锁定；取消时密码包装可留待下次解锁，但不得建立会话。
+                currentCoroutineContext().ensureActive()
+                ensureEpochCurrent(epochAtStart)
+                synchronized(stateLock) {
+                    if (lockEpoch != epochAtStart) {
+                        throw PhraseVaultException(PhraseVaultError.STATE_CHANGED)
+                    }
+                    vault.put(groupId, dek)
+                    vault.touch(groupId)
+                }
+                passwordThrottle.recordSuccess(groupId)
+            }
+        } finally {
+            password.fill('\u0000')
+        }
+    }
+
+    /**
+     * 为当前已解锁的加密分组设置或修改备用密码。
+     *
+     * 必须当前会话有效（通过指纹/系统认证或密码解锁）；使用会话中的同一 DEK 与新的随机盐重新
+     * 派生密码 KEK 包装，写入密码包装字段，**不改变**共享 `keyVersion` 与指纹包装（避免破坏
+     * 既有指纹包装 AAD）。已有密码包装时覆盖（修改）；纯密码组也可修改密码。锁定/过期时拒绝。
+     * 写入后不改变会话，只 touch 续期。
+     *
+     * @param groupId 目标加密分组 id。
+     * @param password 新备用密码字符数组；本方法消费并清零该数组。
+     * @throws PhraseVaultException 会话未解锁/已过期、密码格式非法、状态不一致或锁定竞态。
+     * @throws PhraseException 分组不存在/非加密组/存储状态不一致。
+     */
+    suspend fun setPasswordFallback(groupId: Long, password: CharArray) {
+        try {
+            validatePasswordOrThrow(password)
+            operationMutex.withLock {
+                val epochAtStart = synchronized(stateLock) { lockEpoch }
+                val dek = vault.get(groupId)
+                    ?: throw PhraseVaultException(PhraseVaultError.NOT_UNLOCKED)
+                val secret = repository.getGroupSecret(groupId)
+                if (secret.keyVersion < PhraseLimits.MIN_KEY_VERSION) {
+                    throw PhraseVaultException(PhraseVaultError.KEY_STATE_MISMATCH)
+                }
+                val hasFingerprint = secret.wrappedDek != null && secret.wrapNonce != null
+                val hasPassword = secret.passwordWrap != null
+                if (!hasFingerprint && !hasPassword) {
+                    throw PhraseVaultException(PhraseVaultError.KEY_STATE_MISMATCH)
+                }
+                if (!PhraseCryptoConstants.isAes256Key(dek)) {
+                    throw PhraseVaultException(PhraseVaultError.KEY_STATE_MISMATCH)
+                }
+                ensureEpochCurrent(epochAtStart)
+                currentCoroutineContext().ensureActive()
+                val salt = generatePasswordSalt()
+                val ciphertext = withContext(Dispatchers.Default) {
+                    wrapDekWithPassword(groupId, dek, password, salt, passwordIterations, secret.keyVersion)
+                }
+                currentCoroutineContext().ensureActive()
+                ensureEpochCurrent(epochAtStart)
+                if (!vault.isUnlocked(groupId)) {
+                    throw PhraseVaultException(PhraseVaultError.NOT_UNLOCKED)
+                }
+                repository.savePasswordWrap(
+                    groupId = groupId,
+                    wrappedDek = ciphertext.payload,
+                    wrapNonce = ciphertext.nonce,
+                    salt = salt,
+                    iterations = passwordIterations,
+                    expectedKeyVersion = secret.keyVersion,
+                )
+                currentCoroutineContext().ensureActive()
+                ensureEpochCurrent(epochAtStart)
+                if (vault.isUnlocked(groupId)) {
+                    vault.touch(groupId)
+                }
+            }
+        } finally {
+            password.fill('\u0000')
+        }
+    }
+
+    /**
+     * 清除当前已解锁加密分组的备用密码包装（仅当指纹包装仍在时允许）。
+     *
+     * 纯密码组（无指纹包装）清除后会丢失 DEK 访问路径，因此 Repository/Manager 一律拒绝；需要
+     * 当前会话有效。清除不改变共享 `keyVersion`、指纹包装与会话 DEK，指纹解锁路径保持可用。
+     *
+     * @param groupId 目标加密分组 id。
+     * @throws PhraseVaultException 未解锁/已过期、纯密码组、未设置密码包装、状态不一致或锁定竞态。
+     * @throws PhraseException 分组不存在/非加密组/存储状态不一致。
+     */
+    suspend fun clearPasswordFallback(groupId: Long) {
+        operationMutex.withLock {
+            val epochAtStart = synchronized(stateLock) { lockEpoch }
+            if (vault.get(groupId) == null) {
+                throw PhraseVaultException(PhraseVaultError.NOT_UNLOCKED)
+            }
+            val secret = repository.getGroupSecret(groupId)
+            if (secret.wrappedDek == null || secret.wrapNonce == null || secret.passwordWrap == null) {
+                throw PhraseVaultException(PhraseVaultError.KEY_STATE_MISMATCH)
+            }
+            currentCoroutineContext().ensureActive()
+            ensureEpochCurrent(epochAtStart)
+            repository.clearPasswordWrap(groupId)
+            currentCoroutineContext().ensureActive()
+            ensureEpochCurrent(epochAtStart)
+            if (vault.isUnlocked(groupId)) {
+                vault.touch(groupId)
+            }
+        }
+    }
+
+    /**
+     * 校验密码格式并映射为稳定的解锁错误码。
+     *
+     * @param password 待校验密码字符数组。
+     * @throws PhraseVaultException 长度/空白不符合策略时抛出。
+     */
+    private fun validatePasswordOrThrow(password: CharArray) {
+        when (val result = PhrasePasswordPolicy.validate(password)) {
+            PhrasePasswordValidation.Valid -> Unit
+            is PhrasePasswordValidation.Invalid -> throw PhraseVaultException(
+                when (result.error) {
+                    PhrasePasswordError.TOO_SHORT -> PhraseVaultError.PASSWORD_TOO_SHORT
+                    PhrasePasswordError.TOO_LONG -> PhraseVaultError.PASSWORD_TOO_LONG
+                    PhrasePasswordError.CONTAINS_WHITESPACE -> PhraseVaultError.PASSWORD_CONTAINS_WHITESPACE
+                    PhrasePasswordError.INVALID_CHARACTER -> PhraseVaultError.PASSWORD_INVALID_CHARACTER
+                }
+            )
+        }
+    }
+
+    /**
+     * 用密码派生 KEK 包装 DEK（同步、CPU 密集；调用方在后台调度器执行）。
+     *
+     * @param groupId 加密分组 id（AAD 绑定）。
+     * @param dek 会话 DEK。
+     * @param password 密码字符数组（不修改；由外层清理）。
+     * @param salt 16 字节随机盐。
+     * @param iterations PBKDF2 迭代次数。
+     * @param keyVersion 共享包装密钥版本。
+     * @return 密码包装密文（nonce 12 字节、payload 非空、版本为当前条目密文版本）。
+     * @throws PhraseVaultException 密钥非法或加密失败时抛出；异常不含密码/密钥。
+     */
+    private fun wrapDekWithPassword(
+        groupId: Long,
+        dek: SecretKey,
+        password: CharArray,
+        salt: ByteArray,
+        iterations: Int,
+        keyVersion: Int,
+    ): PhraseCiphertext {
+        if (!PhraseCryptoConstants.isAes256Key(dek)) {
+            throw PhraseVaultException(PhraseVaultError.KEY_STATE_MISMATCH)
+        }
+        val dekBytes = dek.encoded ?: throw PhraseVaultException(PhraseVaultError.KEY_STATE_MISMATCH)
+        if (dekBytes.size != PhraseCryptoConstants.KEY_SIZE_BYTES) {
+            dekBytes.fill(0)
+            throw PhraseVaultException(PhraseVaultError.KEY_STATE_MISMATCH)
+        }
+        try {
+            val kek = PhrasePasswordKdf.deriveKek(password, salt, iterations)
+            val ciphertext = try {
+                crypto.encrypt(kek, dekBytes, PhraseAad.passwordWrap(groupId, keyVersion))
+            } catch (e: PhraseCryptoException) {
+                throw PhraseVaultException(PhraseVaultError.INTERNAL_ERROR, e)
+            }
+            if (ciphertext.version != PhraseCryptoConstants.CURRENT_VERSION ||
+                ciphertext.nonce.size != PhraseCryptoConstants.NONCE_SIZE_BYTES ||
+                ciphertext.payload.isEmpty()
+            ) {
+                throw PhraseVaultException(PhraseVaultError.INTERNAL_ERROR)
+            }
+            return ciphertext
+        } finally {
+            dekBytes.fill(0)
+        }
+    }
+
+    /**
+     * 用密码派生 KEK 解包 DEK（同步、CPU 密集；调用方在后台调度器执行）。
+     *
+     * @param groupId 加密分组 id（AAD 绑定）。
+     * @param wrap 密码包装元数据。
+     * @param keyVersion 共享包装密钥版本。
+     * @param password 密码字符数组（不修改）。
+     * @return 解包得到的 AES-256 DEK；密码错误/认证标签失败返回 null。
+     * @throws PhraseVaultException 包装密文格式非法、明文长度非法或元数据状态不一致时抛出。
+     */
+    private fun unwrapDekWithPassword(
+        groupId: Long,
+        wrap: PhrasePasswordWrap?,
+        keyVersion: Int,
+        password: CharArray,
+    ): SecretKey? {
+        val passwordWrap = wrap ?: throw PhraseVaultException(PhraseVaultError.PASSWORD_NOT_CONFIGURED)
+        val ciphertext = PhraseCiphertext(
+            nonce = passwordWrap.wrapNonce,
+            payload = passwordWrap.wrappedDek,
+            version = PhraseCryptoConstants.CURRENT_VERSION,
+        )
+        val kek = PhrasePasswordKdf.deriveKek(password, passwordWrap.salt, passwordWrap.iterations)
+        val plaintext = try {
+            crypto.decrypt(kek, ciphertext, PhraseAad.passwordWrap(groupId, keyVersion))
+        } catch (e: PhraseCryptoException) {
+            if (e.error == PhraseCryptoError.AUTHENTICATION_FAILED) {
+                return null
+            }
+            throw PhraseVaultException(PhraseVaultError.KEY_STATE_MISMATCH, e)
+        }
+        try {
+            if (plaintext.size != PhraseCryptoConstants.KEY_SIZE_BYTES) {
+                throw PhraseVaultException(PhraseVaultError.KEY_STATE_MISMATCH)
+            }
+            val dek = SecretKeySpec(plaintext, PhraseCryptoConstants.KEY_ALGORITHM)
+            if (!PhraseCryptoConstants.isAes256Key(dek)) {
+                throw PhraseVaultException(PhraseVaultError.KEY_STATE_MISMATCH)
+            }
+            return dek
+        } finally {
+            plaintext.fill(0)
+        }
+    }
+
+    /**
+     * 生成 16 字节随机密码盐。
+     *
+     * @return 新的随机盐字节数组。
+     */
+    private fun generatePasswordSalt(): ByteArray =
+        ByteArray(PhraseLimits.PASSWORD_SALT_SIZE_BYTES).also { secureRandom.nextBytes(it) }
 
     /**
      * 查询指定加密分组剩余会话 TTL（统一 60 秒超时感知入口）。

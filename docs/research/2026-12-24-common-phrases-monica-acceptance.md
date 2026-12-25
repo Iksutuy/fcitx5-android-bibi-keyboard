@@ -226,3 +226,33 @@
 - 修复：`PhraseKeygenFallbackPolicy` 仅对支持该失效标志的 API 24+ 的 `ProviderException` 降级重试一次（关闭该标志）；API 23 不重试；二次失败仍 fail-closed；已有 alias 不进入生成路径。
 - 安全残余：Android Keystore 会把多种 `KeyStoreException` 包装为 `ProviderException`，无法仅按类型精确区分；降级成功的 KEK 在新增/删除生物识别时不会自动失效。该残余按已接受风险记录；仍满足 API 30+ 强生物/设备凭据与 API 23–29 仅强生物识别的认证参数（不改变常用语加密分组的认证器矩阵；常用语加密分组不提供主密码回退）。
 - 未验证：无真机/仪器测试；需用户在安装 v0.4.8 后验证指纹解锁。若仍失败，需要 `adb logcat` 中 `AndroidKeyStore`/`ProviderException`/`UserNotAuthenticatedException` 原始堆栈以区分 Keystore 创建失败与 Cipher.init 失败。
+
+## 11. 常用语备用密码解锁扩展（2026-12-25，独立分支 `feat/phrase-password-fallback`）
+
+- 基线：`origin/master` v0.4.8 `7f18449be`；实现提交 `3e9ec46f4`（`feat(phrase): add password fallback for encrypted phrase group`），复审修复提交 `e1d818244`（`fix(phrase): harden password fallback cancellation, dialog races and schema gate`）；PR #44；未修改 release 配置、未触碰 Task 8/Monica。
+- 范围：为固定加密常用语组增加**备用密码**解锁与设置/修改/移除；不改动指纹/设备凭据解锁链路、不改变现有加密条目格式与 AAD，不增加明文降级。
+- 数据与加密：
+  - 密码规则：4–64 个 Unicode 码点、任意非空白字符；空白字符一律拒绝（不 trim）；未配对的 Unicode 代理项返回 `PASSWORD_INVALID_CHARACTER`（不静默替换成不同字节）。纯逻辑在 `PhrasePasswordPolicy`，JVM 单测覆盖长度/码点/空白/非法代理项/节流边界。
+  - KDF：`PhrasePasswordKdf` 用纯 Kotlin/JCA 实现 PBKDF2-HMAC-SHA256（`Mac("HmacSHA256")`），避免 `SecretKeyFactory` 的 API 26+ 限制；输出 32 字节 AES-256 KEK。默认迭代 `210_000`（合法范围 `10_000..1_000_000`），每次随机 16 字节 salt，迭代次数入库；解锁时使用库中存储值。
+  - 密码包装：用现有 `PhraseCrypto`（AES-256-GCM）包装 DEK，AAD 独立 domain `phrasedb:v1:group-password:<groupId>:<keyVersion>`；与指纹包装共享 `keyVersion`，修改/清除密码不改 `keyVersion`、不重写指纹包装。密码只以 `CharArray` 传入管理器并在 `finally` 清零；KDF 临时字节尽力清零（JVM/`SecretKeySpec` 副本无法绝对擦除，KDoc 已如实说明）；密码不写 Intent/SharedPreferences/日志/备份。仓库校验密码 nonce 必须 12 字节、包装密文至少 48 字节（32B DEK + 16B GCM 标签）。
+  - 数据模型：`PhrasePasswordWrap`（密文/nonce/salt/迭代次数，按内容比较、脱敏 `toString`）；`PhraseGroupSecret.passwordWrap`；Room `phrasedb` v1→v2 仅向 `phrase_group` 追加 4 个可空列 `passwordWrappedDek`/`passwordWrapNonce`/`passwordSalt`/`passwordIterations`；迁移为 4 条 `ALTER TABLE ADD COLUMN`，不启用破坏性迁移。**`2.json` 以云端 KSP 实际生成结果为准**：CI `test` 作业上传 `room-schemas` artifact，并用 `git status --porcelain -- app/schemas/` 门禁校验 KSP 重新生成后工作区是否变化；本地不手写/不自证 identityHash。PR #44 CI run `51828864183` 的 `room-schemas` artifact 中 KSP 生成的 `2.json` 与仓库提交文件逐字节一致，`identityHash = c1bf52e9fce3292f0f20fb8ca85db73b`（v1 `1.json` 亦一致）；该 run 的 unit tests 因一次仓库回归失败，修复后由后续 CI 重跑确认。最终代码 head `abc34892e` 的 CI run `51831290157` **success**：JVM 单测通过、`room-schemas` 上传成功、`Verify Room schema export is committed` 通过、`Compile Android instrumented tests`（`compileDebugAndroidTestKotlin`）编译通过。
+  - 状态机：`NOT_CONFIGURED_EMPTY`（空加密组，可纯密码初始化）/`NOT_CONFIGURED_FINGERPRINT`（已有指纹包装未设密码，只能先指纹解锁后在管理页设置）/`CONFIGURED_FINGERPRINT`（指纹+密码双包装）/`CONFIGURED_PASSWORD_ONLY`（纯密码组，`keyVersion=1`、`wrappedDek=null`、`passwordWrap!=null`）。纯密码组清除备用密码会孤立 DEK，仓库/管理器 fail-closed 拒绝；只有指纹包装仍完整时才允许清除。密码-only 组的指纹路径因 `keyVersion` 非 0 自动 fail-closed；不提供错误密码提示以泄露细节。
+  - 失败节流：按分组、仅内存；允许 5 次失败（`remainingAttempts = (5 - failed).coerceAtLeast(0)`，初始 5、4 次失败后 1、第 5 次失败后 0 并冷却），第 5 次失败后开始 30 秒冷却，之后每次翻倍、封顶 300 秒；**仅成功密码解锁/纯密码初始化清零**；指纹/设备凭据解锁成功、设置/修改/移除备用密码、锁定均不清零；进程重启不保留（残余风险）。冷却期间不执行 KDF、即使密码正确也不放行，且不因锁定而重置，避免反复锁定绕过。
+- UI：
+  - 解锁页初始读取密码状态：纯密码组直接显示密码面板；其余显示“选择解锁方式”（主按钮为指纹/锁屏验证，另一按钮为“使用/设置备用密码”）。空组可从解锁页设置并初始化纯密码组；已有指纹包装未设密码时仅显示“请先用指纹或锁屏验证解锁，然后在管理页设置”提示，不在解锁页提供绕过。
+  - 密码面板：密码/确认框均 `textPassword` 掩码、`importantForAutofill=no`、`saveEnabled=false`、`freezesText=false`；本地校验格式与两次一致后调用管理器；显示剩余次数与冷却倒计时；密码面板可见时 `onPause`/`onStop`/离屏/返回/销毁清空输入并取消在途任务，取消时调用 `vaultManager.lock(groupId)` 使管理器在提交前 fail-closed；管理器在 KDF 后、重读元数据后、写库后提交会话前调用 `currentCoroutineContext().ensureActive()`；成功走统一成功路径，不写 Intent。
+  - 管理页：仅在选中加密组且会话已解锁时显示“设置/修改备用密码”；对话框支持设置/修改，`CONFIGURED_FINGERPRINT` 时提供移除并二次确认；新增 `passwordSaving`/`passwordSaveJob`/`passwordRemoveJob` 保护：保存中禁用 positive/negative/neutral、输入框与 IME Done，并 `setCancelable(false)` 禁止返回/点外部关闭；移除前取消保存并二次确认；`onPause`/`onStop`/`onDestroy` 取消在途操作、关闭密码对话框并清空输入；密码对话框与所有管理对话框 Window 设置 `FLAG_SECURE`；会话过期/锁定 fail-closed 刷新锁定态。
+  - 新增字符串全部同时落在 `values/strings.xml` 与 `values-zh-rCN/strings.xml`；新增布局无硬编码用户文案。
+- 测试与静态验证：
+  - 新增/更新 JVM 测试：`PhrasePasswordPolicyTest`（含非法代理项）、`PhrasePasswordKdfTest`（RFC/NIST 及中文固定向量）、`PhraseCryptoTest`（passwordWrap AAD 独立 domain/非法参数）、`PhraseUnlockMessagesTest`、`PhraseRepositoryPolicyTest`（密码包装策略/fail-closed/防御性拷贝/共享 keyVersion/非 12 字节 nonce 与短密文拒绝）、`PhraseVaultManagerTest`（状态机、纯密码初始化/解锁、错误密码、节流、KDF 后取消 gate、写库后取消 gate、节流重置边界、锁定竞态、状态变更）、`PhrasePasswordWiringTest`（UI 接线/掩码/无明文 Intent/资源双语/管理页竞态保护/取消锁与 ensureActive/CI schema 门禁/迁移 fixture 与真实 1.json 一致；**不再断言手写 identityHash**）。
+  - 新增 `app/src/androidTest/.../PhraseDatabaseMigrationTest.kt`：从 `androidTest/assets/.../1.json` 读取真实 v1 schema（不手写 SQL/hash）构造数据库，用 v2 Room + `MIGRATION_1_2` 打开，验证旧数据/密文保留、新密码列为 NULL，并执行迁移后 `savePasswordWrap`/`clearPasswordWrap` 与空组 `initializePasswordWrap`；新增 `PhrasePasswordDaoTest.kt` 覆盖 `initializePasswordWrap`/`updatePasswordWrap`/`clearPasswordWrap` 运行时行为。**需要 Android 设备/模拟器，未运行**。
+  - 本机硬约束禁止运行 Gradle/编译/单测，因此以上 Kotlin 测试、androidTest、Room 迁移、UI 交互、Keystore/Biometric 与真机流程**均未在本地执行**；仅做了 XML/JSON 解析、字符串 key 双语存在性、schema/实体/迁移/DAO 字段一致性、SPDX/空白、无密码写入 Intent/SharedPreferences/日志的静态脚本/文本检查。JVM 测试由云端 PR #44 CI 执行（run `51831290157` **通过**）；androidTest 仅由 CI 编译通过，**未在设备运行**；迁移执行、DAO 运行时行为、真机 UI/Biometric/Keystore 仍待设备验证。
+- 已知限制/残余风险：
+  - 4 位密码的离线暴力风险显著高于指纹/设备凭据；PBKDF2-HMAC-SHA256 非内存硬 KDF，210k 迭代只能提高成本，不能替代强密码。密码格式允许 4 位是产品可用性取舍，需在发布说明/设置说明中提示使用更长密码。
+  - 纯密码组没有指纹包装；忘记密码无法恢复 DEK/条目（仓库 fail-closed，不提供绕过/重置假实现）。已有指纹包装的组必须先通过指纹/设备凭据解锁后才能在管理页设置备用密码。
+  - 失败节流仅进程内存，进程重启/应用被杀后归零；节流不持久化到磁盘。
+  - `EditText`/系统 IME 内部可能短暂保留 Editable/输入法缓冲；KDF 临时数组与字符数组会尽力清零，但 JVM/GC/`SecretKeySpec` 副本无法绝对保证擦除；本实现通过掩码/禁用保存/自动填充/不创建 String 中间副本来降低残留。
+  - 解锁页新增密码面板与 Android 软键盘/系统 BiometricPrompt 的交互（焦点、键盘显示/隐藏、旋转、返回键）未做设备验证；当前按现有 `Theme.PhraseUnlock`/`stateAlwaysHidden` 实现。
+  - Room v2 schema 通过 CI KSP 生成 artifact + git diff 门禁核对（run `51831290157` 通过）；迁移测试仅编译未在设备执行，需设备验证；迁移 fixture 的 v1 schema 来自真实 `1.json` 的 androidTest asset（wiring test 校验与仓库 schema 一致）。
+  - 取消/后台已知行为：Unlock 取消/onPause 会立即 `lock(groupId)`；`initializeWithPassword` 若在写库后取消，密码包装可能已落库但不会建立会话，之后可正常用该密码解锁；Manage 保存若在写库后取消同样可能已改密但不弹成功提示。节流仅在成功密码解锁/纯密码初始化时清零，指纹解锁、改密、移除、锁定均不清零。
+  - 未做 release 版本号评估/发布操作；由 Lead 按项目版本规则另行判断。

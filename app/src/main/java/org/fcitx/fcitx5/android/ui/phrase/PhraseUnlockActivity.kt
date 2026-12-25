@@ -12,8 +12,12 @@ import android.content.IntentFilter
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.InputType
+import android.text.TextUtils
 import android.view.View
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
 import androidx.activity.OnBackPressedCallback
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
@@ -22,11 +26,18 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.phrase.crypto.PhraseAuthDecision
 import org.fcitx.fcitx5.android.data.phrase.crypto.PhraseAuthMode
+import org.fcitx.fcitx5.android.data.phrase.crypto.PhrasePasswordError
+import org.fcitx.fcitx5.android.data.phrase.crypto.PhrasePasswordFallbackState
+import org.fcitx.fcitx5.android.data.phrase.crypto.PhrasePasswordPolicy
+import org.fcitx.fcitx5.android.data.phrase.crypto.PhrasePasswordValidation
 import org.fcitx.fcitx5.android.data.phrase.crypto.PhraseUnlockPrepare
 import org.fcitx.fcitx5.android.data.phrase.crypto.PhraseVaultError
 import org.fcitx.fcitx5.android.data.phrase.crypto.PhraseVaultManager
@@ -109,6 +120,45 @@ class PhraseUnlockActivity : FragmentActivity() {
     /** 是否抑制 BiometricPrompt 回调（主动取消提示/销毁时）。 */
     private var suppressCallbacks: Boolean = false
 
+    /** 备用密码包装状态；加载完成前为 null。 */
+    private var passwordState: PhrasePasswordFallbackState? = null
+
+    /** 当前密码面板模式；null 表示密码面板未展示。 */
+    private var passwordMode: PasswordPanelMode? = null
+
+    /** 解锁面板当前模式：选择解锁方式或错误/提示。 */
+    private var unlockPanelMode: UnlockPanelMode = UnlockPanelMode.METHOD
+
+    /** 密码包装状态加载协程。 */
+    private var passwordStateJob: Job? = null
+
+    /** 密码解锁/初始化协程。 */
+    private var passwordJob: Job? = null
+
+    /** 冷却倒计时协程。 */
+    private var passwordCooldownJob: Job? = null
+
+    /** 是否正在执行密码解锁/初始化（防止重复提交/离开时保留会话）。 */
+    private var passwordInFlight: Boolean = false
+
+    /** 密码面板模式。 */
+    private enum class PasswordPanelMode {
+        /** 输入备用密码解锁既有包装。 */
+        UNLOCK,
+
+        /** 为空加密组设置备用密码并纯密码初始化。 */
+        INITIALIZE,
+    }
+
+    /** 解锁面板模式。 */
+    private enum class UnlockPanelMode {
+        /** 初始/返回后的解锁方式选择。 */
+        METHOD,
+
+        /** 错误或提示面板。 */
+        ERROR,
+    }
+
     /** 系统锁屏服务。 */
     private val keyguardManager: KeyguardManager? by lazy {
         getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
@@ -163,9 +213,15 @@ class PhraseUnlockActivity : FragmentActivity() {
 
         binding.root.setOnClickListener { onBackgroundClicked() }
         binding.unlockPanel.setOnClickListener { /* 消费面板内点击，避免触发背景取消 */ }
-        binding.retryButton.setOnClickListener { startUnlock() }
+        binding.passwordPanel.setOnClickListener { /* 消费面板内点击，避免触发背景取消 */ }
+        binding.retryButton.setOnClickListener { onPrimaryAction() }
         binding.closeButton.setOnClickListener { finishFromErrorPanel() }
         binding.settingsButton.setOnClickListener { openSecuritySettings() }
+        binding.usePasswordButton.setOnClickListener { openPasswordEntry() }
+        binding.passwordSubmitButton.setOnClickListener { submitPassword() }
+        binding.passwordCancelButton.setOnClickListener { cancelPasswordPanel() }
+        configurePasswordField(binding.passwordInput)
+        configurePasswordField(binding.passwordConfirmInput)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -174,7 +230,14 @@ class PhraseUnlockActivity : FragmentActivity() {
         })
 
         registerScreenOffReceiver()
-        startUnlock()
+        // 先展示空壳面板，等待密码包装状态读取完成后再决定显示“选择解锁方式”或密码面板。
+        binding.unlockPanel.visibility = View.VISIBLE
+        binding.retryButton.visibility = View.GONE
+        binding.closeButton.visibility = View.GONE
+        binding.settingsButton.visibility = View.GONE
+        binding.usePasswordButton.visibility = View.GONE
+        binding.errorText.text = ""
+        loadPasswordStateAndPresent()
     }
 
     /** 恢复到前台：允许后续正常 onStop 清理；若仍处于锁屏则保持锁定并结束。 */
@@ -209,6 +272,21 @@ class PhraseUnlockActivity : FragmentActivity() {
     }
 
     /**
+     * 暂停（屏幕关闭、系统覆盖层、切后台前）：密码面板可见时清空输入、取消在途任务并锁定分组，
+     * 避免 KDF/写库后仍提交会话或密码残留；返回前台后需重新输入。
+     */
+    override fun onPause() {
+        if (passwordMode != null) {
+            clearPasswordInputs()
+            cancelPasswordJobs()
+            if (::binding.isInitialized) {
+                binding.passwordSubmitButton.isEnabled = true
+            }
+        }
+        super.onPause()
+    }
+
+    /**
      * 页面不可见：无错误面板时清空错误文案；未在认证中、无错误面板且不是跳转系统设置时
      * 取消 pending 并结束（保留锁屏/错误提示面板，等待用户返回处理）。
      *
@@ -217,13 +295,29 @@ class PhraseUnlockActivity : FragmentActivity() {
      */
     override fun onStop() {
         super.onStop()
-        val panelVisible = ::binding.isInitialized && binding.unlockPanel.visibility == View.VISIBLE
-        if (!leavingForSettings && ::binding.isInitialized && !panelVisible) {
+        val errorPanelVisible = ::binding.isInitialized && binding.unlockPanel.visibility == View.VISIBLE
+        val passwordPanelVisible = ::binding.isInitialized &&
+            binding.passwordPanel.visibility == View.VISIBLE && passwordMode != null
+        if (!leavingForSettings && ::binding.isInitialized && !errorPanelVisible && !passwordPanelVisible) {
             binding.errorText.text = ""
+        }
+        if (passwordPanelVisible) {
+            // 切后台/息屏：立即清空密码输入与在途 KDF，并结束页面，避免密码残留或解锁在后台完成。
+            clearPasswordInputs()
+            cancelPasswordJobs()
+            if (!resultDelivered && !leavingForSettings) {
+                cancelPending(cancelPrompt = false)
+                finishWithRestore(
+                    reportError = currentErrorForReport != null,
+                    error = currentErrorForReport ?: PhraseVaultError.CANCELLED,
+                    message = currentErrorMessage,
+                )
+            }
+            return
         }
         // 错误面板可见时保留（设备锁屏/系统界面短暂 stop 后回来仍可看到提示）；用户主动离开由
         // onUserLeaveHint 处理，锁屏由屏幕关闭接收器处理。
-        if (!authenticationInFlight && !resultDelivered && !leavingForSettings && !panelVisible) {
+        if (!authenticationInFlight && !resultDelivered && !leavingForSettings && !errorPanelVisible) {
             cancelPending()
             finishWithRestore(
                 reportError = currentErrorForReport != null,
@@ -257,9 +351,14 @@ class PhraseUnlockActivity : FragmentActivity() {
         if (!resultDelivered) {
             cancelPending(cancelPrompt = false)
         }
+        passwordStateJob?.cancel()
+        passwordStateJob = null
+        cancelPasswordJobs(lockGroup = !resultDelivered)
+        clearPasswordInputs()
         pendingHandle = null
         pendingCipher = null
         biometricPrompt = null
+        passwordMode = null
         currentErrorMessage = null
         currentErrorForReport = null
         if (::binding.isInitialized) {
@@ -286,6 +385,7 @@ class PhraseUnlockActivity : FragmentActivity() {
         pendingHandle = null
         pendingCipher = null
         biometricPrompt = null
+        hidePasswordPanel(clearInputs = true)
         currentErrorMessage = null
         currentErrorForReport = null
         binding.unlockPanel.visibility = View.GONE
@@ -336,6 +436,464 @@ class PhraseUnlockActivity : FragmentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * 从密码输入框读取字符数组（不创建 String 中间副本）。
+     *
+     * @param field 密码输入框。
+     * @return 新建的密码字符数组；调用方必须在用完后清零。
+     */
+    private fun readPasswordField(field: EditText): CharArray {
+        val text = field.text ?: return CharArray(0)
+        val password = CharArray(text.length)
+        TextUtils.getChars(text, 0, text.length, password, 0)
+        return password
+    }
+
+    /**
+     * 配置密码输入框：密码掩码、禁用状态保存/自动填充、IME 完成键提交。
+     *
+     * @param field 密码输入框（输入框或确认框）。
+     */
+    private fun configurePasswordField(field: EditText) {
+        field.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        field.isSaveEnabled = false
+        field.freezesText = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            field.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        }
+        field.imeOptions = EditorInfo.IME_ACTION_DONE
+        field.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                submitPassword()
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    /**
+     * 读取备用密码包装状态并按状态展示初始面板。
+     *
+     * 纯密码组直接展示密码输入面板；其余状态展示解锁方式选择（指纹/锁屏验证 + 使用/设置备用
+     * 密码入口）。读取期间发生锁屏/离开时按现有锁屏或取消流程处理。
+     */
+    private fun loadPasswordStateAndPresent() {
+        if (groupId <= 0L) return
+        passwordStateJob?.cancel()
+        passwordStateJob = lifecycleScope.launch {
+            try {
+                val state = withContext(Dispatchers.IO) { vaultManager.passwordFallbackState(groupId) }
+                passwordState = state
+                if (resultDelivered || isFinishing || isDestroyed) return@launch
+                if (keyguardManager?.isKeyguardLocked == true) {
+                    showDeviceLockedPanel()
+                    return@launch
+                }
+                presentInitialPanel(state)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                onUnlockFailure(e)
+            }
+        }
+    }
+
+    /**
+     * 按备用密码状态展示初始面板。
+     *
+     * @param state 已读取的密码包装状态。
+     */
+    private fun presentInitialPanel(state: PhrasePasswordFallbackState) {
+        when (state) {
+            PhrasePasswordFallbackState.CONFIGURED_PASSWORD_ONLY -> showPasswordPanel(PasswordPanelMode.UNLOCK)
+            else -> showMethodPanel(state)
+        }
+    }
+
+    /**
+     * 展示解锁方式选择面板：主按钮进入指纹/锁屏验证，另一入口使用/设置备用密码。
+     *
+     * @param state 当前备用密码状态。
+     */
+    private fun showMethodPanel(state: PhrasePasswordFallbackState) {
+        clearPasswordInputs()
+        cancelPasswordJobs()
+        hidePasswordPanel(clearInputs = true)
+        cancelPending(cancelPrompt = true)
+        authenticationInFlight = false
+        currentErrorMessage = null
+        currentErrorForReport = null
+        unlockPanelMode = UnlockPanelMode.METHOD
+        PhraseUiController.clearUnlockError()
+        binding.unlockPanel.visibility = View.VISIBLE
+        binding.errorText.text = getString(R.string.phrase_unlock_choose_method)
+        binding.settingsButton.visibility = View.GONE
+        binding.retryButton.visibility = View.VISIBLE
+        binding.retryButton.setText(R.string.phrase_unlock_primary)
+        binding.closeButton.visibility = View.VISIBLE
+        binding.usePasswordButton.visibility = View.VISIBLE
+        binding.usePasswordButton.setText(
+            if (state == PhrasePasswordFallbackState.NOT_CONFIGURED_EMPTY) {
+                R.string.phrase_password_set
+            } else {
+                R.string.phrase_password_use
+            }
+        )
+    }
+
+    /** 解锁面板主按钮：选择模式进入指纹验证，错误/提示模式执行重试。 */
+    private fun onPrimaryAction() {
+        when (unlockPanelMode) {
+            UnlockPanelMode.METHOD -> startUnlock()
+            UnlockPanelMode.ERROR -> retryFromError()
+        }
+    }
+
+    /** 错误面板重试：纯密码组回到密码面板，其余重新进入指纹/锁屏验证。 */
+    private fun retryFromError() {
+        if (resultDelivered) return
+        if (keyguardManager?.isKeyguardLocked == true) {
+            showDeviceLockedPanel()
+            return
+        }
+        if (passwordState == PhrasePasswordFallbackState.CONFIGURED_PASSWORD_ONLY) {
+            showPasswordPanel(PasswordPanelMode.UNLOCK)
+        } else {
+            startUnlock()
+        }
+    }
+
+    /**
+     * “使用备用密码”入口：按当前状态打开密码解锁/初始化面板，或提示先指纹解锁后设置。
+     *
+     * 已配置：打开密码解锁；空组未配置：打开设置并初始化；已有指纹包装未配置：提示先验证后设置。
+     */
+    private fun openPasswordEntry() {
+        if (resultDelivered || isFinishing || isDestroyed) return
+        if (keyguardManager?.isKeyguardLocked == true) {
+            cancelPending()
+            showDeviceLockedPanel()
+            return
+        }
+        val state = passwordState
+        if (state == null) {
+            loadPasswordStateAndPresent()
+            return
+        }
+        when (state) {
+            PhrasePasswordFallbackState.CONFIGURED_FINGERPRINT,
+            PhrasePasswordFallbackState.CONFIGURED_PASSWORD_ONLY -> {
+                cancelPending(cancelPrompt = true)
+                authenticationInFlight = false
+                showPasswordPanel(PasswordPanelMode.UNLOCK)
+            }
+            PhrasePasswordFallbackState.NOT_CONFIGURED_EMPTY -> {
+                cancelPending(cancelPrompt = true)
+                authenticationInFlight = false
+                showPasswordPanel(PasswordPanelMode.INITIALIZE)
+            }
+            PhrasePasswordFallbackState.NOT_CONFIGURED_FINGERPRINT -> {
+                cancelPending(cancelPrompt = true)
+                authenticationInFlight = false
+                showHintPanel(PhraseUnlockMessage.PASSWORD_SETUP_REQUIRES_FINGERPRINT)
+            }
+        }
+    }
+
+    /**
+     * 展示界面级提示面板（不写入数据层错误，不提供假修复入口）。
+     *
+     * @param message 提示消息类别。
+     */
+    private fun showHintPanel(message: PhraseUnlockMessage) {
+        clearPasswordInputs()
+        cancelPasswordJobs()
+        hidePasswordPanel(clearInputs = true)
+        currentErrorMessage = message
+        currentErrorForReport = null
+        PhraseUiController.clearUnlockError()
+        unlockPanelMode = UnlockPanelMode.ERROR
+        binding.unlockPanel.visibility = View.VISIBLE
+        binding.errorText.text = getString(PhraseUnlockMessages.stringRes(message))
+        binding.settingsButton.visibility =
+            if (PhraseUnlockMessages.canOpenSecuritySettings(message)) View.VISIBLE else View.GONE
+        binding.retryButton.visibility =
+            if (PhraseUnlockMessages.canRetry(message)) View.VISIBLE else View.GONE
+        binding.retryButton.setText(R.string.phrase_retry)
+        binding.closeButton.visibility = View.VISIBLE
+        binding.usePasswordButton.visibility = View.GONE
+    }
+
+    /**
+     * 展示密码面板并重置输入/错误/冷却状态。
+     *
+     * @param mode 密码解锁或纯密码初始化。
+     */
+    private fun showPasswordPanel(mode: PasswordPanelMode) {
+        if (resultDelivered || isFinishing || isDestroyed) return
+        if (keyguardManager?.isKeyguardLocked == true) {
+            showDeviceLockedPanel()
+            return
+        }
+        hideUnlockPanel()
+        passwordMode = mode
+        passwordInFlight = false
+        currentErrorMessage = null
+        currentErrorForReport = null
+        passwordCooldownJob?.cancel()
+        passwordCooldownJob = null
+        PhraseUiController.clearUnlockError()
+        clearPasswordInputs()
+        binding.passwordPanel.visibility = View.VISIBLE
+        binding.passwordPanelTitle.setText(
+            if (mode == PasswordPanelMode.UNLOCK) {
+                R.string.phrase_password_unlock_title
+            } else {
+                R.string.phrase_password_set_title
+            }
+        )
+        binding.passwordHintText.setText(
+            if (mode == PasswordPanelMode.UNLOCK) {
+                R.string.phrase_password_unlock_hint
+            } else {
+                R.string.phrase_password_set_hint
+            }
+        )
+        binding.passwordConfirmInput.visibility =
+            if (mode == PasswordPanelMode.INITIALIZE) View.VISIBLE else View.GONE
+        binding.passwordSubmitButton.setText(
+            if (mode == PasswordPanelMode.INITIALIZE) {
+                R.string.phrase_password_set_and_unlock
+            } else {
+                R.string.phrase_unlock
+            }
+        )
+        binding.passwordSubmitButton.isEnabled = true
+        binding.passwordErrorText.text = ""
+        binding.passwordInput.requestFocus()
+    }
+
+    /**
+     * 隐藏解锁方式/错误面板。
+     */
+    private fun hideUnlockPanel() {
+        if (::binding.isInitialized) {
+            binding.unlockPanel.visibility = View.GONE
+            binding.errorText.text = ""
+        }
+    }
+
+    /**
+     * 隐藏密码面板并清理错误/冷却状态。
+     *
+     * @param clearInputs 是否同时清空密码输入框内容。
+     */
+    private fun hidePasswordPanel(clearInputs: Boolean) {
+        passwordMode = null
+        passwordCooldownJob?.cancel()
+        passwordCooldownJob = null
+        if (!::binding.isInitialized) return
+        binding.passwordPanel.visibility = View.GONE
+        binding.passwordErrorText.text = ""
+        binding.passwordSubmitButton.isEnabled = true
+        if (clearInputs) clearPasswordInputs()
+    }
+
+    /** 清空密码/确认输入框及其错误标记（不读取或记录内容）。 */
+    private fun clearPasswordInputs() {
+        if (!::binding.isInitialized) return
+        binding.passwordInput.error = null
+        binding.passwordConfirmInput.error = null
+        binding.passwordInput.setText("")
+        binding.passwordConfirmInput.setText("")
+    }
+
+    /**
+     * 取消在途密码解锁/初始化与冷却倒计时，并默认立即锁定当前分组。
+     *
+     * 解锁/初始化在 KDF 或写库后可能仍会继续执行到提交点，取消协程本身不足以保证不提交会话；
+     * 调用 `vaultManager.lock(groupId)` 递增锁定纪元并清空 pending/会话，使管理器在提交前
+     * fail-closed（STATE_CHANGED），同时管理器自身也有 `ensureActive()` 兜底。
+     *
+     * @param lockGroup 是否锁定分组；仅成功路径销毁清理时传 false，避免锁掉刚解锁的会话。
+     */
+    private fun cancelPasswordJobs(lockGroup: Boolean = true) {
+        if (lockGroup && groupId > 0L) {
+            vaultManager.lock(groupId)
+        }
+        passwordJob?.cancel()
+        passwordJob = null
+        passwordCooldownJob?.cancel()
+        passwordCooldownJob = null
+        passwordInFlight = false
+    }
+
+    /**
+     * 提交密码：先本地校验格式/确认，再在 IO 线程调用管理器；成功后走统一成功路径。
+     *
+     * 密码字符数组在本地校验失败时立即清零；进入管理器后由管理器与协程 `finally` 双重清零。
+     */
+    private fun submitPassword() {
+        if (resultDelivered || passwordInFlight || isFinishing || isDestroyed) return
+        val mode = passwordMode ?: return
+        if (keyguardManager?.isKeyguardLocked == true) {
+            clearPasswordInputs()
+            cancelPasswordJobs()
+            showDeviceLockedPanel()
+            return
+        }
+        val password = readPasswordField(binding.passwordInput)
+        val confirm = if (mode == PasswordPanelMode.INITIALIZE) {
+            readPasswordField(binding.passwordConfirmInput)
+        } else {
+            null
+        }
+        binding.passwordInput.error = null
+        binding.passwordConfirmInput.error = null
+        if (password.isEmpty()) {
+            binding.passwordErrorText.text = getString(R.string.phrase_password_empty)
+            password.fill('\u0000')
+            confirm?.fill('\u0000')
+            return
+        }
+        val validation = PhrasePasswordPolicy.validate(password)
+        if (validation is PhrasePasswordValidation.Invalid) {
+            binding.passwordErrorText.text = getString(passwordValidationStringRes(validation.error))
+            password.fill('\u0000')
+            confirm?.fill('\u0000')
+            return
+        }
+        if (confirm != null && !confirm.contentEquals(password)) {
+            binding.passwordConfirmInput.error = getString(R.string.phrase_password_mismatch)
+            binding.passwordErrorText.text = getString(R.string.phrase_password_mismatch)
+            password.fill('\u0000')
+            confirm.fill('\u0000')
+            return
+        }
+        passwordInFlight = true
+        binding.passwordSubmitButton.isEnabled = false
+        binding.passwordErrorText.text = ""
+        passwordCooldownJob?.cancel()
+        passwordCooldownJob = null
+        passwordJob?.cancel()
+        passwordJob = lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    when (mode) {
+                        PasswordPanelMode.UNLOCK -> vaultManager.unlockWithPassword(groupId, password)
+                        PasswordPanelMode.INITIALIZE -> vaultManager.initializeWithPassword(groupId, password)
+                    }
+                }
+                if (!isActive || resultDelivered || isFinishing || isDestroyed) {
+                    // 页面已离开/销毁/协程已取消：不保留刚建立的会话。
+                    vaultManager.lock(groupId)
+                    return@launch
+                }
+                passwordInFlight = false
+                clearPasswordInputs()
+                completeSuccess()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                passwordInFlight = false
+                if (resultDelivered || isFinishing || isDestroyed) return@launch
+                handlePasswordFailure(e)
+            } finally {
+                password.fill('\u0000')
+                confirm?.fill('\u0000')
+            }
+        }
+    }
+
+    /**
+     * 处理密码解锁/初始化失败：映射稳定错误码，显示资源化文案与剩余次数/冷却倒计时。
+     *
+     * @param error 底层异常；只使用错误码，不读取/展示 message。
+     */
+    private fun handlePasswordFailure(error: Throwable) {
+        val vaultError = PhraseVaultPolicy.mapUnlockFailure(error)
+        val message = PhraseUnlockMessages.fromVaultError(vaultError)
+        currentErrorForReport = vaultError
+        currentErrorMessage = message
+        if (vaultError == PhraseVaultError.WRONG_PASSWORD || vaultError == PhraseVaultError.PASSWORD_COOLDOWN) {
+            val state = vaultManager.passwordThrottleState(groupId)
+            if (state.isCoolingDown) {
+                startPasswordCooldown()
+                return
+            }
+            binding.passwordSubmitButton.isEnabled = true
+            binding.passwordErrorText.text = if (state.remainingAttempts > 0) {
+                getString(R.string.phrase_password_wrong_attempts, state.remainingAttempts)
+            } else if (vaultError == PhraseVaultError.PASSWORD_COOLDOWN) {
+                getString(R.string.phrase_password_unlock_hint)
+            } else {
+                getString(R.string.phrase_password_wrong)
+            }
+            return
+        }
+        binding.passwordSubmitButton.isEnabled = true
+        binding.passwordErrorText.text = getString(PhraseUnlockMessages.stringRes(message))
+    }
+
+    /**
+     * 启动冷却倒计时：立即读取节流状态，逐秒刷新剩余秒数并禁用提交；到期后恢复提交。
+     */
+    private fun startPasswordCooldown() {
+        passwordCooldownJob?.cancel()
+        binding.passwordSubmitButton.isEnabled = false
+        passwordCooldownJob = lifecycleScope.launch {
+            while (isActive && !resultDelivered) {
+                val remaining = vaultManager.passwordThrottleState(groupId).remainingCooldownMs
+                if (remaining <= 0L) break
+                val seconds = ((remaining + 999L) / 1000L).coerceAtLeast(1L).toInt()
+                binding.passwordErrorText.text = getString(R.string.phrase_password_cooldown, seconds)
+                binding.passwordSubmitButton.isEnabled = false
+                delay(minOf(remaining, 1_000L))
+            }
+            if (!resultDelivered && passwordMode != null) {
+                binding.passwordSubmitButton.isEnabled = true
+                val state = vaultManager.passwordThrottleState(groupId)
+                binding.passwordErrorText.text = if (state.remainingAttempts > 0) {
+                    getString(R.string.phrase_password_wrong_attempts, state.remainingAttempts)
+                } else {
+                    ""
+                }
+            }
+        }
+    }
+
+    /**
+     * 把密码格式错误映射为字符串资源。
+     *
+     * @param error 密码格式错误。
+     * @return 对应字符串资源 id（values 与 values-zh-rCN 均定义）。
+     */
+    private fun passwordValidationStringRes(error: PhrasePasswordError): Int = when (error) {
+        PhrasePasswordError.TOO_SHORT -> R.string.phrase_unlock_error_password_too_short
+        PhrasePasswordError.TOO_LONG -> R.string.phrase_unlock_error_password_too_long
+        PhrasePasswordError.CONTAINS_WHITESPACE -> R.string.phrase_unlock_error_password_contains_whitespace
+        PhrasePasswordError.INVALID_CHARACTER -> R.string.phrase_unlock_error_password_invalid_character
+    }
+
+    /** “取消”密码面板：清空输入并回到解锁方式选择（纯密码组则取消整个流程）。 */
+    private fun cancelPasswordPanel() {
+        if (resultDelivered) return
+        val mode = passwordMode
+        clearPasswordInputs()
+        cancelPasswordJobs()
+        hidePasswordPanel(clearInputs = false)
+        currentErrorMessage = null
+        currentErrorForReport = null
+        if (mode == null) return
+        val state = passwordState
+        if (state == null || state == PhrasePasswordFallbackState.CONFIGURED_PASSWORD_ONLY) {
+            submitCancel()
+        } else {
+            showMethodPanel(state)
         }
     }
 
@@ -509,13 +1067,29 @@ class PhraseUnlockActivity : FragmentActivity() {
      * @param message 界面级消息。
      */
     private fun showErrorPanel(message: PhraseUnlockMessage) {
+        clearPasswordInputs()
+        cancelPasswordJobs()
+        hidePasswordPanel(clearInputs = true)
+        unlockPanelMode = UnlockPanelMode.ERROR
         binding.unlockPanel.visibility = View.VISIBLE
         binding.errorText.text = getString(PhraseUnlockMessages.stringRes(message))
         binding.settingsButton.visibility =
             if (PhraseUnlockMessages.canOpenSecuritySettings(message)) View.VISIBLE else View.GONE
         binding.retryButton.visibility =
             if (PhraseUnlockMessages.canRetry(message)) View.VISIBLE else View.GONE
+        binding.retryButton.setText(R.string.phrase_retry)
         binding.closeButton.visibility = View.VISIBLE
+        val state = passwordState
+        binding.usePasswordButton.visibility = if (state != null) View.VISIBLE else View.GONE
+        if (state != null) {
+            binding.usePasswordButton.setText(
+                if (state == PhrasePasswordFallbackState.NOT_CONFIGURED_EMPTY) {
+                    R.string.phrase_password_set
+                } else {
+                    R.string.phrase_password_use
+                }
+            )
+        }
     }
 
     /**
@@ -525,6 +1099,9 @@ class PhraseUnlockActivity : FragmentActivity() {
      */
     private fun showDeviceLockedPanel() {
         if (resultDelivered) return
+        clearPasswordInputs()
+        cancelPasswordJobs()
+        hidePasswordPanel(clearInputs = true)
         cancelPending()
         reportAndShowError(
             error = PhraseVaultError.CANCELLED,
@@ -541,16 +1118,24 @@ class PhraseUnlockActivity : FragmentActivity() {
         )
     }
 
-    /** 点击透明背景：视为用户取消，写回取消错误并结束。 */
+    /** 点击透明背景：密码面板先返回选择方式，其余视为用户取消并结束。 */
     private fun onBackgroundClicked() {
         if (resultDelivered) return
-        submitCancel()
+        if (passwordMode != null) {
+            cancelPasswordPanel()
+        } else {
+            submitCancel()
+        }
     }
 
-    /** 系统返回：提示仍进行时取消 pending，写回取消/当前错误并结束。 */
+    /** 系统返回：密码面板先返回选择方式；提示仍进行时取消 pending，写回取消/当前错误并结束。 */
     private fun handleBackPressed() {
         if (resultDelivered) {
             finish()
+            return
+        }
+        if (passwordMode != null) {
+            cancelPasswordPanel()
             return
         }
         submitCancel()
@@ -569,6 +1154,9 @@ class PhraseUnlockActivity : FragmentActivity() {
         biometricPrompt = null
         cancelPending(cancelPrompt = false)
         prompt?.cancelAuthentication()
+        clearPasswordInputs()
+        cancelPasswordJobs()
+        hidePasswordPanel(clearInputs = false)
         resultDelivered = true
         PhraseEditDraftHolder.clear()
         PhraseUiController.reportUnlockError(groupId, cancelError, currentErrorMessage)
@@ -596,6 +1184,9 @@ class PhraseUnlockActivity : FragmentActivity() {
         biometricPrompt = null
         cancelPending(cancelPrompt = false)
         prompt?.cancelAuthentication()
+        clearPasswordInputs()
+        cancelPasswordJobs()
+        hidePasswordPanel(clearInputs = false)
         PhraseEditDraftHolder.clear()
         finishWithRestore(reportError = true, error = error, message = message)
     }
@@ -613,6 +1204,11 @@ class PhraseUnlockActivity : FragmentActivity() {
         pendingHandle = null
         pendingCipher = null
         biometricPrompt = null
+        clearPasswordInputs()
+        passwordCooldownJob?.cancel()
+        passwordCooldownJob = null
+        hidePasswordPanel(clearInputs = true)
+        hideUnlockPanel()
         PhraseUiController.clearUnlockError()
         PhraseUiController.selectGroup(groupId)
         PhraseUiController.requestRestore(groupId, source)
@@ -644,6 +1240,9 @@ class PhraseUnlockActivity : FragmentActivity() {
         PhraseUiController.selectGroup(groupId)
         PhraseUiController.requestRestore(groupId, source)
         PhraseEditDraftHolder.clear()
+        clearPasswordInputs()
+        cancelPasswordJobs()
+        hidePasswordPanel(clearInputs = false)
         cancelPending(cancelPrompt = true)
         setResult(RESULT_CANCELED)
         if (::binding.isInitialized) binding.errorText.text = ""

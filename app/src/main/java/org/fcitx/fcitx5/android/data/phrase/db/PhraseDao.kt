@@ -74,6 +74,73 @@ interface PhraseDao {
     suspend fun deleteGroupRow(id: Long): Int
 
     /**
+     * 首次写入备用密码包装并把共享 `keyVersion` 从 0 提升到 1。
+     *
+     * 仅由 Repository 在事务内完成状态校验后调用；本方法只更新密码包装字段、`keyVersion`
+     * 与 `updatedAt`，不触碰指纹包装字段。`passwordWrappedDek`/`passwordWrapNonce`/`salt`
+     * 以 BLOB 绑定，调用方负责传入非空字节。
+     *
+     * @param id 分组主键。
+     * @param wrappedDek 密码 KEK 包装后的 DEK 密文。
+     * @param wrapNonce 密码包装 nonce。
+     * @param salt 密码 KDF 随机盐。
+     * @param iterations 密码 KDF 迭代次数。
+     * @param keyVersion 新的共享包装密钥版本（首次固定为 1）。
+     * @param updatedAt 更新时间（Unix 毫秒）。
+     */
+    @Query(
+        "UPDATE ${PhraseGroupEntity.TABLE_NAME} SET passwordWrappedDek = :wrappedDek, " +
+            "passwordWrapNonce = :wrapNonce, passwordSalt = :salt, passwordIterations = :iterations, " +
+            "keyVersion = :keyVersion, updatedAt = :updatedAt WHERE id = :id"
+    )
+    suspend fun initializePasswordWrap(
+        id: Long,
+        wrappedDek: ByteArray,
+        wrapNonce: ByteArray,
+        salt: ByteArray,
+        iterations: Int,
+        keyVersion: Int,
+        updatedAt: Long,
+    )
+
+    /**
+     * 更新备用密码包装（设置或修改），不改变共享 `keyVersion` 与指纹包装字段。
+     *
+     * @param id 分组主键。
+     * @param wrappedDek 密码 KEK 包装后的 DEK 密文。
+     * @param wrapNonce 密码包装 nonce。
+     * @param salt 密码 KDF 随机盐。
+     * @param iterations 密码 KDF 迭代次数。
+     * @param updatedAt 更新时间（Unix 毫秒）。
+     */
+    @Query(
+        "UPDATE ${PhraseGroupEntity.TABLE_NAME} SET passwordWrappedDek = :wrappedDek, " +
+            "passwordWrapNonce = :wrapNonce, passwordSalt = :salt, passwordIterations = :iterations, " +
+            "updatedAt = :updatedAt WHERE id = :id"
+    )
+    suspend fun updatePasswordWrap(
+        id: Long,
+        wrappedDek: ByteArray,
+        wrapNonce: ByteArray,
+        salt: ByteArray,
+        iterations: Int,
+        updatedAt: Long,
+    )
+
+    /**
+     * 清除备用密码包装字段（置 NULL），保留共享 `keyVersion` 与指纹包装。
+     *
+     * @param id 分组主键。
+     * @param updatedAt 更新时间（Unix 毫秒）。
+     */
+    @Query(
+        "UPDATE ${PhraseGroupEntity.TABLE_NAME} SET passwordWrappedDek = NULL, " +
+            "passwordWrapNonce = NULL, passwordSalt = NULL, passwordIterations = NULL, " +
+            "updatedAt = :updatedAt WHERE id = :id"
+    )
+    suspend fun clearPasswordWrap(id: Long, updatedAt: Long)
+
+    /**
      * 读取当前所有分组中最大的 `sortOrder`。
      *
      * @return 最大排序值；表为空时返回 null。

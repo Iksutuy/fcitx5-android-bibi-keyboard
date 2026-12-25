@@ -77,32 +77,92 @@ data class PhraseEntry(
 }
 
 /**
+ * 备用密码包装 DEK 的元数据（不是 DEK 明文，也不包含密码或派生 KEK）。
+ *
+ * [wrappedDek] 为密码 KEK 以 AES-GCM 包装的 DEK 密文，[wrapNonce] 为 96-bit 随机 nonce，
+ * [salt] 为 PBKDF2 随机 128-bit 盐，[iterations] 为 PBKDF2-HMAC-SHA256 迭代次数。数组按内容
+ * 比较，[toString] 已脱敏；不得写入日志、崩溃报告、Intent 或备份。
+ *
+ * @property wrappedDek 密码 KEK 包装后的 DEK 密文（非空）。
+ * @property wrapNonce 包装用 96-bit nonce（12 字节）。
+ * @property salt 密码 KDF 随机盐（[PhraseLimits.PASSWORD_SALT_SIZE_BYTES] 字节）。
+ * @property iterations 密码 KDF 迭代次数（[PhraseLimits.MIN_PASSWORD_ITERATIONS]..[PhraseLimits.MAX_PASSWORD_ITERATIONS]）。
+ */
+data class PhrasePasswordWrap(
+    val wrappedDek: ByteArray,
+    val wrapNonce: ByteArray,
+    val salt: ByteArray,
+    val iterations: Int,
+) {
+    /**
+     * 按字节内容比较两个密码包装元数据（避免 [ByteArray] 默认引用相等）。
+     *
+     * @param other 待比较对象。
+     * @return 所有字段内容都相同时返回 true。
+     */
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is PhrasePasswordWrap) return false
+        return wrappedDek.contentEquals(other.wrappedDek) &&
+            wrapNonce.contentEquals(other.wrapNonce) &&
+            salt.contentEquals(other.salt) &&
+            iterations == other.iterations
+    }
+
+    /**
+     * 与 [equals] 一致的哈希值。
+     *
+     * @return 组合哈希。
+     */
+    override fun hashCode(): Int {
+        var result = wrappedDek.contentHashCode()
+        result = 31 * result + wrapNonce.contentHashCode()
+        result = 31 * result + salt.contentHashCode()
+        result = 31 * result + iterations
+        return result
+    }
+
+    /**
+     * 返回不包含密钥/盐字节的调试字符串。
+     *
+     * @return 已脱敏描述。
+     */
+    override fun toString(): String =
+        "PhrasePasswordWrap(wrappedDek=<redacted>, wrapNonce=<redacted>, salt=<redacted>, iterations=$iterations)"
+}
+
+/**
  * 加密分组的包装密钥元数据（不是 DEK 明文）。
  *
- * `wrappedDek` 与 `wrapNonce` 在首次解锁前均为 null；由 PhraseVaultManager 认证成功后写入，
- * UI 不得直接读取或修改。`keyVersion` 为 0 表示尚未生成/包装 DEK。
+ * `wrappedDek` 与 `wrapNonce`（指纹/系统认证 KEK 包装）在首次解锁前均为 null；由
+ * PhraseVaultManager 认证成功后写入，UI 不得直接读取或修改。`passwordWrap` 为可选的备用密码
+ * 包装（独立 AAD domain，共享 [keyVersion]）；为 null 表示未设置备用密码。`keyVersion` 为 0
+ * 表示尚未生成/包装 DEK；只要存在任一包装即 >= 1。
  *
  * @property wrappedDek 被 KEK 以 AES-GCM 包装后的 DEK 密文；不得记录到日志。
  * @property wrapNonce 包装 DEK 使用的随机 nonce；不得记录到日志。
- * @property keyVersion 包装密钥版本；0 表示初始未初始化状态。
+ * @property keyVersion 包装密钥版本；0 表示初始未初始化状态，指纹包装与密码包装共享。
+ * @property passwordWrap 备用密码包装元数据；null 表示未设置。
  */
 data class PhraseGroupSecret(
     val wrappedDek: ByteArray?,
     val wrapNonce: ByteArray?,
     val keyVersion: Int,
+    val passwordWrap: PhrasePasswordWrap? = null,
 ) {
     /**
      * 按内容比较两个包装密钥元数据（避免 [ByteArray] 默认引用相等）。
      *
      * @param other 待比较对象。
-     * @return 字节内容与版本都相同则为 true。
+     * @return 字节内容、版本与密码包装都相同则为 true。
      */
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is PhraseGroupSecret) return false
         return wrappedDek.contentEqualsNullable(other.wrappedDek) &&
             wrapNonce.contentEqualsNullable(other.wrapNonce) &&
-            keyVersion == other.keyVersion
+            keyVersion == other.keyVersion &&
+            passwordWrap == other.passwordWrap
     }
 
     /**
@@ -114,6 +174,7 @@ data class PhraseGroupSecret(
         var result = wrappedDek.contentHashCodeNullable()
         result = 31 * result + wrapNonce.contentHashCodeNullable()
         result = 31 * result + keyVersion
+        result = 31 * result + (passwordWrap?.hashCode() ?: 0)
         return result
     }
 
@@ -123,7 +184,8 @@ data class PhraseGroupSecret(
      * @return 已脱敏的描述。
      */
     override fun toString(): String =
-        "PhraseGroupSecret(wrappedDek=<redacted>, wrapNonce=<redacted>, keyVersion=$keyVersion)"
+        "PhraseGroupSecret(wrappedDek=<redacted>, wrapNonce=<redacted>, keyVersion=$keyVersion, " +
+            "passwordWrap=<redacted>)"
 }
 
 /**

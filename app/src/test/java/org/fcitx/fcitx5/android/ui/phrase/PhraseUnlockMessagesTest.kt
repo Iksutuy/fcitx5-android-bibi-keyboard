@@ -96,6 +96,34 @@ class PhraseUnlockMessagesTest {
             PhraseUnlockMessage.INTERNAL_ERROR,
             PhraseUnlockMessages.fromVaultError(PhraseVaultError.INTERNAL_ERROR),
         )
+        assertEquals(
+            PhraseUnlockMessage.WRONG_PASSWORD,
+            PhraseUnlockMessages.fromVaultError(PhraseVaultError.WRONG_PASSWORD),
+        )
+        assertEquals(
+            PhraseUnlockMessage.PASSWORD_TOO_SHORT,
+            PhraseUnlockMessages.fromVaultError(PhraseVaultError.PASSWORD_TOO_SHORT),
+        )
+        assertEquals(
+            PhraseUnlockMessage.PASSWORD_TOO_LONG,
+            PhraseUnlockMessages.fromVaultError(PhraseVaultError.PASSWORD_TOO_LONG),
+        )
+        assertEquals(
+            PhraseUnlockMessage.PASSWORD_CONTAINS_WHITESPACE,
+            PhraseUnlockMessages.fromVaultError(PhraseVaultError.PASSWORD_CONTAINS_WHITESPACE),
+        )
+        assertEquals(
+            PhraseUnlockMessage.PASSWORD_INVALID_CHARACTER,
+            PhraseUnlockMessages.fromVaultError(PhraseVaultError.PASSWORD_INVALID_CHARACTER),
+        )
+        assertEquals(
+            PhraseUnlockMessage.PASSWORD_COOLDOWN,
+            PhraseUnlockMessages.fromVaultError(PhraseVaultError.PASSWORD_COOLDOWN),
+        )
+        assertEquals(
+            PhraseUnlockMessage.PASSWORD_NOT_CONFIGURED,
+            PhraseUnlockMessages.fromVaultError(PhraseVaultError.PASSWORD_NOT_CONFIGURED),
+        )
         // 枚举新增时本断言会迫使补充映射（避免静默落到 INTERNAL_ERROR）。
         assertEquals(
             PhraseVaultError.entries.size,
@@ -146,8 +174,16 @@ class PhraseUnlockMessagesTest {
             PhraseUnlockMessage.STATE_CHANGED,
             PhraseUnlockMessage.HANDLE_EXPIRED,
             PhraseUnlockMessage.DEVICE_LOCKED,
+            PhraseUnlockMessage.WRONG_PASSWORD,
+            PhraseUnlockMessage.PASSWORD_TOO_SHORT,
+            PhraseUnlockMessage.PASSWORD_TOO_LONG,
+            PhraseUnlockMessage.PASSWORD_CONTAINS_WHITESPACE,
+            PhraseUnlockMessage.PASSWORD_INVALID_CHARACTER,
+            PhraseUnlockMessage.PASSWORD_COOLDOWN,
+            PhraseUnlockMessage.PASSWORD_SETUP_REQUIRES_FINGERPRINT,
         ).forEach { message ->
             assertTrue("$message should be retryable", PhraseUnlockMessages.canRetry(message))
         }
+        assertFalse(PhraseUnlockMessages.canRetry(PhraseUnlockMessage.PASSWORD_NOT_CONFIGURED))
     }
 }

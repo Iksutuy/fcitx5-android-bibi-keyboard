@@ -19,7 +19,11 @@ import androidx.room.PrimaryKey
  * @property encrypted 是否为固定加密分组。
  * @property wrappedDek 被 KEK 包装后的 DEK 密文；初始为 null，首次解锁时由 PhraseVaultManager 写入。
  * @property wrapNonce 包装 DEK 的随机 nonce；与 [wrappedDek] 必须同时为 null 或同时非 null。
- * @property keyVersion 包装密钥版本；0 表示尚未生成 DEK，首次包装后 >= 1。
+ * @property keyVersion 包装密钥版本；0 表示尚未生成 DEK，首次包装后 >= 1；指纹包装与密码包装共享。
+ * @property passwordWrappedDek 备用密码 KEK 包装后的 DEK 密文；未设置时为 null。
+ * @property passwordWrapNonce 密码包装使用的 96-bit nonce；与 [passwordWrappedDek] 等字段必须同时为 null 或同时非 null。
+ * @property passwordSalt 密码 KDF 随机盐（16 字节）；未设置时为 null。
+ * @property passwordIterations 密码 KDF 迭代次数；未设置时为 null。
  * @property sortOrder 展示排序权重；普通组递增，加密组展示时固定排后。
  * @property createdAt 创建时间（Unix 毫秒，由 Repository 时钟生成）。
  * @property updatedAt 最近更新时间（Unix 毫秒）。
@@ -33,6 +37,10 @@ data class PhraseGroupEntity(
     val wrappedDek: ByteArray? = null,
     val wrapNonce: ByteArray? = null,
     val keyVersion: Int = 0,
+    val passwordWrappedDek: ByteArray? = null,
+    val passwordWrapNonce: ByteArray? = null,
+    val passwordSalt: ByteArray? = null,
+    val passwordIterations: Int? = null,
     val sortOrder: Int = 0,
     val createdAt: Long,
     val updatedAt: Long,
@@ -52,6 +60,10 @@ data class PhraseGroupEntity(
             wrappedDek.contentEqualsNullable(other.wrappedDek) &&
             wrapNonce.contentEqualsNullable(other.wrapNonce) &&
             keyVersion == other.keyVersion &&
+            passwordWrappedDek.contentEqualsNullable(other.passwordWrappedDek) &&
+            passwordWrapNonce.contentEqualsNullable(other.passwordWrapNonce) &&
+            passwordSalt.contentEqualsNullable(other.passwordSalt) &&
+            passwordIterations == other.passwordIterations &&
             sortOrder == other.sortOrder &&
             createdAt == other.createdAt &&
             updatedAt == other.updatedAt
@@ -69,6 +81,10 @@ data class PhraseGroupEntity(
         result = 31 * result + wrappedDek.contentHashCodeNullable()
         result = 31 * result + wrapNonce.contentHashCodeNullable()
         result = 31 * result + keyVersion
+        result = 31 * result + passwordWrappedDek.contentHashCodeNullable()
+        result = 31 * result + passwordWrapNonce.contentHashCodeNullable()
+        result = 31 * result + passwordSalt.contentHashCodeNullable()
+        result = 31 * result + (passwordIterations?.hashCode() ?: 0)
         result = 31 * result + sortOrder
         result = 31 * result + createdAt.hashCode()
         result = 31 * result + updatedAt.hashCode()
@@ -82,7 +98,9 @@ data class PhraseGroupEntity(
      */
     override fun toString(): String =
         "PhraseGroupEntity(id=$id, name=$name, encrypted=$encrypted, wrappedDek=<redacted>, wrapNonce=<redacted>, " +
-            "keyVersion=$keyVersion, sortOrder=$sortOrder, createdAt=$createdAt, updatedAt=$updatedAt)"
+            "keyVersion=$keyVersion, passwordWrappedDek=<redacted>, passwordWrapNonce=<redacted>, " +
+            "passwordSalt=<redacted>, passwordIterations=$passwordIterations, sortOrder=$sortOrder, " +
+            "createdAt=$createdAt, updatedAt=$updatedAt)"
 
     companion object {
         /** Room 表名；DAO 查询统一引用该常量。 */

@@ -43,6 +43,14 @@
             android:text="@string/phrase_new_entry" />
     </LinearLayout>
 
+    <Button
+        android:id="@+id/password_fallback_button"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/phrase_item_spacing"
+        android:text="@string/phrase_password_fallback"
+        android:visibility="gone" />
+
     <TextView
         android:id="@+id/key_warning_text"
         android:layout_width="match_parent"

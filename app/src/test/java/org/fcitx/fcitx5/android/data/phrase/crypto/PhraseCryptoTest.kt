@@ -242,6 +242,29 @@ class PhraseCryptoTest {
             "phrasedb:v1:group:42:3".toByteArray(Charsets.UTF_8),
             PhraseAad.wrap(42L, 3),
         )
+        assertArrayEquals(
+            "phrasedb:v1:group-password:42:3".toByteArray(Charsets.UTF_8),
+            PhraseAad.passwordWrap(42L, 3),
+        )
+    }
+
+    /** 密码包装 AAD 使用独立 domain，不能与指纹包装 AAD 互换（防止跨包装类型重放）。 */
+    @Test
+    fun passwordWrapAadUsesIndependentDomain() {
+        assertNotEquals(
+            PhraseAad.wrap(42L, 1).decodeToString(),
+            PhraseAad.passwordWrap(42L, 1).decodeToString(),
+        )
+        assertNotEquals(
+            PhraseAad.passwordWrap(42L, 1).decodeToString(),
+            PhraseAad.passwordWrap(42L, 2).decodeToString(),
+        )
+        assertNotEquals(
+            PhraseAad.passwordWrap(42L, 1).decodeToString(),
+            PhraseAad.passwordWrap(43L, 1).decodeToString(),
+        )
+        expectIllegalArgument { PhraseAad.passwordWrap(1L, 0) }
+        expectIllegalArgument { PhraseAad.passwordWrap(1L, -1) }
     }
 
     /** AAD 构造函数拒绝空白 uid 与非法版本，避免生成歧义 AAD。 */
