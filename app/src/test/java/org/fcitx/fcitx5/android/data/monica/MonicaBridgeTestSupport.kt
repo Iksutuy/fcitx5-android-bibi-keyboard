@@ -182,11 +182,11 @@ internal class FakeMonicaServer(
         initialize(ECGenParameterSpec(MonicaBridgeContract.ECDSA_CURVE))
     }.generateKeyPair()
 
-    /** `getProtocolVersion` 返回值；用于版本不匹配测试。 */
-    var protocolVersion: Int = MonicaBridgeContract.PROTOCOL_VERSION
+    /** `getProtocolVersion` 返回值；用于版本不匹配测试（避免与接口 getter JVM 签名冲突）。 */
+    var fakeProtocolVersion: Int = MonicaBridgeContract.PROTOCOL_VERSION
 
-    /** `getCapabilities` 返回值；用于权限/桥关闭/字段校验测试。 */
-    var capabilities: CapabilitiesResult = testCapabilities()
+    /** `getCapabilities` 返回值；用于权限/桥关闭/字段校验测试（避免与接口 getter JVM 签名冲突）。 */
+    var fakeCapabilities: CapabilitiesResult = testCapabilities()
 
     /** 强制 `beginHandshake` 返回的状态；非 null 时 response 为 null。 */
     var forceBeginHandshakeStatus: Int? = null
@@ -330,13 +330,13 @@ internal class FakeMonicaServer(
     override fun getProtocolVersion(): Int {
         pause()
         throwOnProtocolVersion?.let { throw it }
-        return protocolVersion
+        return fakeProtocolVersion
     }
 
     /** 返回预置能力结果。 */
     override fun getCapabilities(): CapabilitiesResult {
         pause()
-        return capabilities
+        return fakeCapabilities
     }
 
     /** 开始握手：生成一次性 handshakeId/serverNonce 并签名服务端 transcript。 */

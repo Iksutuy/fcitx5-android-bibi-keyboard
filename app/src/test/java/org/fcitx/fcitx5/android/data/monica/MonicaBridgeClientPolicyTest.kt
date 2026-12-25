@@ -120,7 +120,7 @@ class MonicaBridgeClientPolicyTest {
 
     @Test
     fun `protocol version mismatch fails closed`() {
-        server.protocolVersion = MonicaBridgeContract.PROTOCOL_VERSION + 1
+        server.fakeProtocolVersion = MonicaBridgeContract.PROTOCOL_VERSION + 1
         assertError(MonicaBridgeError.PROTOCOL_UNSUPPORTED) { client.connect() }
         assertTrue(factory.closeCalls >= 1)
         assertFalse(pairingStore.hasPairing())
@@ -137,7 +137,7 @@ class MonicaBridgeClientPolicyTest {
 
     @Test
     fun `capability errors and malformed fields are rejected`() {
-        server.capabilities = CapabilitiesResult().apply {
+        server.fakeCapabilities = CapabilitiesResult().apply {
             status = MonicaBridgeContract.STATUS_BRIDGE_DISABLED
             bridgeEnabled = false
             protocolVersion = 0
@@ -145,7 +145,7 @@ class MonicaBridgeClientPolicyTest {
         }
         assertError(MonicaBridgeError.BRIDGE_DISABLED) { client.connect() }
 
-        server.capabilities = CapabilitiesResult().apply {
+        server.fakeCapabilities = CapabilitiesResult().apply {
             status = MonicaBridgeContract.STATUS_DENIED
             bridgeEnabled = true
             protocolVersion = MonicaBridgeContract.PROTOCOL_VERSION
@@ -153,7 +153,7 @@ class MonicaBridgeClientPolicyTest {
         }
         assertError(MonicaBridgeError.DENIED) { client.connect() }
 
-        server.capabilities = CapabilitiesResult().apply {
+        server.fakeCapabilities = CapabilitiesResult().apply {
             status = MonicaBridgeContract.STATUS_OK
             bridgeEnabled = true
             protocolVersion = MonicaBridgeContract.PROTOCOL_VERSION
@@ -161,7 +161,7 @@ class MonicaBridgeClientPolicyTest {
         }
         assertError(MonicaBridgeError.INVALID_RESPONSE) { client.connect() }
 
-        server.capabilities = CapabilitiesResult().apply {
+        server.fakeCapabilities = CapabilitiesResult().apply {
             status = MonicaBridgeContract.STATUS_OK
             bridgeEnabled = true
             protocolVersion = MonicaBridgeContract.PROTOCOL_VERSION
