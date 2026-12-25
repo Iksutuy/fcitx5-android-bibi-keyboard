@@ -3,7 +3,7 @@
 - 日期：2026-12-25（计划 Task 10）
 - 仓库 / 分支：`Iksutuy/fcitx5-android-bibi-keyboard` / `feat/common-phrases-monica`（PR #41，Draft，base `master`）
 - 基线：`1e5ee7069a07a554b1168a0e347205a9600a1ba6`（`chore(release): v0.4.6`；GitHub Release `v0.4.6`）
-- 当前实现 HEAD（CI 验证对象）：`3c447f6d08c08f2dd193469743247f84c8410241`（21 commits：7 `feat` / 11 `fix` / 3 `test`，无 `BREAKING` 标记）；本验收文档为其后的 docs-only 提交，不改变代码/CI 结果
+- 代码 HEAD：`0ec791c92908da64b2346db4dc06ba039022f547`（`fix(phrase): block secret auto-fill on browser and webview hosts`，Task 5 修复；其云端检查在记录生成时 pending）；已完成云端验证的实现 HEAD 为 `3c447f6d08c08f2dd193469743247f84c8410241`（21 commits：7 `feat` / 11 `fix` / 3 `test`，无 `BREAKING` 标记）；本验收文档为随后的 docs-only 提交
 - 协议子模块：`libs/monica-bridge-api` @ `8caa6f4382d389f0bd783581818b72c404085087`（`Iksutuy/monica-bridge-api`，MIT）
 - Monica fork：`Iksutuy/Monica` / `feat/ime-bridge`，HEAD `392038c7c4e6a68f64291d11b23a89df6b178000`（基线 `V1.0.335-26121712-02` / `284bb68`，GPL-3.0）
 - 关联：计划 `/root/Projects/oss-maintenance-memory/plans/2026-12-24-common-phrases-monica-plan.md`、架构 `/root/Projects/oss-maintenance-memory/plans/2026-12-24-common-phrases-monica-architecture.md`、任务记忆 `/root/Projects/oss-maintenance-memory/entries/`（`*common-phrases-monica*`、`*monica-imebridge-task8*`、`*monica-data-isolation-audit*`）。
@@ -36,7 +36,7 @@
 | 同上 | `build_pull_request (macos-26)` | **cancelled（job）/ workflow 因该 job 失败**；无 failed step、`runner_name` 为空，无代码失败证据；仍不记为通过 |
 
 - `test` job 过滤包含 `--tests "*Phrase*Test*"`、`--tests "*PendingPhraseFillTest*"`、`--tests "*PhraseBackupRulesTest*"`、`--tests "*MonicaBridge*Test*"`（见 `.github/workflows/ci.yml`），同时保留既有 `Asrkb`、`Speech`、`VoiceInputRouting`、`PinyinFuzzyPresets`、`PinyinLearningBackupRules`、`FcitxRawConfigStore` 等过滤。
-- 本任务按 Lead 约束**未在本地运行 Gradle/编译**；上述云端运行是当前 HEAD 的构建/测试证据。`macos-26` 需基础设施/调度重跑后才能关闭。
+- 本任务按 Lead 约束**未在本地运行 Gradle/编译**；上述云端运行对应实现 HEAD `3c447f6d0`。后续 Task 5 修复提交 `0ec791c92`（browser/WebView 强目标）的 PR 检查在记录生成时 **pending**（runs `51765844481` / `51765844534` / `51765844612`），合并前需确认结果；`macos-26` 需基础设施/调度重跑后才能关闭。
 
 ### 1.2 Monica fork
 
@@ -64,7 +64,7 @@
 | Task 2（加密与解锁会话） | AES-256-GCM、Keystore KEK/DEK、解锁会话与管理器；提交 `d8499cd48`、`670870ce3`、`3bd12d98a`；`androidx.biometric` pin `1.1.0`（1.4.0 需 compileSdk 36.1） | `[本地历史运行]` Task 2 58 tests（10+10+12+26）；`[云端运行]` PR #41 `test` pass | **第二轮通过**：首轮无 Critical，3 个 Important + Minor 已修复 | **真机 Android Keystore/硬件密钥、Biometric/设备凭据（API 30+）、auth-per-use、60s 超时、进程重启、密钥失效均未验证**；API<30 无设备凭据回退（仅强生物）；密钥失效重建流程未实现（见 §3） |
 | Task 3（面板/工具栏） | 常用语面板、工具栏入口、最小真实 `commitPhrase`；提交 `335263c7e`、`a657673ef` | `[静态检查]` XML/源码断言；`[云端运行]` PR #41 `test` 与构建 pass | **有条件通过**：3 个 Important + 2 个 Minor 已修复；第二轮通过 | 真机面板/触控/焦点/锁屏/息屏未验证；无本地编译 |
 | Task 4（Activities） | 编辑/搜索/管理/解锁 Activities 与面板接线；提交 `519b78b31`、`b99b630d5`、`06746569a` | `[静态检查]`；`[云端运行]` PR #41 `test` pass | **第二轮评审通过**：3 Critical + 4 Important 关闭（静态评审；云端 `06746569a` 及后续 `test` pass） | 真机解锁/编辑/搜索/管理/锁屏/息屏未验证；**密钥失效重建 API/按钮缺失**（仅 fail-closed 错误提示）；认证器能力未真机验证 |
-| Task 5（IME 目标绑定/锁定） | 目标绑定填充、待填队列、锁定/恢复生命周期；提交 `4f441640e`、`e14d6b74e`、`7d35a345c` | `[云端运行]` PR #41 `test` 在 `7d35a345c` 与当前 HEAD 通过（含 `*Phrase*Test*`、`PendingPhraseFillTest`） | **第二轮评审通过**（默认 `flag=false`；`flag=true` 隐藏路径在 `7d35a345c` 修复后通过） | **真机 InputConnection 身份、焦点恢复、`ACTION_SCREEN_OFF`、Biometric 时序、Keystore 解锁返回未验证**；**`PHRASE_INPUT_VIEW_RESTORE_ENABLED=false`，面板自动恢复关闭**；restore TTL 60s / pending 30s；未跟踪加密组超时通知限制；UnlockActivity 后台边界 |
+| Task 5（IME 目标绑定/锁定） | 目标绑定填充、待填队列、锁定/恢复生命周期；提交 `4f441640e`、`e14d6b74e`、`7d35a345c`；后续 Task 5 修复 `0ec791c92`（browser/WebView 强目标）已落地 | `[云端运行]` PR #41 `test` 在 `7d35a345c` 与实现 HEAD `3c447f6d0` 通过（含 `*Phrase*Test*`、`PendingPhraseFillTest`）；`0ec791c92` 检查 pending（§1.1） | **第二轮评审通过**（默认 `flag=false`；`flag=true` 隐藏路径在 `7d35a345c` 修复后通过） | **真机 InputConnection 身份、焦点恢复、`ACTION_SCREEN_OFF`、Biometric 时序、Keystore 解锁返回未验证**；**`PHRASE_INPUT_VIEW_RESTORE_ENABLED=false`，面板自动恢复关闭**；restore TTL 60s / pending 30s；未跟踪加密组超时通知限制；UnlockActivity 后台边界 |
 | Task 6（备份/隐私/CI） | `phrasedb` 四个数据库文件在 cloud-backup/device-transfer/full-backup 排除；CI 过滤与 README 隐私说明；提交 `d5583c413` | `[本地历史运行]` `PhraseBackupRulesTest` 2/2、联合 48 tests / 0 failures；`python3 scripts/check_android_permissions.py` OK（17 manifests）；`[云端运行]` PR #41 `test` pass | **独立评审通过**：无 Critical/Important，Minor 已记录 | 真机备份/设备迁移检查未跑；测试只解析 XML 配置；无 adb 设备 |
 | Task 7（MIT 协议模块） | `monica-bridge-api` v1：16 个 AIDL、canonical、15 条向量、48 JVM tests；提交 `328beca`、`8caa6f4`；两消费方 pin 同一 commit | `[本地历史运行]` 48 tests（memory）；API 仓库无 CI | **通过**：无 Critical；3 个 Important（文档/规范）+ Minor 已修复 | 未打 tag/未发布；无 CI；Android Keystore/Binder 真机属下游范围；最终安全/法律人工评审未完成 |
 | Task 8（Monica fork） | `:bridge` 独立进程服务、认证、白名单、设置、迁移/许可证文档；HEAD `392038c` | `[云端运行]` run 51753197619 5/5 success（113 tests、compile imeBridge、IME regression、lint、assembleDebug） | **终审通过（本轮代码/CI）**：C-1/C-2/I-1..I-10 关闭；残余仅真机/仪器/迁移/协议签名成本等已记录（见 §3、§9） | **真机 BiometricPrompt/Keystore 成功路径、`MonicaImeBridgeServiceTest` 仪器测试、真实迁移、`assembleImeBridge` 专用签名构建与证书 pin、设置页设备行为、lzh 回退翻译未验证**；`assembleDebug` 不等于真机安装/运行；**真机未跑，不宣称通过** |
@@ -82,9 +82,9 @@
 7. **隐私边界**：备份排除有 XML 解析测试且无 `INTERNET`/`QUERY_ALL_PACKAGES`；但**设备端备份/迁移检查未执行**；`FLAG_SECURE`/`excludeFromRecents` 由静态与 wiring 测试覆盖。敏感 Activity 不进入最近任务。
 8. **构建/发布缺口**：`macos-26` job 被取消（非通过）；API 仓库无 CI；Fcitx release 与 fork `assembleImeBridge` 的发布签名/证书 pin 未验证；Fcitx release workflow 只在 push `master` 触发，当前分支未合并。
 9. **评审状态**：Task 4/5 第二轮评审通过、Task 6 独立评审通过（无 Critical/Important，Minor 已记录）、Task 8 终审通过（本轮代码/CI：C-1/C-2/I-1..I-10 关闭；残余真机/仪器/迁移/协议签名成本等已记录）；最终安全/许可证评审为**有条件通过（静态，无 Critical，5 个 Important）**，Important #3 的 MIT 第三方归属/NOTICE 已补（静态），其余前置条件未闭环；真实设备/仪器/迁移未跑，不宣称通过。
-10. **发布自动化翻译门禁**：`scripts/auto_release.py` 的 `require_translations` 要求纳入发布的每个 commit body 带 `ZH:` 行；当前分支 21 个实现/测试提交均缺 `ZH:` 行（仅 docs 提交带 `ZH:`；按当前 HEAD 核对）。合并前需补 ZH（改写提交信息）、采用带 `ZH:` 的 squash 合并，或在 `release-config.json` 的 `translationOverrides` 中显式覆盖；否则 release planning 会失败。
+10. **发布自动化翻译门禁**：`scripts/auto_release.py` 的 `require_translations` 要求纳入发布的每个 commit body 带 `ZH:` 行；当前分支 22 个实现/测试提交均缺 `ZH:` 行（含 Task 5 修复 `0ec791c92`；仅 docs 提交带 `ZH:`；按当前 HEAD 核对）。合并前需补 ZH（改写提交信息）、采用带 `ZH:` 的 squash 合并，或在 `release-config.json` 的 `translationOverrides` 中显式覆盖；否则 release planning 会失败。
 11. **`:bridge` 网络权限边界**：Monica fork 宿主应用声明 `INTERNET`，其 `:bridge` 进程继承该权限；Fcitx 应用本身无 `INTERNET`（静态检查通过）。需明确接受该边界或后续隔离；当前不视为已通过。
-12. **浏览器/WebView 强目标修复**：按 Lead 归 Task 5 处理；修复落地/评审与真机验证未完成，闭环待确认。
+12. **浏览器/WebView 强目标修复**：按 Lead 归 Task 5 处理；修复提交 `0ec791c92`（browser/WebView 强目标）已落地；云端 CI/复审/真机验证未确认（检查 pending），闭环待确认。
 13. **最终安全/许可证评审的前置条件**：`imeBridge` 专用签名构建/证书 pin/Fcitx release pin 未验证；`:bridge` INTERNET、WebView 强目标（Task 5）、`ZH:` 门禁与合并即发布风险、Task 8 真机未跑均未闭环；详见 §5、§9，不得写成已通过。
 
 ## 4. Task 10 验收矩阵（计划原样，未满足不勾选）
@@ -120,7 +120,7 @@
 - **前置条件/待决项（未闭环，不得写成已通过）**：
   - `:bridge` 继承 Monica 的 `INTERNET` 权限（Fcitx 本身无 `INTERNET`）；需接受该边界或后续隔离。
   - `imeBridge` 专用签名构建、证书 pin 与 Fcitx release pin 未验证。
-  - 浏览器/WebView 强目标修复由 Task 5 处理；修复落地与真机验证未闭环。
+  - 浏览器/WebView 强目标修复已由 Task 5 提交 `0ec791c92` 落地；云端 CI/复审/真机验证未闭环。
   - `ZH:` 提交门禁与合并即发布风险仍保留。
   - Task 8 终审为代码/CI 通过，真机/仪器/迁移未跑。
 - **其余 Important**：其余 4 项的具体清单与闭环状态以最终评审记录/Lead 汇总为准；本记录未将其写成已通过。
@@ -168,10 +168,10 @@
 - [ ] 最终安全/许可证评审前置条件闭环：Important #3 的 NOTICE 已补（静态）；其余 Important/前置条件仍需确认；签名协议专项评审与未修复 Minor 记录（含 Task 8 残余真机/仪器/迁移/协议签名成本等）待确认。
 - [ ] `imeBridge` 专用签名构建、fork 证书 pin 与 Fcitx release 证书 pin（`MONICA_BRIDGE_RELEASE_CERT_SHA256`）配置及最终 APK 证书匹配未验证。
 - [ ] `:bridge` 继承 Monica 的 `INTERNET` 权限（Fcitx 本身无 `INTERNET`）：明确接受该边界或后续隔离（未决）。
-- [ ] 浏览器/WebView 强目标修复由 Task 5 处理；修复落地/真机验证未闭环，待确认。
+- [ ] 浏览器/WebView 强目标修复已由 Task 5 提交 `0ec791c92` 落地；CI/复审/真机验证未闭环，待确认。
 - [ ] 密钥失效重置流程产品决策（是否提供“确认后清空重建”）；Task 5 恢复 flag 是否保持关闭到真机 spike 通过。
 - [ ] README/release notes 最终文案（权限、GPL、限制、迁移与回退）；`macos-26` 重跑；API 仓库 CI/tag 决定；lzh 翻译人工补齐。
-- [ ] 提交信息 `ZH:` 翻译门禁：21 个实现/测试提交缺少 `ZH:` 行（docs 提交已带；见 §3 第 10 项），合并方式/翻译覆盖需在发布前解决。
+- [ ] 提交信息 `ZH:` 翻译门禁：22 个实现/测试提交缺少 `ZH:` 行（含 Task 5 修复 `0ec791c92`；docs 提交已带；见 §3 第 10 项），合并方式/翻译覆盖需在发布前解决。
 - [ ] **用户明确授权**：合并 PR #41（Fcitx）与 fork 分支、确定 Fcitx 版本（0.4.7 或经批准的 0.5.0 配置变更）、fork 独立版本/标签与发布范围。合并与发布是分开的授权，本记录不代表任何一项授权。
 - [ ] **合并即发布风险**：`.github/workflows/auto-release.yml` 在 push `master` 时自动执行（另有 `workflow_dispatch`）；PR #41 合并到 `master` 会触发自动 bump/tag/GitHub Release。因此在本记录门禁满足且用户明确授权前不得合并；如仅需合并验证，需先由维护者确认发布工作流处置方式。
 
@@ -180,5 +180,5 @@
 - 计划/架构：`/root/Projects/oss-maintenance-memory/plans/2026-12-24-common-phrases-monica-plan.md`、同目录 `...-architecture.md`
 - 任务记忆：`/root/Projects/oss-maintenance-memory/entries/2026-12-24-common-phrases-monica-task1.md`、`task2`、`task3`、`task4`、`task6`、`...monica-imebridge-task8.md`、`2026-12-25-common-phrases-monica-task5.md`、`...task9.md`、`...task10.md`、`2026-12-24-monica-data-isolation-audit.md`
 - 代码/配置：`.github/workflows/ci.yml`、`app/src/main/java/org/fcitx/fcitx5/android/{data/phrase,data/monica,input/phrase,ui/phrase}/`、`lib/monica-bridge-api/`、`libs/monica-bridge-api/`、`app/build.gradle.kts`、`release-config.json`、`docs/repository-management.md`
-- 云端：PR #41 <https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/pull/41>；runs `51728956442` / `51728956446` / `51728956492`；fork run `51753197619`；API commit `8caa6f4382d389f0bd783581818b72c404085087`
+- 云端：PR #41 <https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/pull/41>；runs `51728956442` / `51728956446` / `51728956492`（`3c447f6d0`）；`0ec791c92` 检查 pending（`51765844481` / `51765844534` / `51765844612`）；fork run `51753197619`；API commit `8caa6f4382d389f0bd783581818b72c404085087`
 - 许可证：`LICENSE`（Fcitx LGPL-2.1）；根 `NOTICE`（`monica-bridge-api` MIT 归属、固定 commit `8caa6f4` 与许可证文本/链接）；fork 根 `LICENSE`（GPL-3.0）；`libs/monica-bridge-api/LICENSE`（MIT）
