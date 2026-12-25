@@ -441,7 +441,7 @@ class MonicaBridgeSignedRequestTest {
         }
         assertTrue(unbound != null)
         assertEquals(MonicaBridgeError.INVALID_RESPONSE, unbound!!.error)
-        assertTrue(unbound.unboundResponse)
+        assertTrue(unbound!!.unboundResponse)
 
         val invalidShape = assertThrows(IllegalArgumentException::class.java) {
             signedEnvelope(

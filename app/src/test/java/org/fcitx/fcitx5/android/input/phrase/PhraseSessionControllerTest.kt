@@ -416,9 +416,8 @@ class PhraseSessionControllerTest {
         fixture.uiState.restorePending = true
         fixture.current = newTarget(packageName = "com.other.app")
         fixture.controller.onInputSessionStarted(fixture.current)
-        val request = fixture.controller.offerRestoredSelection(PhraseFillKind.SECRET)
-        assertNotNull(request)
-        assertEquals("com.example.app", request!!.target.packageName)
+        val request = requireNotNull(fixture.controller.offerRestoredSelection(PhraseFillKind.SECRET))
+        assertEquals("com.example.app", request.target.packageName)
         assertEquals(PhraseTargetVerdict.REJECTED, fixture.controller.evaluate(request))
     }
 
@@ -438,9 +437,8 @@ class PhraseSessionControllerTest {
         fixture.current = newConnection
         fixture.controller.onInputSessionStarted(newConnection)
 
-        val request = fixture.controller.offerRestoredSelection(PhraseFillKind.SECRET)
-        assertNotNull(request)
-        assertEquals(7L, request!!.target.connectionToken)
+        val request = requireNotNull(fixture.controller.offerRestoredSelection(PhraseFillKind.SECRET))
+        assertEquals(7L, request.target.connectionToken)
         assertEquals(PhraseTargetVerdict.CONFIRMATION_REQUIRED, fixture.controller.evaluate(request))
     }
 

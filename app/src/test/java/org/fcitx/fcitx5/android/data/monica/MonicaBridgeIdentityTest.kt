@@ -102,16 +102,19 @@ class MonicaBridgeIdentityTest {
         val p256 = KeyPairGenerator.getInstance("EC").apply {
             initialize(ECGenParameterSpec("secp256r1"))
         }.generateKeyPair().public as ECPublicKey
-        val params = p256.params
+        val p256Params = p256.params
         assertTrue(MonicaBridgeIdentity.isP256PublicKey(p256))
 
         // 同一 256 位域/阶长/cofactor，但生成元不同：旧实现会误接受，精确参数校验必须拒绝。
         val wrongGenerator = object : ECPublicKey {
             override val params: ECParameterSpec = ECParameterSpec(
-                params.curve,
-                ECPoint(params.generator.affineX.add(java.math.BigInteger.ONE), params.generator.affineY),
-                params.order,
-                params.cofactor,
+                p256Params.curve,
+                ECPoint(
+                    p256Params.generator.affineX.add(java.math.BigInteger.ONE),
+                    p256Params.generator.affineY,
+                ),
+                p256Params.order,
+                p256Params.cofactor,
             )
             override val algorithm: String get() = p256.algorithm
             override val format: String get() = p256.format

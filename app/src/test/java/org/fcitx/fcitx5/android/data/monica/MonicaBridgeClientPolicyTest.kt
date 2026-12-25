@@ -441,7 +441,7 @@ class MonicaBridgeClientPolicyTest {
             }
             assertTrue(error != null)
             assertEquals(MonicaBridgeError.INVALID_RESPONSE, error!!.error)
-            assertTrue(error.unboundResponse)
+            assertTrue(error!!.unboundResponse)
             assertEquals(session, MonicaBridgeSession.session())
             assertEquals(closeBefore, factory.closeCalls)
 
