@@ -30,7 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.monica.MonicaBridgeClient
-import org.fcitx.fcitx5.android.data.monica.MonicaBridgeContract
+import dev.monicabridge.api.MonicaBridgeContract
 import org.fcitx.fcitx5.android.data.monica.MonicaBridgeEntrySummary
 import org.fcitx.fcitx5.android.data.monica.MonicaBridgeError
 import org.fcitx.fcitx5.android.data.monica.MonicaBridgeException
@@ -570,6 +570,7 @@ class MonicaSearchActivity : AppCompatActivity() {
                 authHostLaunched = false
                 pendingAfterAuth = null
                 client?.cancelAuthorization()
+                MonicaBridgeSession.clearTokens()
             }
             return
         }

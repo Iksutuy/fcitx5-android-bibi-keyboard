@@ -195,14 +195,15 @@ class MonicaBridgeSigner(
     /**
      * 验证错误响应的两种冻结 canonical 形式与服务端签名。
      *
-     * 完整上下文 + 方法专属回显，或空上下文 + None 回显；其他形态一律拒绝。错误响应只用于
-     * 读取状态码；结果包装字段必须被忽略。
+     * 完整上下文 + 方法专属回显可正常返回（调用方读取 status）；空上下文 + None 回显仅用于
+     * 确认服务端签名有效，随后统一抛 `INVALID_RESPONSE`（`unboundResponse = true`），不得使用
+     * 其中的 status 映射具体错误或清理状态；其他形态一律拒绝。
      *
      * @param request 本方发出的已签名请求（用于匹配完整上下文）。
      * @param params 本方实际传入参数（用于构造回显）。
      * @param envelope 服务端错误信封（status 非 OK）。
      * @param serverPublicKeyDer 服务端身份公钥 SPKI DER。
-     * @throws MonicaBridgeException 过期/上下文/canonical/验签失败时抛出对应错误。
+     * @throws MonicaBridgeException 过期/上下文/canonical/验签失败或空上下文 form-2 时抛出。
      */
     fun verifyErrorResponse(
         request: SignedRequest,
@@ -272,7 +273,8 @@ class MonicaBridgeSigner(
     }
 
     /**
-     * 验证确认握手错误信封（仍必须由服务端签名；接受两种冻结错误形式）。
+     * 验证确认握手错误信封（仍必须由服务端签名；完整上下文可返回，空上下文 form-2 验签后统一
+     * 抛 `INVALID_RESPONSE` + `unboundResponse = true`，不得使用其 status）。
      *
      * @param request 本方握手请求。
      * @param handshakeResponse 本方已校验的服务端握手响应。

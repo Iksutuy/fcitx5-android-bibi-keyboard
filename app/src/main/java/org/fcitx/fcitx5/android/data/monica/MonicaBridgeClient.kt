@@ -522,7 +522,12 @@ class MonicaBridgeClient(
             ?: throw MonicaBridgeException(MonicaBridgeError.INVALID_RESPONSE)
         val envelope = result.envelope ?: throw MonicaBridgeException(MonicaBridgeError.INVALID_RESPONSE)
         val status = MonicaBridgeStatus.fromCode(envelope.status)
-            ?: throw MonicaBridgeException(MonicaBridgeError.INVALID_RESPONSE)
+        if (status == null) {
+            // 未知状态也必须先验签/检查空上下文 form-2；form-2 抛 unbound INVALID_RESPONSE，
+            // 调用方不会按不可信 status 清理状态。
+            currentSigner.verifyErrorResponse(request, params, envelope, serverKey)
+            throw MonicaBridgeException(MonicaBridgeError.INVALID_RESPONSE, envelope.status)
+        }
         if (status != MonicaBridgeStatus.OK) {
             currentSigner.verifyErrorResponse(request, params, envelope, serverKey)
             if (status == MonicaBridgeStatus.EXPIRED || status == MonicaBridgeStatus.AUTH_REQUIRED) {
@@ -592,7 +597,10 @@ class MonicaBridgeClient(
             ?: throw MonicaBridgeException(MonicaBridgeError.INVALID_RESPONSE)
         val envelope = result.envelope ?: throw MonicaBridgeException(MonicaBridgeError.INVALID_RESPONSE)
         val status = MonicaBridgeStatus.fromCode(envelope.status)
-            ?: throw MonicaBridgeException(MonicaBridgeError.INVALID_RESPONSE)
+        if (status == null) {
+            currentSigner.verifyErrorResponse(request, params, envelope, serverKey)
+            throw MonicaBridgeException(MonicaBridgeError.INVALID_RESPONSE, envelope.status)
+        }
         if (status != MonicaBridgeStatus.OK) {
             currentSigner.verifyErrorResponse(request, params, envelope, serverKey)
             if (status == MonicaBridgeStatus.EXPIRED ||
@@ -663,7 +671,10 @@ class MonicaBridgeClient(
         } ?: throw MonicaBridgeException(MonicaBridgeError.INVALID_RESPONSE)
         val envelope = result.envelope ?: throw MonicaBridgeException(MonicaBridgeError.INVALID_RESPONSE)
         val status = MonicaBridgeStatus.fromCode(envelope.status)
-            ?: throw MonicaBridgeException(MonicaBridgeError.INVALID_RESPONSE)
+        if (status == null) {
+            currentSigner.verifyErrorResponse(request, params, envelope, serverKey)
+            throw MonicaBridgeException(MonicaBridgeError.INVALID_RESPONSE, envelope.status)
+        }
         if (status != MonicaBridgeStatus.OK) {
             currentSigner.verifyErrorResponse(request, params, envelope, serverKey)
             handleStatusError(status)
@@ -701,7 +712,10 @@ class MonicaBridgeClient(
         } ?: throw MonicaBridgeException(MonicaBridgeError.INVALID_RESPONSE)
         val envelope = result.envelope ?: throw MonicaBridgeException(MonicaBridgeError.INVALID_RESPONSE)
         val status = MonicaBridgeStatus.fromCode(envelope.status)
-            ?: throw MonicaBridgeException(MonicaBridgeError.INVALID_RESPONSE)
+        if (status == null) {
+            currentSigner.verifyErrorResponse(request, params, envelope, serverKey)
+            throw MonicaBridgeException(MonicaBridgeError.INVALID_RESPONSE, envelope.status)
+        }
         if (status != MonicaBridgeStatus.OK) {
             currentSigner.verifyErrorResponse(request, params, envelope, serverKey)
             handleStatusError(status)
