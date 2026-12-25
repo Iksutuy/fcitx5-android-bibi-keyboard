@@ -46,15 +46,18 @@ sealed interface PhrasePasswordValidation {
  * 空白字符一律拒绝（不 trim，避免“看起来相同”的密码实际不同）。密码只在内存中短暂存在，
  * 由 PhraseVaultManager 在 KDF 后清零调用方字符数组；本对象不保存密码。
  *
- * 失败节流：仅内存记录每个分组的失败次数与冷却截止时间；前 4 次失败不冷却，第 5 次起冷却
- * 30 秒并按失败次数翻倍，封顶 300 秒；成功后清零；锁定/进程重启不保留（进程重启后计数归零，
- * 属于已知残余风险，4 位数字密码的离线暴力风险另见 KDF/验收文档）。
+ * 失败节流：仅内存记录每个分组的失败次数与冷却截止时间；允许 5 次失败（初始剩余 5 次），
+ * 前 4 次失败不冷却，第 5 次失败后开始 30 秒冷却，之后每次失败翻倍，封顶 300 秒；成功后清零；
+ * 冷却期间一律不放行（即使密码正确）；锁定/进程重启不保留（进程重启后计数归零，属于已知残余
+ * 风险，4 位数字密码的离线暴力风险另见 KDF/验收文档）。
  */
 object PhrasePasswordPolicy {
-    /** 触发首次冷却前的最大失败次数。 */
+    /**
+     * 允许的最大失败次数（也就是剩余次数初始值）；第 5 次失败后开始首次冷却。
+     */
     const val MAX_ATTEMPTS_BEFORE_COOLDOWN: Int = 5
 
-    /** 第 5 次失败后的基础冷却时长（毫秒）。 */
+    /** 第 5 次失败后的基础冷却时长（毫秒）；之后每次失败翻倍。 */
     const val BASE_COOLDOWN_MS: Long = 30_000L
 
     /** 单次冷却时长上限（毫秒）。 */
@@ -90,7 +93,8 @@ object PhrasePasswordPolicy {
     /**
      * 计算指定失败次数对应的冷却时长。
      *
-     * 失败次数 < [MAX_ATTEMPTS_BEFORE_COOLDOWN] 返回 0；达到阈值后每次翻倍并封顶 [MAX_COOLDOWN_MS]。
+     * 失败次数 < [MAX_ATTEMPTS_BEFORE_COOLDOWN] 返回 0；达到阈值（第 5 次失败后）返回
+     * [BASE_COOLDOWN_MS]，之后每次翻倍并封顶 [MAX_COOLDOWN_MS]。
      *
      * @param failedAttempts 连续失败次数（>= 0）。
      * @return 冷却时长毫秒，范围 `[0, MAX_COOLDOWN_MS]`。
@@ -103,7 +107,10 @@ object PhrasePasswordPolicy {
     }
 
     /**
-     * 计算在触发冷却前剩余的可尝试次数。
+     * 计算尚未使用的错误尝试次数：`(MAX_ATTEMPTS_BEFORE_COOLDOWN - failedAttempts)` 的下界 0。
+     *
+     * 初始（0 次失败）为 5；4 次失败后为 1（还可失败 1 次）；第 5 次失败后为 0 并进入冷却；
+     * 冷却期间即使密码正确也不放行。
      *
      * @param failedAttempts 连续失败次数（>= 0）。
      * @return 剩余次数，最小为 0；冷却期间为 0。
@@ -125,7 +132,7 @@ data class PhrasePasswordThrottleState(
     /** 当前是否处于冷却中。 */
     val isCoolingDown: Boolean get() = remainingCooldownMs > 0L
 
-    /** 触发冷却前剩余可尝试次数；冷却期间为 0。 */
+    /** 尚未使用的错误尝试次数（初始 5，4 次失败后 1，第 5 次失败后 0 并进入冷却）。 */
     val remainingAttempts: Int get() = PhrasePasswordPolicy.remainingAttempts(failedAttempts)
 }
 

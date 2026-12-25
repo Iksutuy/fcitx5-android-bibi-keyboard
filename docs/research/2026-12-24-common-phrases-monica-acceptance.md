@@ -237,7 +237,7 @@
   - 密码包装：用现有 `PhraseCrypto`（AES-256-GCM）包装 DEK，AAD 独立 domain `phrasedb:v1:group-password:<groupId>:<keyVersion>`；与指纹包装共享 `keyVersion`，修改/清除密码不改 `keyVersion`、不重写指纹包装。密码只以 `CharArray` 传入管理器并在 `finally` 清零；KDF/包装临时字节清零；密码不写 Intent/SharedPreferences/日志/备份。
   - 数据模型：`PhrasePasswordWrap`（密文/nonce/salt/迭代次数，按内容比较、脱敏 `toString`）；`PhraseGroupSecret.passwordWrap`；Room `phrasedb` v1→v2 仅向 `phrase_group` 追加 4 个可空列 `passwordWrappedDek`/`passwordWrapNonce`/`passwordSalt`/`passwordIterations`；迁移为 4 条 `ALTER TABLE ADD COLUMN`，不启用破坏性迁移。`app/schemas/.../2.json` 的 identityHash 由 Room 2.8.5 算法手工计算为 `c1bf52e9fce3292f0f20fb8ca85db73b`（v1 hash `bbfeda...` 已交叉核对）；**该 hash 尚未经本地 Gradle/KSP 构建验证**。
   - 状态机：`NOT_CONFIGURED_EMPTY`（空加密组，可纯密码初始化）/`NOT_CONFIGURED_FINGERPRINT`（已有指纹包装未设密码，只能先指纹解锁后在管理页设置）/`CONFIGURED_FINGERPRINT`（指纹+密码双包装）/`CONFIGURED_PASSWORD_ONLY`（纯密码组，`keyVersion=1`、`wrappedDek=null`、`passwordWrap!=null`）。纯密码组清除备用密码会孤立 DEK，仓库/管理器 fail-closed 拒绝；只有指纹包装仍完整时才允许清除。密码-only 组的指纹路径因 `keyVersion` 非 0 自动 fail-closed；不提供错误密码提示以泄露细节。
-  - 失败节流：按分组、仅内存；前 4 次失败无冷却，第 5 次起 30 秒、每次翻倍、封顶 300 秒；成功后清零；锁定/进程重启不保留（残余风险）。冷却期间不执行 KDF，且不因锁定而重置，避免反复锁定绕过。
+  - 失败节流：按分组、仅内存；允许 5 次失败（`remainingAttempts = (5 - failed).coerceAtLeast(0)`，初始 5、4 次失败后 1、第 5 次失败后 0 并冷却），第 5 次失败后开始 30 秒冷却，之后每次翻倍、封顶 300 秒；成功后清零；锁定/进程重启不保留（残余风险）。冷却期间不执行 KDF、即使密码正确也不放行，且不因锁定而重置，避免反复锁定绕过。
 - UI：
   - 解锁页初始读取密码状态：纯密码组直接显示密码面板；其余显示“选择解锁方式”（主按钮为指纹/锁屏验证，另一按钮为“使用/设置备用密码”）。空组可从解锁页设置并初始化纯密码组；已有指纹包装未设密码时仅显示“请先用指纹或锁屏验证解锁，然后在管理页设置”提示，不在解锁页提供绕过。
   - 密码面板：密码/确认框均 `textPassword` 掩码、`importantForAutofill=no`、`saveEnabled=false`、`freezesText=false`；本地校验格式与两次一致后调用管理器；显示剩余次数与冷却倒计时；密码面板可见时 `onStop`/离屏/返回/销毁清空输入并取消在途任务；成功走统一成功路径，不写 Intent。

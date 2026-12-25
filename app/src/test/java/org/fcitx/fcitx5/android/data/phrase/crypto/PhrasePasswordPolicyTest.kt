@@ -62,7 +62,7 @@ class PhrasePasswordPolicyTest {
         assertInvalid(PhrasePasswordError.CONTAINS_WHITESPACE, "    ")
     }
 
-    /** 未到阈值前不冷却；第 5 次失败开始冷却 30 秒，之后每次失败翻倍并封顶 300 秒。 */
+    /** 允许 5 次失败；前 4 次失败不冷却，第 5 次失败后开始冷却 30 秒，之后每次失败翻倍并封顶 300 秒。 */
     @Test
     fun cooldownStartsAtFiveFailuresAndIsCapped() {
         assertEquals(0L, PhrasePasswordPolicy.cooldownMsForFailures(0))
@@ -73,9 +73,10 @@ class PhrasePasswordPolicyTest {
         assertEquals(240_000L, PhrasePasswordPolicy.cooldownMsForFailures(8))
         assertEquals(300_000L, PhrasePasswordPolicy.cooldownMsForFailures(9))
         assertEquals(300_000L, PhrasePasswordPolicy.cooldownMsForFailures(20))
-        assertEquals(4, PhrasePasswordPolicy.remainingAttempts(0))
-        assertEquals(1, PhrasePasswordPolicy.remainingAttempts(3))
-        assertEquals(0, PhrasePasswordPolicy.remainingAttempts(4))
+        assertEquals(5, PhrasePasswordPolicy.remainingAttempts(0))
+        assertEquals(2, PhrasePasswordPolicy.remainingAttempts(3))
+        assertEquals(1, PhrasePasswordPolicy.remainingAttempts(4))
+        assertEquals(0, PhrasePasswordPolicy.remainingAttempts(5))
         assertEquals(0, PhrasePasswordPolicy.remainingAttempts(9))
     }
 
@@ -91,7 +92,7 @@ class PhrasePasswordPolicyTest {
             val state = throttle.recordFailure(1L)
             assertEquals(index + 1, state.failedAttempts)
             assertEquals(0L, state.remainingCooldownMs)
-            assertEquals(4 - (index + 1), state.remainingAttempts)
+            assertEquals(5 - (index + 1), state.remainingAttempts)
         }
         val fifth = throttle.recordFailure(1L)
         assertEquals(5, fifth.failedAttempts)

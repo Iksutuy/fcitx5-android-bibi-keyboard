@@ -1233,7 +1233,7 @@ class PhraseVaultManagerTest {
             val state = manager.passwordThrottleState(1L)
             assertEquals(index + 1, state.failedAttempts)
             assertEquals(0L, state.remainingCooldownMs)
-            assertEquals(3 - index, state.remainingAttempts)
+            assertEquals(4 - index, state.remainingAttempts)
             assertFalse(manager.isUnlocked(1L))
         }
         unlockWithPasswordExpecting(PhraseVaultError.WRONG_PASSWORD, "0000")
