@@ -8,6 +8,16 @@ commits and stored under `docs/releases/`.
 
 ## [Unreleased]
 
+## [0.4.8] - 2026-12-25
+
+### Fixed / 修复
+- retry OEM keystore key generation without biometric invalidation ([9d73a91](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/commit/9d73a914af620220ff6a86e28f21a16faf3f0463))
+  - 中文：修复小米/HyperOS 等 OEM Keymaster 拒绝生物识别失效标志导致加密分组指纹解锁报“加密密钥不可用”的问题；API 24+ 对 ProviderException 降级重试一次，API 23 不重试，二次失败仍 fail-closed；补 JVM 测试并记录安全残余。
+
+### Documentation / 文档
+- mark v0.4.7 released and sync acceptance ([d9a34e6](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/commit/d9a34e62dd01b398b7a051b437aa62d0c775dab7))
+  - 中文：文档更新：标记 v0.4.7 已发布并同步验收记录与 Monica fork 预发布状态。
+
 ## [0.4.7] - 2026-12-25
 
 ### Added / 新增
