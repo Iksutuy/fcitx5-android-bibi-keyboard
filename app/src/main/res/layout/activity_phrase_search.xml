@@ -49,6 +49,14 @@
     </LinearLayout>
 
     <Button
+        android:id="@+id/monica_button"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/phrase_item_spacing"
+        android:text="@string/monica_search_entry"
+        android:visibility="gone" />
+
+    <Button
         android:id="@+id/unlock_button"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"

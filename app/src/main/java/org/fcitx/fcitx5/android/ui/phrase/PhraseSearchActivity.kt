@@ -30,6 +30,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.fcitx.fcitx5.android.R
+import org.fcitx.fcitx5.android.data.monica.MonicaBridgeIntegration
 import org.fcitx.fcitx5.android.data.phrase.PhraseGroup
 import org.fcitx.fcitx5.android.data.phrase.PhraseRepository
 import org.fcitx.fcitx5.android.data.phrase.crypto.PhraseVaultManager
@@ -128,6 +129,27 @@ class PhraseSearchActivity : AppCompatActivity() {
             onUnlockResult(result.resultCode)
         }
 
+    /**
+     * Monica 搜索页结果回调：仅当 Monica 已验签并完成待填充交接（RESULT_OK）时结束本页，
+     * 让 IME 直接消费进程内 pending secret；取消/失败则停留本页继续原有搜索。
+     */
+    private val monicaLauncher: ActivityResultLauncher<Intent> =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode == Activity.RESULT_OK) {
+                searchJob?.cancel()
+                searchJob = null
+                searchGeneration += 1
+                stopLockWatch()
+                clearResults()
+                binding.searchInput.setText("")
+                hideStatus()
+                setResult(Activity.RESULT_OK)
+                finish()
+            } else {
+                refreshMonicaButton()
+            }
+        }
+
     /** 搜索结果适配器；只读当前内存结果，清空时立即释放明文摘要。 */
     private val resultAdapter = ResultAdapter()
 
@@ -176,14 +198,17 @@ class PhraseSearchActivity : AppCompatActivity() {
         }
         binding.unlockButton.setOnClickListener { launchUnlock() }
         binding.unlockButton.visibility = View.GONE
+        binding.monicaButton.setOnClickListener { launchMonicaSearch() }
+        binding.monicaButton.visibility = View.GONE
 
         lifecycleScope.launch { initialize() }
     }
 
-    /** 进入前台：启用输入触发的搜索。 */
+    /** 进入前台：启用输入触发的搜索，并异步刷新 Monica 来源入口可见性。 */
     override fun onStart() {
         super.onStart()
         screenActive = true
+        refreshMonicaButton()
     }
 
     /**
@@ -412,6 +437,24 @@ class PhraseSearchActivity : AppCompatActivity() {
     private fun launchUnlock() {
         val target = unlockGroupId ?: return
         unlockLauncher.launch(PhraseActivityContract.unlockIntent(this, target, source))
+    }
+
+    /** 异步刷新 Monica 来源入口：仅在本地开关开启且信任预检通过时显示。 */
+    private fun refreshMonicaButton() {
+        val appContext = applicationContext
+        lifecycleScope.launch {
+            val available = withContext(Dispatchers.IO) {
+                MonicaBridgeIntegration.isSourceAvailable(appContext)
+            }
+            if (isFinishing || isDestroyed) return@launch
+            binding.monicaButton.visibility = if (available) View.VISIBLE else View.GONE
+        }
+    }
+
+    /** 打开 Monica 密码搜索页（不传任何 extras）；结果由 [monicaLauncher] 处理。 */
+    private fun launchMonicaSearch() {
+        if (loading || isFinishing || isDestroyed) return
+        monicaLauncher.launch(Intent(this, MonicaSearchActivity::class.java))
     }
 
     /**

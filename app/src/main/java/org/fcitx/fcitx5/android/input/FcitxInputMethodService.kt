@@ -66,6 +66,7 @@ import org.fcitx.fcitx5.android.core.SubtypeManager
 import org.fcitx.fcitx5.android.daemon.FcitxConnection
 import org.fcitx.fcitx5.android.daemon.FcitxDaemon
 import org.fcitx.fcitx5.android.data.InputFeedbacks
+import org.fcitx.fcitx5.android.data.monica.MonicaBridgeSession
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.data.prefs.ManagedPreference
 import org.fcitx.fcitx5.android.data.prefs.ManagedPreferenceProvider
@@ -82,6 +83,7 @@ import org.fcitx.fcitx5.android.input.phrase.PhraseFillRequest
 import org.fcitx.fcitx5.android.input.phrase.PhraseFillTakeResult
 import org.fcitx.fcitx5.android.input.phrase.PhraseKeyboardHideAction
 import org.fcitx.fcitx5.android.input.phrase.PhraseKeyboardHidePolicy
+import org.fcitx.fcitx5.android.input.phrase.PhraseLockReason
 import org.fcitx.fcitx5.android.input.phrase.PhraseSessionController
 import org.fcitx.fcitx5.android.input.phrase.PhraseTarget
 import org.fcitx.fcitx5.android.input.phrase.PhraseTargetVerifier
@@ -196,6 +198,18 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             vault = phraseVaultSession,
             currentTarget = { currentPhraseTarget() },
             uiState = phraseUiStateHooks,
+            onSecretsInvalidated = { reason ->
+                if (reason == PhraseLockReason.SCREEN_OFF ||
+                    reason == PhraseLockReason.DEVICE_LOCKED ||
+                    reason == PhraseLockReason.SERVICE_DESTROYED
+                ) {
+                    MonicaBridgeSession.clearAll()
+                } else {
+                    // 外部 Monica 授权页短暂置前台（APP_BACKGROUNDED/APP_SWITCHED 等）时保留握手与
+                    // 一次性 authToken；锁屏/熄屏/服务销毁走上面的强制清理。
+                    MonicaBridgeSession.clearForExternalActivityLock()
+                }
+            },
         )
     }
 

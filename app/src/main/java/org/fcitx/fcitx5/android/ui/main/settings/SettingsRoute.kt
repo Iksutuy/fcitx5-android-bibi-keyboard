@@ -84,6 +84,9 @@ sealed class SettingsRoute : Parcelable {
     data object Plugin : SettingsRoute()
 
     @Serializable
+    data object MonicaBridge : SettingsRoute()
+
+    @Serializable
     data object Advanced : SettingsRoute()
 
     @Serializable
@@ -221,6 +224,9 @@ sealed class SettingsRoute : Parcelable {
             }
             fragment<PluginFragment, Plugin> {
                 label = ctx.getString(R.string.plugins)
+            }
+            fragment<MonicaBridgeSettingsFragment, MonicaBridge> {
+                label = ctx.getString(R.string.monica_bridge_settings_title)
             }
             fragment<AdvancedSettingsFragment, Advanced> {
                 label = ctx.getString(R.string.advanced)

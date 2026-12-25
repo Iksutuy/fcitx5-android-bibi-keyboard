@@ -9,12 +9,26 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+// Monica 密码桥：release 构建必须显式提供受信任 Monica fork 的签名证书 SHA-256（64 位十六进制，
+// 可带冒号/空格）；未配置时注入空串，MonicaBridgeTrust 在 release 构建下 fail-closed。
+// debug 构建固定只信任已知调试证书，不读取此值（见 MonicaBridgeTrustConfig）。
+val monicaBridgeReleaseCertSha256: String =
+    (providers.gradleProperty("monicaBridgeReleaseCertSha256").orNull
+        ?: providers.environmentVariable("MONICA_BRIDGE_RELEASE_CERT_SHA256").orNull
+        ?: "").trim()
+
 android {
     namespace = "org.fcitx.fcitx5.android"
 
     defaultConfig {
         applicationId = "org.fcitx.fcitx5.android"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Monica 密码桥 release 信任 pin；空值表示当前构建未配置，客户端 fail-closed。
+        buildConfigField(
+            "String",
+            "MONICA_BRIDGE_RELEASE_CERT_SHA256",
+            "\"${monicaBridgeReleaseCertSha256.replace("\\", "\\\\").replace("\"", "\\\"")}\""
+        )
 
         @Suppress("UnstableApiUsage")
         externalNativeBuild {
@@ -30,6 +44,16 @@ android {
                     "androidnotification"
                 )
             }
+        }
+    }
+
+    sourceSets {
+        // MIT 许可的 monica-bridge-api 协议模块通过 git submodule 固定在 8caa6f4，作为固定源码依赖
+        // 编译进 app；不复制/修改协议仓库，子模块始终是唯一来源。AIDL 与 Kotlin 契约必须分别加入
+        // aidl/kotlin 源集（AGP 的 Kotlin 源集不会自动继承 java 源集）。
+        getByName("main") {
+            kotlin.srcDir("$rootDir/libs/monica-bridge-api/src/main/java")
+            aidl.srcDir("$rootDir/libs/monica-bridge-api/src/main/aidl")
         }
     }
 

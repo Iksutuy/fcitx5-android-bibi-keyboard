@@ -19,6 +19,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.fcitx.fcitx5.android.R
+import org.fcitx.fcitx5.android.data.monica.MonicaBridgeSession
 import org.fcitx.fcitx5.android.data.phrase.PhraseEntry
 import org.fcitx.fcitx5.android.data.phrase.PhraseGroup
 import org.fcitx.fcitx5.android.data.phrase.PhraseRepository
@@ -168,11 +169,15 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
             }
         }
         // 搜索/管理 Activity 返回的选中条目：只在确有恢复请求时消费；否则清掉旧选择。
-        val selectionPending = PhraseUiController.peekSelection() != null
+        // Task 9：Monica 密码交接也可能只留下进程内 pending secret（restore 非空、无本地选中）。
+        val monicaPending = MonicaBridgeSession.hasPendingSecret()
+        val selectionPending = PhraseUiController.peekSelection() != null || monicaPending
         if (restore == null || !selectionPending) {
             if (restore == null && selectionPending) {
                 PhraseUiController.clearSelection()
                 sessionController.clearPendingFill()
+                // 无恢复请求但存在旧选择/旧 Monica 交接：全部丢弃，避免旧密码被误填。
+                MonicaBridgeSession.clearAll()
             }
             sessionController.onRestoreCompleted()
             restoredSelectionHandled = true
@@ -234,6 +239,7 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
             // 再恢复，清掉选择/pending，避免迟到请求残留。
             PhraseUiController.clearSelection()
             service.phraseSessionController.clearPendingFill()
+            MonicaBridgeSession.clearAll()
             service.phraseSessionController.onRestoreCompleted()
         }
         snackbarInstance?.dismiss()
@@ -321,9 +327,61 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         }
         PhraseUiController.clearSelection()
         sessionController.clearPendingFill()
+        MonicaBridgeSession.clearAll()
         sessionController.onRestoreCompleted()
         adapter.submitEntries(emptyList())
         render()
+    }
+
+    /**
+     * 处理 Monica 搜索页交接的待填充密码（Task 9）。
+     *
+     * 只消费已验签并由 [MonicaBridgeSession] 一次性保存的 pending secret；绑定启动前记录的宿主
+     * 目标并做同样的强目标/显式确认判定。成功后立即清除所有 Monica token/待填充状态，只把
+     * 本地参数传给 [FcitxInputMethodService.commitPhrase]/[confirmFill]；失败/取消绝不提交。
+     * 不读取剪贴板、不写日志/Intent。
+     */
+    private fun handleMonicaPendingFill() {
+        restoredSelectionHandled = true
+        val pending = MonicaBridgeSession.consumePendingSecret()
+        if (pending == null) {
+            MonicaBridgeSession.clearAll()
+            PhraseUiController.clearRestore()
+            sessionController.onRestoreCompleted()
+            return
+        }
+        // 密码已进入本地调用栈；立即清除进程内所有 token/pending，缩短敏感窗口。
+        MonicaBridgeSession.clearAll()
+        selectionJob?.cancel()
+        selectionJob = service.lifecycleScope.launch {
+            // 外部 Monica 授权页会使本应用短暂进入后台，会话控制器可能已清掉启动前记录的宿主目标；
+            // 此时回退到当前输入目标（仍走同样的强目标/显式确认校验），避免授权返回后无法填充。
+            val request = sessionController.offerRestoredSelection(PhraseFillKind.SECRET)
+                ?: sessionController.offerFill(PhraseFillKind.SECRET)
+            if (request == null) {
+                PhraseUiController.clearRestore()
+                sessionController.onRestoreCompleted()
+                showFocusInputHint()
+                return@launch
+            }
+            if (sessionController.evaluate(request) == PhraseTargetVerdict.REJECTED) {
+                sessionController.clearPendingFill()
+                PhraseUiController.clearRestore()
+                sessionController.onRestoreCompleted()
+                showSnackbar(R.string.phrase_fill_failed, Snackbar.LENGTH_SHORT)
+                return@launch
+            }
+            sessionController.onRestoreCompleted()
+            if (service.commitPhrase(pending.secret, request)) return@launch
+            if (sessionController.evaluate(request) == PhraseTargetVerdict.CONFIRMATION_REQUIRED) {
+                confirmFill(pending.title, pending.secret, request)
+            } else {
+                sessionController.clearPendingFill()
+                PhraseUiController.clearRestore()
+                sessionController.onRestoreCompleted()
+                showSnackbar(R.string.phrase_fill_failed, Snackbar.LENGTH_SHORT)
+            }
+        }
     }
 
     /**
@@ -337,8 +395,17 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
     private fun maybeConsumeRestoredSelection() {
         if (restoredSelectionHandled) return
         val selection = PhraseUiController.peekSelection()
+        val monicaPending = MonicaBridgeSession.hasPendingSecret()
+        if (monicaPending && selection != null) {
+            // 本地常用语选中优先；丢弃 Monica 交接，避免两个来源同时被填充。
+            MonicaBridgeSession.clearAll()
+        }
         if (selection == null) {
-            restoredSelectionHandled = true
+            if (monicaPending) {
+                handleMonicaPendingFill()
+            } else {
+                restoredSelectionHandled = true
+            }
             return
         }
         val manager = vaultManager ?: return
@@ -548,6 +615,7 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         lockWatchJob = null
         selectionJob?.cancel()
         selectionJob = null
+        MonicaBridgeSession.clearAll()
         entries = emptyList()
         panelError = null
         dismissActiveDialog()
@@ -622,19 +690,33 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
      * @param request 当前待确认的一次性请求。
      */
     private fun confirmFill(entry: PhraseEntry, request: PhraseFillRequest) {
+        confirmFill(entry.title, entry.content, request)
+    }
+
+    /**
+     * 对弱目标 secret 弹出显式确认对话框（显示条目标题与目标应用）。
+     *
+     * 仅展示标题与目标应用（包名/应用名），不展示内容；确认后以 confirmed=true 消费一次性请求并
+     * 提交，取消或对话框被锁定/卸载关闭时清理 pending。
+     *
+     * @param title 条目标题（用于用户确认）。
+     * @param content 待填充明文（只在本地调用栈/一次性请求中使用）。
+     * @param request 当前待确认的一次性请求。
+     */
+    private fun confirmFill(title: String, content: String, request: PhraseFillRequest) {
         val targetApp = targetAppLabel(request.target.packageName)
         val dialog = AlertDialog.Builder(snackbarCtx)
             .setTitle(R.string.phrase_fill_confirm_title)
             .setMessage(
                 snackbarCtx.getString(
                     R.string.phrase_fill_confirm_message,
-                    entry.title,
+                    title,
                     targetApp,
                 )
             )
             .setPositiveButton(R.string.phrase_fill_confirm_action) { _, _ ->
                 activeDialog = null
-                if (!service.commitPhrase(entry.content, request, confirmed = true)) {
+                if (!service.commitPhrase(content, request, confirmed = true)) {
                     sessionController.clearPendingFill()
                     showSnackbar(R.string.phrase_fill_failed, Snackbar.LENGTH_SHORT)
                 }

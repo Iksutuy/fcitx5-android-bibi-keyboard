@@ -34,6 +34,8 @@
         <!-- 显式声明目标包可见性 -->
         <package android:name="com.brycewg.asrkb" />
         <package android:name="com.brycewg.asrkb.pro" />
+        <!-- Monica 密码桥：仅声明已知 fork 包，用于读取包证书/服务与授权页可见性 -->
+        <package android:name="takagi.ru.monica" />
     </queries>
 
     <permission
@@ -153,6 +155,24 @@
             android:excludeFromRecents="true"
             android:label="@string/phrase_search_title"
             android:windowSoftInputMode="stateVisible|adjustResize" />
+
+        <!-- Monica 密码桥：只展示条目元数据/选择交接，均不导出、不进入最近任务、不恢复查询状态 -->
+        <activity
+            android:name=".ui.phrase.MonicaSearchActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:label="@string/monica_search_title"
+            android:windowSoftInputMode="stateVisible|adjustResize" />
+
+        <!-- 透明授权中转：不展示界面，仅把一次性 authToken 交给 Monica 导出授权页 -->
+        <activity
+            android:name=".ui.phrase.MonicaBridgeAuthHostActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:label="@string/monica_bridge_auth_host_label"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <!-- 解锁页：透明主题、不 showWhenLocked、不进入最近任务；使用 FragmentActivity + BiometricPrompt -->
         <activity

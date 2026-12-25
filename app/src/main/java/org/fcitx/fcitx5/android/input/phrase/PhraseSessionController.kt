@@ -127,6 +127,8 @@ interface PhraseUiStateHooks {
  * @param restoreWindowEnabled 自动恢复面板开关；生产默认取
  * [PhraseInputViewRestorePolicy.PHRASE_INPUT_VIEW_RESTORE_ENABLED]（Task 0 spike 前为 false）。
  * 仅测试注入 true 以覆盖未来启用后的恢复顺序；生产服务不得显式传 true。
+ * @param onSecretsInvalidated 敏感状态失效钩子（Task 9：清理进程内 Monica token/session/pending）；
+ * 参数为触发锁定的原因，null 表示启动内部 Activity 前。默认空实现以保持旧测试/调用方兼容。
  */
 class PhraseSessionController(
     private val clock: () -> Long,
@@ -136,6 +138,7 @@ class PhraseSessionController(
     private val uiState: PhraseUiStateHooks,
     private val restoreWindowEnabled: Boolean =
         PhraseInputViewRestorePolicy.PHRASE_INPUT_VIEW_RESTORE_ENABLED,
+    private val onSecretsInvalidated: (PhraseLockReason?) -> Unit = { _ -> },
 ) {
     companion object {
         /**
@@ -260,6 +263,7 @@ class PhraseSessionController(
             pendingHostTargetReturned = false
         }
         pendingFill.clear()
+        onSecretsInvalidated(null)
     }
 
     /**
@@ -599,6 +603,7 @@ class PhraseSessionController(
         if (!vaultLocked) {
             vault.lockAll()
         }
+        onSecretsInvalidated(reason)
         val listeners = synchronized(stateLock) { lockListeners.values.toList() }
         listeners.forEach { it(reason) }
     }
