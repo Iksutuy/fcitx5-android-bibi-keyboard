@@ -5,13 +5,18 @@
 package org.fcitx.fcitx5.android.input.phrase
 
 import android.content.Context
+import android.view.Gravity
 import android.widget.ViewAnimator
 import androidx.recyclerview.widget.LinearLayoutManager
+import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.theme.Theme
 import org.fcitx.fcitx5.android.data.theme.ThemeManager
+import org.fcitx.fcitx5.android.input.bar.ui.ToolButton
+import splitties.dimensions.dp
 import splitties.views.backgroundColor
 import splitties.views.dsl.core.Ui
 import splitties.views.dsl.core.add
+import splitties.views.dsl.core.horizontalLayout
 import splitties.views.dsl.core.lParams
 import splitties.views.dsl.core.matchParent
 import splitties.views.dsl.core.verticalLayout
@@ -49,6 +54,62 @@ class PhraseUi(override val ctx: Context, private val theme: Theme) : Ui {
 
         /** 主体切换器中错误页下标。 */
         private const val PAGE_ERROR = 3
+
+        /** 标题栏扩展工具按钮边长（dp）；与剪贴板删除按钮保持一致。 */
+        private const val EXTENSION_BUTTON_SIZE_DP = 40
+    }
+
+    /** 管理入口按钮：打开 `PhraseManageActivity`。 */
+    private val manageButton = ToolButton(ctx, R.drawable.ic_baseline_settings_24, theme).apply {
+        contentDescription = ctx.getString(R.string.phrase_manage)
+    }
+
+    /** 搜索入口按钮：打开 `PhraseSearchActivity`（默认当前分组）。 */
+    private val searchButton = ToolButton(ctx, R.drawable.ic_baseline_search_24, theme).apply {
+        contentDescription = ctx.getString(R.string.phrase_search)
+    }
+
+    /** 新增入口按钮：打开 `PhraseEditActivity`。 */
+    private val addButton = ToolButton(ctx, R.drawable.ic_baseline_plus_24, theme).apply {
+        contentDescription = ctx.getString(R.string.phrase_add)
+    }
+
+    /**
+     * 标题栏扩展工具区：管理、搜索、新增；`+` 保持在最右侧。
+     *
+     * 所有按钮均由 `PhraseWindow` 注入真实点击回调并设置 `contentDescription`，不放置无响应按钮。
+     */
+    val extension = horizontalLayout {
+        gravity = Gravity.CENTER_VERTICAL or Gravity.END
+        add(manageButton, lParams(dp(EXTENSION_BUTTON_SIZE_DP), dp(EXTENSION_BUTTON_SIZE_DP)))
+        add(searchButton, lParams(dp(EXTENSION_BUTTON_SIZE_DP), dp(EXTENSION_BUTTON_SIZE_DP)))
+        add(addButton, lParams(dp(EXTENSION_BUTTON_SIZE_DP), dp(EXTENSION_BUTTON_SIZE_DP)))
+    }
+
+    /**
+     * 设置标题栏扩展按钮的点击监听（全部真实接线）。
+     *
+     * @param onManage 点击管理按钮打开管理页。
+     * @param onSearch 点击搜索按钮打开搜索页。
+     * @param onAdd 点击新增按钮打开编辑页。
+     */
+    fun setOnExtensionClickListeners(
+        onManage: () -> Unit,
+        onSearch: () -> Unit,
+        onAdd: () -> Unit,
+    ) {
+        manageButton.setOnClickListener { onManage() }
+        searchButton.setOnClickListener { onSearch() }
+        addButton.setOnClickListener { onAdd() }
+    }
+
+    /**
+     * 设置锁定态“解锁”按钮的点击监听。
+     *
+     * @param listener 点击回调；由 `PhraseWindow` 拉起 `PhraseUnlockActivity`。
+     */
+    fun setOnUnlockClickListener(listener: () -> Unit) {
+        lockedUi.setOnUnlockClickListener(listener)
     }
 
     /** 顶部横向分组 tab 条。 */

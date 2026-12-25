@@ -131,6 +131,39 @@
             android:theme="@style/Theme.DialogTheme"
             android:windowSoftInputMode="stateAlwaysVisible|adjustPan" />
 
+        <!-- 常用语：显示/编辑/搜索解密内容的 Activity 均不进入最近任务，运行时设置 FLAG_SECURE -->
+        <activity
+            android:name=".ui.phrase.PhraseEditActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:label="@string/phrase_edit_title"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".ui.phrase.PhraseManageActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:label="@string/phrase_manage_title" />
+
+        <activity
+            android:name=".ui.phrase.PhraseSearchActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:label="@string/phrase_search_title"
+            android:windowSoftInputMode="stateVisible|adjustResize" />
+
+        <!-- 解锁页：透明主题、不 showWhenLocked、不进入最近任务；使用 FragmentActivity + BiometricPrompt -->
+        <activity
+            android:name=".ui.phrase.PhraseUnlockActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:label="@string/phrase_unlock_title"
+            android:theme="@style/Theme.PhraseUnlock"
+            android:windowSoftInputMode="stateAlwaysHidden" />
+
         <activity 
             android:name=".link.MicPermissionActivity"
             android:exported="false"

@@ -4,7 +4,9 @@
  */
 package org.fcitx.fcitx5.android.input.phrase
 
+import android.content.Intent
 import android.view.View
+import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.snackbar.Snackbar
 import kotlinx.coroutines.CancellationException
@@ -26,6 +28,10 @@ import org.fcitx.fcitx5.android.input.FcitxInputMethodService
 import org.fcitx.fcitx5.android.input.dependency.inputMethodService
 import org.fcitx.fcitx5.android.input.dependency.theme
 import org.fcitx.fcitx5.android.input.wm.InputWindow
+import org.fcitx.fcitx5.android.ui.phrase.PhraseActivityContract
+import org.fcitx.fcitx5.android.ui.phrase.PhraseActivitySource
+import org.fcitx.fcitx5.android.ui.phrase.PhraseUiController
+import org.fcitx.fcitx5.android.ui.phrase.PhraseUnlockMessages
 import splitties.views.dsl.core.withTheme
 import timber.log.Timber
 
@@ -40,14 +46,16 @@ import timber.log.Timber
  * - 点击条目经 [onFill] 调用 [FcitxInputMethodService.commitPhrase]；返回 false 时提示
  *   “请先聚焦输入框”；不写剪贴板；
  * - 加密组条目点击前重新校验解锁会话并 `touch` 续期，过期则回到锁定态，绝不提交残留明文；
- * - 面板关闭（[onDetached]）时调用 `cancelUnlock()`/`lockAll()` 立即锁定加密分组并清空明文引用。
- *
- * Task 3 不提供搜索/新增按钮与解锁入口：这些 Activity 入口在 Task 4 接入。届时可通过
- * [selectGroup] / [refresh] 恢复分组并刷新，通过 `PhraseUi` 扩展栏增加已接线的按钮，
- * 不放置无响应占位。
+ * - 面板关闭（[onDetached]）时调用 `cancelUnlock()`/`lockAll()` 立即锁定加密分组并清空明文引用；
+ * - Task 4 接线：标题栏扩展提供管理/搜索/新增入口（`PhraseManageActivity`/`PhraseSearchActivity`/
+ *   `PhraseEditActivity`），锁定分组 tab 与锁定态解锁按钮拉起 `PhraseUnlockActivity`，条目长按
+ *   提供编辑/删除（删除需确认）；所有 Activity 启动前登记 `PhraseUiController` 待恢复分组；
+ * - 旧窗口 detach 与 Activity 流程协调：Activity 运行中或仍有待恢复请求时跳过面板 detach 的
+ *   `cancelUnlock()/lockAll()`，避免取消进行中的 pending handle 或清掉刚解锁的会话；返回后面板
+ *   消费待恢复分组，正常关闭面板仍会锁定。后台/锁屏/超时的全局锁定由 Task 5 会话控制器补齐。
  *
  * 线程：UI 与状态字段只在主线程读写；仓库/解密在 IO 调度器执行，结果回到主线程渲染。
- * 安全：不记录条目内容/标题/密文/密钥；窗口销毁时取消协程并清空条目引用。
+ * 安全：不记录条目内容/标题/密文/密钥；不把标题/内容放入 Intent；窗口销毁时取消协程并清空条目引用。
  */
 class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
 
@@ -65,15 +73,28 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
     private var snackbarInstance: Snackbar? = null
 
     private val adapter by lazy {
-        PhraseAdapter(theme) { entry -> onFill(entry) }
+        PhraseAdapter(
+            theme = theme,
+            onEntryClick = { entry -> onFill(entry) },
+            onEntryLongClick = { entry -> onEntryLongPress(entry) },
+        )
     }
 
     private val ui by lazy {
         PhraseUi(context, theme).apply {
             entryList.adapter = this@PhraseWindow.adapter
-            groupTabs.setOnGroupClickListener { group -> selectGroup(group.id) }
+            groupTabs.setOnGroupClickListener { group -> onGroupTabClicked(group) }
+            setOnExtensionClickListeners(
+                onManage = { launchManage() },
+                onSearch = { launchSearch() },
+                onAdd = { launchEdit() },
+            )
+            setOnUnlockClickListener { onUnlockRequested() }
         }
     }
+
+    /** 当前显示在 IME 窗口上的对话框（条目长按菜单/删除确认）；卸载时关闭，避免泄漏明文标题。 */
+    private var activeDialog: AlertDialog? = null
 
     private var repository: PhraseRepository? = null
     private var vaultManager: PhraseVaultManager? = null
@@ -98,12 +119,40 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
     override fun onCreateView(): View = ui.root
 
     /**
+     * 标题栏扩展：管理、搜索、新增三个真实按钮（`+` 在最右侧）。
+     *
+     * 按钮点击由 [PhraseUi.setOnExtensionClickListeners] 注入：分别拉起 `PhraseManageActivity`、
+     * `PhraseSearchActivity`、`PhraseEditActivity`，启动前登记待恢复分组。
+     */
+    override fun onCreateBarExtension(): View = ui.extension
+
+    /**
      * 窗口挂载后开始加载分组。
      *
      * 每次挂载使用新的窗口实例；旧窗口的 [onDetached] 已取消其协程，不会与本窗口并发渲染。
      */
     override fun onAttached() {
         adapter.submitEntries(emptyList())
+        // Activity 返回后的恢复请求：只含分组 id/来源，选中对应分组并刷新；无请求时沿用进程内选中组。
+        val restore = PhraseUiController.consumeRestore()
+        val restoredGroupId = restore?.groupId
+        if (restoredGroupId != null) {
+            selectedGroupId = restoredGroupId
+            PhraseUiController.selectGroup(restoredGroupId)
+        } else {
+            PhraseUiController.selectedGroupId()?.let { selectedGroupId = it }
+        }
+        // 解锁失败提示：只在本次确有待恢复请求（Activity 返回路径）且分组匹配时展示，过期错误直接丢弃。
+        val unlockError = PhraseUiController.consumeUnlockError()
+        if (unlockError != null && restore != null) {
+            val targetGroupId = restoredGroupId ?: selectedGroupId
+            if (targetGroupId == null || unlockError.groupId == targetGroupId) {
+                showSnackbar(
+                    PhraseUnlockMessages.stringRes(PhraseUnlockMessages.fromVaultError(unlockError.error)),
+                    Snackbar.LENGTH_LONG,
+                )
+            }
+        }
         startLoading()
     }
 
@@ -114,6 +163,12 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
      * [PhraseVaultManager.cancelUnlock] 丢弃进行中的解锁 Cipher 与 pending handle，并调用
      * [PhraseVaultManager.lockAll] 丢弃全部 DEK 会话。键盘隐藏、锁屏、屏幕关闭、切换应用等
      * 全局生命周期事件以及进程内 `PendingPhraseFill` 等待填充状态仍由 Task 5 的会话控制器补充。
+     *
+     * Activity 流程保护：Task 4 从面板启动 Activity 时，旧窗口会在 IME 隐藏时 detach；若此时
+     * 直接 `cancelUnlock()/lockAll()`，会取消 `PhraseUnlockActivity` 刚准备的 pending handle，或
+     * 在解锁成功后立刻清掉会话。因此当 `PhraseUiController` 报告有 Activity 流程运行中或仍有
+     * 待恢复请求（启动前登记、返回面板消费）时跳过这两步；面板正常关闭（无流程/无待恢复）仍立即
+     * 锁定。Activity 自身 `onStop` 清空展示内容，后台/锁屏锁定由 Task 5 会话控制器负责。
      */
     override fun onDetached() {
         groupsJob?.cancel()
@@ -128,10 +183,16 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         entries = emptyList()
         vaultLocked = false
         panelError = null
+        activeDialog?.dismiss()
+        activeDialog = null
         adapter.submitEntries(emptyList())
-        vaultManager?.let { manager ->
-            manager.cancelUnlock()
-            manager.lockAll()
+        val internalFlowActive = PhraseUiController.isActivityFlowActive() ||
+            PhraseUiController.peekRestore() != null
+        if (!internalFlowActive) {
+            vaultManager?.let { manager ->
+                manager.cancelUnlock()
+                manager.lockAll()
+            }
         }
         snackbarInstance?.dismiss()
         snackbarInstance = null
@@ -157,6 +218,7 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
      */
     fun selectGroup(groupId: Long) {
         selectedGroupId = groupId
+        PhraseUiController.selectGroup(groupId)
         refresh()
     }
 
@@ -364,14 +426,216 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         showFocusInputHint()
     }
 
+    /**
+     * 分组 tab 点击处理：先选中并刷新；未解锁的固定加密组同时拉起解锁页。
+     *
+     * 已解锁加密组与普通组只切换分组；锁定组先展示锁定态再拉起 `PhraseUnlockActivity`，
+     * 启动前登记待恢复分组，返回后面板重新选中该组并刷新。
+     *
+     * @param group 被点击的分组。
+     */
+    private fun onGroupTabClicked(group: PhraseGroup) {
+        selectGroup(group.id)
+        val manager = vaultManager ?: return
+        if (group.encrypted && !manager.isUnlocked(group.id)) {
+            launchUnlock(group.id)
+        }
+    }
+
+    /** 锁定态“解锁”按钮：对当前选中的加密分组发起解锁；分组不匹配时仅刷新。 */
+    private fun onUnlockRequested() {
+        val group = currentSnapshot().selectedGroup ?: return
+        if (!group.encrypted) return
+        if (vaultManager?.isUnlocked(group.id) == true) {
+            refresh()
+            return
+        }
+        launchUnlock(group.id)
+    }
+
+    /**
+     * 拉起解锁页并登记待恢复分组。
+     *
+     * 从 Service 上下文启动 Activity，必须携带 `FLAG_ACTIVITY_NEW_TASK`；不传任何明文/密钥。
+     *
+     * @param groupId 目标加密分组 id。
+     */
+    private fun launchUnlock(groupId: Long) {
+        PhraseUiController.requestRestore(groupId, PhraseActivitySource.PANEL)
+        val intent = PhraseActivityContract.unlockIntent(service, groupId, PhraseActivitySource.PANEL)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        service.startActivity(intent)
+    }
+
+    /** 打开管理页（普通分组增改删、固定加密组解锁/锁定、条目管理与全组搜索）。 */
+    private fun launchManage() {
+        PhraseUiController.requestRestore(selectedGroupId, PhraseActivitySource.PANEL)
+        val intent = PhraseActivityContract.manageIntent(service, PhraseActivitySource.PANEL)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        service.startActivity(intent)
+    }
+
+    /** 打开搜索页（默认仅当前选中分组；锁定加密组不参与搜索）。 */
+    private fun launchSearch() {
+        PhraseUiController.requestRestore(selectedGroupId, PhraseActivitySource.PANEL)
+        val intent = PhraseActivityContract.searchIntent(
+            context = service,
+            groupId = selectedGroupId,
+            source = PhraseActivitySource.PANEL,
+            allGroups = false,
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        service.startActivity(intent)
+    }
+
+    /** 打开新增页（预选当前分组；加密组未解锁时在保存前由编辑页拉起解锁）。 */
+    private fun launchEdit() {
+        PhraseUiController.requestRestore(selectedGroupId, PhraseActivitySource.PANEL)
+        val intent = PhraseActivityContract.editIntent(
+            context = service,
+            groupId = selectedGroupId,
+            entryId = null,
+            source = PhraseActivitySource.PANEL,
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        service.startActivity(intent)
+    }
+
+    /**
+     * 打开既有条目的编辑页；加密组要求会话仍解锁并 `touch` 续期，否则回到锁定态。
+     *
+     * @param entry 被长按的条目（仅内存中的已解密模型）。
+     */
+    private fun launchEditEntry(entry: PhraseEntry) {
+        val group = groups.firstOrNull { it.id == entry.groupId } ?: return
+        if (group.encrypted) {
+            val manager = vaultManager
+            if (manager == null || !manager.isUnlocked(group.id)) {
+                onVaultLocked(group.id)
+                return
+            }
+            manager.touch(group.id)
+        }
+        PhraseUiController.requestRestore(group.id, PhraseActivitySource.PANEL)
+        val intent = PhraseActivityContract.editIntent(
+            context = service,
+            groupId = group.id,
+            entryId = entry.id,
+            source = PhraseActivitySource.PANEL,
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        service.startActivity(intent)
+    }
+
+    /**
+     * 条目长按：弹出编辑/删除菜单（不提供复制/分享）。
+     *
+     * 加密条目要求会话仍解锁并 `touch` 续期；锁定/过期时立即清空明文并忽略操作。
+     *
+     * @param entry 被长按的条目。
+     */
+    private fun onEntryLongPress(entry: PhraseEntry) {
+        val group = groups.firstOrNull { it.id == entry.groupId } ?: return
+        if (group.encrypted) {
+            val manager = vaultManager
+            if (manager == null || !manager.isUnlocked(group.id)) {
+                onVaultLocked(group.id)
+                return
+            }
+            manager.touch(group.id)
+        }
+        val actions = arrayOf(
+            snackbarCtx.getString(R.string.phrase_edit),
+            snackbarCtx.getString(R.string.phrase_delete),
+        )
+        val dialog = AlertDialog.Builder(snackbarCtx)
+            .setTitle(R.string.phrase_entry_actions)
+            .setItems(actions) { _, which ->
+                when (which) {
+                    0 -> launchEditEntry(entry)
+                    1 -> confirmDeleteEntry(entry, group)
+                }
+            }
+            .setNegativeButton(R.string.phrase_cancel, null)
+            .create()
+        activeDialog?.dismiss()
+        activeDialog = dialog
+        service.showDialog(dialog)
+    }
+
+    /**
+     * 删除前二次确认；确认后按分组类型调用普通/加密删除接口，并刷新列表。
+     *
+     * @param entry 待删除条目（仅在确认对话框期间使用标题做提示，不写日志/Intent）。
+     * @param group 条目所属分组。
+     */
+    private fun confirmDeleteEntry(entry: PhraseEntry, group: PhraseGroup) {
+        val dialog = AlertDialog.Builder(snackbarCtx)
+            .setTitle(R.string.phrase_delete_entry_confirm_title)
+            .setMessage(snackbarCtx.getString(R.string.phrase_delete_entry_confirm_message, entry.title))
+            .setPositiveButton(R.string.phrase_delete) { _, _ -> deleteEntry(entry, group) }
+            .setNegativeButton(R.string.phrase_cancel, null)
+            .create()
+        activeDialog?.dismiss()
+        activeDialog = dialog
+        service.showDialog(dialog)
+    }
+
+    /**
+     * 执行条目删除：加密组再次校验会话并 `touch`；失败只提示通用错误，不记录/展示敏感内容。
+     *
+     * @param entry 待删除条目。
+     * @param group 条目所属分组。
+     */
+    private fun deleteEntry(entry: PhraseEntry, group: PhraseGroup) {
+        val repo = repository
+        val manager = vaultManager
+        if (repo == null || manager == null) return
+        if (group.encrypted) {
+            if (!manager.isUnlocked(group.id)) {
+                onVaultLocked(group.id)
+                return
+            }
+            manager.touch(group.id)
+        }
+        service.lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    if (group.encrypted) {
+                        manager.deleteEncryptedEntry(entry.id)
+                    } else {
+                        repo.deleteEntry(entry.id)
+                    }
+                }
+                refresh()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // 加密会话可能在确认期间过期：回到锁定态而不是展示错误内容。
+                if (group.encrypted && !manager.isUnlocked(group.id)) {
+                    onVaultLocked(group.id)
+                } else {
+                    showSnackbar(R.string.phrase_error_delete, Snackbar.LENGTH_SHORT)
+                }
+            }
+        }
+    }
+
     /** 无输入连接时提示用户先聚焦输入框。 */
     private fun showFocusInputHint() {
+        showSnackbar(R.string.phrase_focus_input, Snackbar.LENGTH_SHORT)
+    }
+
+    /**
+     * 在常用语面板上显示 Snackbar。
+     *
+     * @param messageRes 字符串资源 id；所有文案来自 `strings.xml`。
+     * @param length Snackbar 时长。
+     */
+    private fun showSnackbar(messageRes: Int, length: Int) {
         snackbarInstance?.dismiss()
         snackbarInstance = Snackbar.make(
             snackbarCtx,
             ui.root,
-            snackbarCtx.getString(R.string.phrase_focus_input),
-            Snackbar.LENGTH_SHORT,
+            snackbarCtx.getString(messageRes),
+            length,
         )
             .setBackgroundTint(theme.popupBackgroundColor)
             .setTextColor(theme.popupTextColor)

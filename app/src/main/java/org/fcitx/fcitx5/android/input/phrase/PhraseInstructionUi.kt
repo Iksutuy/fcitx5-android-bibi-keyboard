@@ -6,6 +6,7 @@ package org.fcitx.fcitx5.android.input.phrase
 
 import android.content.Context
 import android.view.Gravity
+import android.widget.Button
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.theme.Theme
 import splitties.dimensions.dp
@@ -26,8 +27,8 @@ import splitties.views.imageDrawable
 /**
  * 常用语面板的说明类视图：空组、加密组锁定、加载/解密错误。
  *
- * 三种说明都只展示图标与文案，不提供尚未接线的解锁/重试按钮：解锁入口与重试动作由后续任务
- * 接入，避免出现点击无响应的假按钮。所有文案来自字符串资源。
+ * 空态/错误态只展示图标与文案；锁定态额外提供解锁按钮，点击回调由 `PhraseWindow` 注入并拉起
+ * `PhraseUnlockActivity`（真实接线，不放置无响应按钮）。所有文案来自字符串资源。
  *
  * @param ctx 上下文。
  * @param theme 当前主题；图标着色与文字颜色取自主题。
@@ -46,6 +47,9 @@ sealed class PhraseInstructionUi(override val ctx: Context, protected val theme:
 
         /** 附加说明与标题的间距（dp）。 */
         private const val DETAIL_GAP_DP = 8
+
+        /** 锁定态解锁按钮与说明文案的间距（dp）。 */
+        private const val ACTION_GAP_DP = 16
     }
 
     /** 空组（或没有任何分组）时的说明视图。 */
@@ -79,7 +83,7 @@ sealed class PhraseInstructionUi(override val ctx: Context, protected val theme:
         }
     }
 
-    /** 加密分组未解锁时的锁定说明视图；不展示任何条目，也不提供假解锁按钮。 */
+    /** 加密分组未解锁时的锁定说明视图；不展示任何条目，提供真实接线的解锁按钮。 */
     class Locked(ctx: Context, theme: Theme) : PhraseInstructionUi(ctx, theme) {
 
         /** 锁图标。 */
@@ -103,6 +107,24 @@ sealed class PhraseInstructionUi(override val ctx: Context, protected val theme:
             gravity = Gravity.CENTER_HORIZONTAL
         }
 
+        /** 解锁按钮点击回调；由 [setOnUnlockClickListener] 设置。 */
+        private var onUnlockClick: (() -> Unit)? = null
+
+        /** 解锁按钮；点击回调由 `PhraseWindow` 注入，未注入时不响应（PhraseWindow 总会注入）。 */
+        private val unlockButton = Button(ctx).apply {
+            setText(R.string.phrase_unlock)
+            setOnClickListener { onUnlockClick?.invoke() }
+        }
+
+        /**
+         * 设置解锁按钮点击监听。
+         *
+         * @param listener 点击回调；由 `PhraseWindow` 拉起 `PhraseUnlockActivity`。
+         */
+        fun setOnUnlockClickListener(listener: () -> Unit) {
+            onUnlockClick = listener
+        }
+
         override val root = constraintLayout {
             add(icon, lParams(dp(ICON_SIZE_DP), dp(ICON_SIZE_DP)) {
                 topOfParent(dp(ICON_TOP_MARGIN_DP))
@@ -116,6 +138,11 @@ sealed class PhraseInstructionUi(override val ctx: Context, protected val theme:
             })
             add(detail, lParams(wrapContent, wrapContent) {
                 below(title, dp(DETAIL_GAP_DP))
+                startOfParent()
+                endOfParent()
+            })
+            add(unlockButton, lParams(wrapContent, wrapContent) {
+                below(detail, dp(ACTION_GAP_DP))
                 startOfParent()
                 endOfParent()
             })

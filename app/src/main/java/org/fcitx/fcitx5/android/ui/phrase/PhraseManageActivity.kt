@@ -1,0 +1,768 @@
+/*
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ * SPDX-FileCopyrightText: Copyright 2026 Fcitx5 for Android Contributors
+ */
+package org.fcitx.fcitx5.android.ui.phrase
+
+import android.content.Intent
+import android.os.Bundle
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.BaseAdapter
+import android.widget.Button
+import android.widget.EditText
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.fcitx.fcitx5.android.R
+import org.fcitx.fcitx5.android.data.phrase.PhraseEntry
+import org.fcitx.fcitx5.android.data.phrase.PhraseException
+import org.fcitx.fcitx5.android.data.phrase.PhraseGroup
+import org.fcitx.fcitx5.android.data.phrase.PhraseRepository
+import org.fcitx.fcitx5.android.data.phrase.crypto.PhraseVaultError
+import org.fcitx.fcitx5.android.data.phrase.crypto.PhraseVaultException
+import org.fcitx.fcitx5.android.data.phrase.crypto.PhraseVaultManager
+import org.fcitx.fcitx5.android.data.phrase.db.PhraseRepositories
+import org.fcitx.fcitx5.android.databinding.ActivityPhraseManageBinding
+import org.fcitx.fcitx5.android.input.phrase.summarizePhraseContent
+
+/**
+ * 常用语管理页：普通分组增改删、固定加密组只读保护、加密组解锁/锁定、条目编辑/删除与全组搜索。
+ *
+ * 行为：
+ * - 分组列表：普通组可重命名/删除（删除含条目时二次确认，由仓库级联删除）；固定加密组隐藏
+ *   重命名/删除按钮，只提供“解锁/锁定”操作；
+ * - 选中分组后加载条目：普通组直接显示；加密组仅在已解锁会话中显示，锁定/过期时立即清空
+ *   条目列表并显示锁定提示（同时提供解锁按钮由分组行触发）；
+ * - 条目列表：点击或“编辑”打开 `PhraseEditActivity`（条目仍受解锁会话约束）；“删除”二次确认
+ *   后调用普通/加密删除接口；
+ * - 搜索按钮打开 `PhraseSearchActivity`，范围为“所有未锁定分组”；
+ * - 新建分组只创建普通组；新建条目打开编辑页并预选当前分组（加密组未解锁时由编辑页在保存前解锁）。
+ *
+ * 安全：`FLAG_SECURE`、`excludeFromRecents=true`；不显示已锁定加密条目；`onStop` 关闭对话框、
+ * 取消轮询并清空已解密条目；不记录标题/内容/密文/密钥。后台/锁屏全局锁定由 Task 5 会话控制器补齐。
+ */
+class PhraseManageActivity : AppCompatActivity() {
+
+    companion object {
+        /** 加密会话锁定轮询间隔（毫秒）：会话过期或外部锁定时尽快清空条目列表。 */
+        private const val LOCK_POLL_INTERVAL_MS = 1_000L
+    }
+
+    /** 视图绑定。 */
+    private lateinit var binding: ActivityPhraseManageBinding
+
+    /** 常用语仓库（分组增改删、普通条目删除）。 */
+    private lateinit var repository: PhraseRepository
+
+    /** 进程级加密管理器（加密条目读取/删除/锁定）。 */
+    private lateinit var vaultManager: PhraseVaultManager
+
+    /** 当前分组列表快照。 */
+    private var groups: List<PhraseGroup> = emptyList()
+
+    /** 当前选中的分组 id。 */
+    private var selectedGroupId: Long? = null
+
+    /** 当前展示条目的已解密列表；onStop 清空。 */
+    private var entries: List<PhraseEntry> = emptyList()
+
+    /** 条目加载协程。 */
+    private var entriesJob: Job? = null
+
+    /** 加密会话锁定轮询协程。 */
+    private var lockWatchJob: Job? = null
+
+    /** 是否仍在初始化。 */
+    private var loading: Boolean = true
+
+    /** 是否已登记 Activity 流程计数。 */
+    private var flowRegistered: Boolean = false
+
+    /** 当前对话框（新建/重命名/删除确认）；停止/销毁时关闭。 */
+    private var activeDialog: AlertDialog? = null
+
+    /** 是否正在等待子 Activity 返回（期间 onResume 不重复刷新，由结果回调统一刷新）。 */
+    private var pendingChildResult: Boolean = false
+
+    /** 分组列表适配器。 */
+    private val groupAdapter = GroupAdapter()
+
+    /** 条目列表适配器。 */
+    private val entryAdapter = EntryAdapter()
+
+    /** 编辑页返回：刷新分组与条目。 */
+    private val editLauncher: ActivityResultLauncher<Intent> =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            onChildResult(result.resultCode)
+        }
+
+    /** 搜索页返回：刷新分组与条目（搜索结果本身只写控制器，不在管理页展示明文）。 */
+    private val searchLauncher: ActivityResultLauncher<Intent> =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            onChildResult(result.resultCode)
+        }
+
+    /** 解锁页返回：成功后刷新分组与条目。 */
+    private val unlockLauncher: ActivityResultLauncher<Intent> =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            onChildResult(result.resultCode)
+        }
+
+    /**
+     * 创建页面：设置 `FLAG_SECURE`、绑定按钮/列表并初始化数据。
+     *
+     * @param savedInstanceState 不用于恢复条目明文；`onCreate` 始终从数据层重新读取。
+     */
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        binding = ActivityPhraseManageBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+        PhraseUiController.beginActivityFlow()
+        flowRegistered = true
+
+        binding.groupsList.adapter = groupAdapter
+        binding.entriesList.adapter = entryAdapter
+        binding.groupsList.setOnItemClickListener { _, _, position, _ ->
+            groups.getOrNull(position)?.let { selectGroup(it.id) }
+        }
+        binding.entriesList.setOnItemClickListener { _, _, position, _ ->
+            entries.getOrNull(position)?.let { launchEditEntry(it) }
+        }
+        binding.searchButton.setOnClickListener { launchSearch() }
+        binding.newGroupButton.setOnClickListener { showNewGroupDialog() }
+        binding.newEntryButton.setOnClickListener { launchNewEntry() }
+        binding.entriesStatus.visibility = View.GONE
+        binding.keyWarningText.visibility = View.GONE
+
+        lifecycleScope.launch { initialize() }
+    }
+
+    /** 回到前台：若从后台/其他应用返回（非子 Activity 结果路径）则重新读取分组与锁定状态。 */
+    override fun onResume() {
+        super.onResume()
+        if (loading || pendingChildResult || !::repository.isInitialized) return
+        lifecycleScope.launch {
+            try {
+                reloadGroups(preferredGroupId = selectedGroupId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                showStatus(R.string.phrase_error_load)
+            }
+        }
+    }
+
+    /** 离开页面：关闭对话框、取消协程并清空已解密条目与状态提示。 */
+    override fun onStop() {
+        super.onStop()
+        activeDialog?.dismiss()
+        activeDialog = null
+        entriesJob?.cancel()
+        entriesJob = null
+        lockWatchJob?.cancel()
+        lockWatchJob = null
+        entries = emptyList()
+        entryAdapter.replace(emptyList())
+        if (::binding.isInitialized) {
+            binding.entriesStatus.visibility = View.GONE
+            binding.entriesStatus.text = ""
+        }
+    }
+
+    /** 销毁时清理协程、条目与流程计数。 */
+    override fun onDestroy() {
+        activeDialog?.dismiss()
+        activeDialog = null
+        entriesJob?.cancel()
+        entriesJob = null
+        lockWatchJob?.cancel()
+        lockWatchJob = null
+        entries = emptyList()
+        entryAdapter.replace(emptyList())
+        if (flowRegistered) {
+            PhraseUiController.endActivityFlow()
+            flowRegistered = false
+        }
+        super.onDestroy()
+    }
+
+    /** 初始化仓库/管理器、读取分组并选中默认分组。 */
+    private suspend fun initialize() {
+        try {
+            val (repo, manager) = withContext(Dispatchers.IO) {
+                val instance = PhraseRepositories.getInstance(applicationContext)
+                instance.ensureSeedGroups()
+                instance to PhraseVaultManager.getInstance(applicationContext)
+            }
+            repository = repo
+            vaultManager = manager
+            loading = false
+            updateKeyWarning()
+            reloadGroups(preferredGroupId = selectedGroupId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            loading = false
+            binding.entriesStatus.visibility = View.VISIBLE
+            binding.entriesStatus.setText(R.string.phrase_error_load)
+        }
+    }
+
+    /** 存在加密分组且设备 Keystore 非硬件级时展示警告（依据 `PhraseVaultManager.isKeyHardwareBacked`）。 */
+    private fun updateKeyWarning() {
+        val hasEncryptedGroup = groups.any { it.encrypted }
+        val hardwareBacked = runCatching { vaultManager.isKeyHardwareBacked() }.getOrDefault(true)
+        binding.keyWarningText.visibility =
+            if (hasEncryptedGroup && !hardwareBacked) View.VISIBLE else View.GONE
+    }
+
+    /**
+     * 重新读取分组列表并选中分组，随后加载该组条目。
+     *
+     * @param preferredGroupId 优先选中的分组 id；无效/不存在时回退到进程内选中组、首个普通组或首组。
+     */
+    private suspend fun reloadGroups(preferredGroupId: Long?) {
+        val loaded = withContext(Dispatchers.IO) { repository.groups().first() }
+        groups = loaded
+        val preferred = preferredGroupId ?: selectedGroupId
+        selectedGroupId = preferred?.takeIf { id -> loaded.any { it.id == id } }
+            ?: PhraseUiController.selectedGroupId()?.takeIf { id -> loaded.any { it.id == id } }
+            ?: loaded.firstOrNull { !it.encrypted }?.id
+            ?: loaded.firstOrNull()?.id
+        selectedGroupId?.let { PhraseUiController.selectGroup(it) }
+        groupAdapter.replace(loaded)
+        updateKeyWarning()
+        updateGroupHeader()
+        loadEntries()
+    }
+
+    /** 刷新分组/条目的统一入口（子 Activity 返回后调用）。 */
+    private fun onChildResult(resultCode: Int) {
+        if (!::repository.isInitialized) {
+            pendingChildResult = false
+            return
+        }
+        lifecycleScope.launch {
+            try {
+                reloadGroups(preferredGroupId = selectedGroupId)
+            } catch (e: CancellationException) {
+                pendingChildResult = false
+                throw e
+            } catch (e: Throwable) {
+                binding.entriesStatus.visibility = View.VISIBLE
+                binding.entriesStatus.setText(R.string.phrase_error_load)
+            } finally {
+                pendingChildResult = false
+            }
+        }
+    }
+
+    /**
+     * 选中分组并刷新条目；加密组锁定态只显示锁定提示，不展示任何条目。
+     *
+     * @param groupId 目标分组 id。
+     */
+    private fun selectGroup(groupId: Long) {
+        if (selectedGroupId == groupId) return
+        selectedGroupId = groupId
+        PhraseUiController.selectGroup(groupId)
+        updateGroupHeader()
+        groupAdapter.notifyDataSetChanged()
+        loadEntries()
+    }
+
+    /** 更新条目区标题为当前分组名（或“选择分组”提示）。 */
+    private fun updateGroupHeader() {
+        val group = groups.firstOrNull { it.id == selectedGroupId }
+        binding.entriesLabel.text = if (group == null) {
+            getString(R.string.phrase_manage_select_group)
+        } else {
+            getString(R.string.phrase_manage_entries_label, group.name)
+        }
+    }
+
+    /** 加载当前选中分组的条目；加密组要求会话解锁，超时/锁定立即清空。 */
+    private fun loadEntries() {
+        entriesJob?.cancel()
+        entriesJob = null
+        lockWatchJob?.cancel()
+        lockWatchJob = null
+        val group = groups.firstOrNull { it.id == selectedGroupId }
+        if (group == null) {
+            entries = emptyList()
+            entryAdapter.replace(emptyList())
+            if (groups.isEmpty()) {
+                binding.entriesStatus.visibility = View.VISIBLE
+                binding.entriesStatus.setText(R.string.phrase_manage_no_group)
+            } else {
+                binding.entriesStatus.visibility = View.GONE
+                binding.entriesStatus.text = ""
+            }
+            return
+        }
+        if (group.encrypted && !vaultManager.isUnlocked(group.id)) {
+            entries = emptyList()
+            entryAdapter.replace(emptyList())
+            binding.entriesStatus.visibility = View.VISIBLE
+            binding.entriesStatus.setText(R.string.phrase_locked)
+            groupAdapter.notifyDataSetChanged()
+            return
+        }
+        entriesJob = lifecycleScope.launch {
+            try {
+                val loaded = withContext(Dispatchers.IO) { vaultManager.entries(group.id).first() }
+                if (selectedGroupId != group.id) return@launch
+                entries = loaded
+                entryAdapter.replace(loaded)
+                if (loaded.isEmpty()) {
+                    binding.entriesStatus.visibility = View.VISIBLE
+                    binding.entriesStatus.setText(R.string.phrase_empty)
+                } else {
+                    binding.entriesStatus.visibility = View.GONE
+                    binding.entriesStatus.text = ""
+                }
+                if (group.encrypted) {
+                    startLockWatch(group.id)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (selectedGroupId != group.id) return@launch
+                entries = emptyList()
+                entryAdapter.replace(emptyList())
+                binding.entriesStatus.visibility = View.VISIBLE
+                binding.entriesStatus.setText(
+                    if (e is PhraseException) PhraseErrorMessages.stringRes(e.error) else R.string.phrase_error_load
+                )
+            }
+        }
+    }
+
+    /**
+     * 轮询加密会话有效期：过期/外部锁定后立即清空条目、显示锁定并刷新分组行。
+     *
+     * @param groupId 当前选中的加密分组 id。
+     */
+    private fun startLockWatch(groupId: Long) {
+        lockWatchJob?.cancel()
+        lockWatchJob = lifecycleScope.launch {
+            while (isActive) {
+                delay(LOCK_POLL_INTERVAL_MS)
+                if (selectedGroupId != groupId) return@launch
+                if (!vaultManager.isUnlocked(groupId)) {
+                    entries = emptyList()
+                    entryAdapter.replace(emptyList())
+                    binding.entriesStatus.visibility = View.VISIBLE
+                    binding.entriesStatus.setText(R.string.phrase_locked)
+                    groupAdapter.notifyDataSetChanged()
+                    return@launch
+                }
+            }
+        }
+    }
+
+    /** 打开搜索页：范围为所有未锁定分组。 */
+    private fun launchSearch() {
+        val intent = PhraseActivityContract.searchIntent(
+            context = this,
+            groupId = selectedGroupId,
+            source = PhraseActivitySource.MANAGE,
+            allGroups = true,
+        )
+        pendingChildResult = true
+        searchLauncher.launch(intent)
+    }
+
+    /** 打开新增条目页并预选当前分组；无选中分组时提示先选择分组。 */
+    private fun launchNewEntry() {
+        val groupId = selectedGroupId
+        if (groupId == null) {
+            Toast.makeText(this, R.string.phrase_manage_select_group, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val intent = PhraseActivityContract.editIntent(
+            context = this,
+            groupId = groupId,
+            entryId = null,
+            source = PhraseActivitySource.MANAGE,
+        )
+        pendingChildResult = true
+        editLauncher.launch(intent)
+    }
+
+    /**
+     * 打开既有条目编辑页；加密组要求会话仍解锁并 `touch` 续期。
+     *
+     * @param entry 被点击的条目（仅内存中的已解密模型）。
+     */
+    private fun launchEditEntry(entry: PhraseEntry) {
+        val group = groups.firstOrNull { it.id == entry.groupId } ?: return
+        if (group.encrypted) {
+            if (!vaultManager.isUnlocked(group.id)) {
+                loadEntries()
+                return
+            }
+            vaultManager.touch(group.id)
+        }
+        val intent = PhraseActivityContract.editIntent(
+            context = this,
+            groupId = group.id,
+            entryId = entry.id,
+            source = PhraseActivitySource.MANAGE,
+        )
+        pendingChildResult = true
+        editLauncher.launch(intent)
+    }
+
+    /**
+     * 加密分组行主按钮：已解锁则锁定；未解锁则拉起解锁页。
+     *
+     * @param group 固定加密分组。
+     */
+    private fun onEncryptedGroupAction(group: PhraseGroup) {
+        if (!group.encrypted) return
+        if (vaultManager.isUnlocked(group.id)) {
+            vaultManager.lock(group.id)
+            groupAdapter.notifyDataSetChanged()
+            loadEntries()
+        } else {
+            pendingChildResult = true
+            unlockLauncher.launch(
+                PhraseActivityContract.unlockIntent(this, group.id, PhraseActivitySource.MANAGE)
+            )
+        }
+    }
+
+    /** 弹出新建普通分组对话框；只创建普通组，成功后选中新组。 */
+    private fun showNewGroupDialog() {
+        val input = EditText(this).apply {
+            hint = getString(R.string.phrase_new_group_hint)
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            saveEnabled = false
+            freezesText = false
+            setSingleLine()
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.phrase_new_group_title)
+            .setView(input)
+            .setPositiveButton(R.string.phrase_create, null)
+            .setNegativeButton(R.string.phrase_cancel, null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                when (val result = PhraseEditPolicy.validateNewGroupName(input.text.toString())) {
+                    is PhraseGroupNameResult.Invalid -> {
+                        input.error = getString(PhraseErrorMessages.stringRes(result.error))
+                    }
+                    is PhraseGroupNameResult.Valid -> {
+                        input.error = null
+                        lifecycleScope.launch {
+                            try {
+                                val newId = withContext(Dispatchers.IO) {
+                                    repository.createGroup(result.name)
+                                }
+                                dialog.dismiss()
+                                reloadGroups(preferredGroupId = newId)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: PhraseException) {
+                                input.error = getString(PhraseErrorMessages.stringRes(e.error))
+                            } catch (e: Throwable) {
+                                input.error = getString(R.string.phrase_error_group_create)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        showDialog(dialog)
+    }
+
+    /**
+     * 弹出重命名对话框（固定加密组不可重命名，入口不显示）。
+     *
+     * @param group 待重命名的普通分组。
+     */
+    private fun showRenameGroupDialog(group: PhraseGroup) {
+        if (group.encrypted) {
+            showStatus(R.string.phrase_error_encrypted_group_protected)
+            return
+        }
+        val input = EditText(this).apply {
+            setText(group.name)
+            hint = getString(R.string.phrase_rename_group_hint)
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            saveEnabled = false
+            freezesText = false
+            setSingleLine()
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.phrase_rename_group_title)
+            .setView(input)
+            .setPositiveButton(R.string.phrase_save, null)
+            .setNegativeButton(R.string.phrase_cancel, null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                when (val result = PhraseEditPolicy.validateNewGroupName(input.text.toString())) {
+                    is PhraseGroupNameResult.Invalid -> {
+                        input.error = getString(PhraseErrorMessages.stringRes(result.error))
+                    }
+                    is PhraseGroupNameResult.Valid -> {
+                        input.error = null
+                        lifecycleScope.launch {
+                            try {
+                                withContext(Dispatchers.IO) { repository.renameGroup(group.id, result.name) }
+                                dialog.dismiss()
+                                reloadGroups(preferredGroupId = group.id)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: PhraseException) {
+                                input.error = getString(PhraseErrorMessages.stringRes(e.error))
+                            } catch (e: Throwable) {
+                                input.error = getString(R.string.phrase_error_group_rename)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        showDialog(dialog)
+    }
+
+    /**
+     * 删除普通分组前二次确认；确认后级联删除条目并刷新。
+     *
+     * @param group 待删除的普通分组。
+     */
+    private fun confirmDeleteGroup(group: PhraseGroup) {
+        if (group.encrypted) {
+            showStatus(R.string.phrase_error_encrypted_group_protected)
+            return
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.phrase_delete_group_confirm_title)
+            .setMessage(getString(R.string.phrase_delete_group_confirm_message, group.name))
+            .setPositiveButton(R.string.phrase_delete) { _, _ -> deleteGroup(group) }
+            .setNegativeButton(R.string.phrase_cancel, null)
+            .create()
+        showDialog(dialog)
+    }
+
+    /**
+     * 执行普通分组删除；成功后若删除的是当前选中组则切换到其他分组。
+     *
+     * @param group 待删除普通分组。
+     */
+    private fun deleteGroup(group: PhraseGroup) {
+        if (selectedGroupId == group.id) {
+            entries = emptyList()
+            entryAdapter.replace(emptyList())
+            selectedGroupId = null
+        }
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) { repository.deleteGroup(group.id) }
+                reloadGroups(preferredGroupId = selectedGroupId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: PhraseException) {
+                showStatus(PhraseErrorMessages.stringRes(e.error))
+            } catch (e: Throwable) {
+                showStatus(R.string.phrase_error_group_delete)
+            }
+        }
+    }
+
+    /**
+     * 删除条目前二次确认；确认后按分组类型调用普通/加密删除接口。
+     *
+     * @param entry 待删除条目（仅对话框内使用标题做提示）。
+     */
+    private fun confirmDeleteEntry(entry: PhraseEntry) {
+        val group = groups.firstOrNull { it.id == entry.groupId } ?: return
+        if (group.encrypted && !vaultManager.isUnlocked(group.id)) {
+            loadEntries()
+            return
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.phrase_delete_entry_confirm_title)
+            .setMessage(getString(R.string.phrase_delete_entry_confirm_message, entry.title))
+            .setPositiveButton(R.string.phrase_delete) { _, _ -> deleteEntry(entry, group) }
+            .setNegativeButton(R.string.phrase_cancel, null)
+            .create()
+        showDialog(dialog)
+    }
+
+    /**
+     * 执行条目删除；加密组再次校验会话并 `touch`，失败只展示通用/资源化错误。
+     *
+     * @param entry 待删除条目。
+     * @param group 条目所属分组。
+     */
+    private fun deleteEntry(entry: PhraseEntry, group: PhraseGroup) {
+        if (group.encrypted) {
+            if (!vaultManager.isUnlocked(group.id)) {
+                loadEntries()
+                return
+            }
+            vaultManager.touch(group.id)
+        }
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    if (group.encrypted) {
+                        vaultManager.deleteEncryptedEntry(entry.id)
+                    } else {
+                        repository.deleteEntry(entry.id)
+                    }
+                }
+                loadEntries()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: PhraseVaultException) {
+                if (e.error == PhraseVaultError.NOT_UNLOCKED) {
+                    loadEntries()
+                } else {
+                    showStatus(R.string.phrase_error_delete)
+                }
+            } catch (e: Throwable) {
+                showStatus(R.string.phrase_error_delete)
+            }
+        }
+    }
+
+    /**
+     * 展示对话框并记录为当前对话框；停止/销毁时统一关闭。
+     *
+     * @param dialog 待展示对话框。
+     */
+    private fun showDialog(dialog: AlertDialog) {
+        dialog.setOnDismissListener {
+            if (activeDialog === dialog) activeDialog = null
+        }
+        activeDialog?.dismiss()
+        activeDialog = dialog
+        dialog.show()
+    }
+
+    /**
+     * 在条目区上方展示状态/错误文案（资源化）。
+     *
+     * @param messageRes 字符串资源 id。
+     */
+    private fun showStatus(@StringRes messageRes: Int) {
+        binding.entriesStatus.visibility = View.VISIBLE
+        binding.entriesStatus.text = getString(messageRes)
+    }
+
+    /**
+     * 分组列表适配器：普通组显示重命名/删除；固定加密组只显示解锁/锁定。
+     */
+    private inner class GroupAdapter : BaseAdapter() {
+
+        /** 当前分组引用。 */
+        private var items: List<PhraseGroup> = emptyList()
+
+        /**
+         * 同步替换分组列表并刷新。
+         *
+         * @param newItems 新分组列表。
+         */
+        fun replace(newItems: List<PhraseGroup>) {
+            items = newItems
+            notifyDataSetChanged()
+        }
+
+        override fun getCount(): Int = items.size
+
+        override fun getItem(position: Int): PhraseGroup = items[position]
+
+        override fun getItemId(position: Int): Long = items[position].id
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+            val view = convertView
+                ?: layoutInflater.inflate(R.layout.item_phrase_manage_group, parent, false)
+            val group = items[position]
+            val unlocked = group.encrypted && vaultManager.isUnlocked(group.id)
+            view.findViewById<TextView>(R.id.group_name).text = group.name
+            view.findViewById<TextView>(R.id.group_status).text = when {
+                !group.encrypted -> getString(R.string.phrase_group_plain)
+                unlocked -> getString(R.string.phrase_group_unlocked)
+                else -> getString(R.string.phrase_group_locked)
+            }
+            val primary = view.findViewById<Button>(R.id.group_primary_button)
+            val delete = view.findViewById<Button>(R.id.group_delete_button)
+            if (group.encrypted) {
+                primary.setText(if (unlocked) R.string.phrase_lock else R.string.phrase_unlock)
+                primary.setOnClickListener { onEncryptedGroupAction(group) }
+                delete.visibility = View.GONE
+            } else {
+                primary.setText(R.string.phrase_rename_group)
+                primary.setOnClickListener { showRenameGroupDialog(group) }
+                delete.visibility = View.VISIBLE
+                delete.setOnClickListener { confirmDeleteGroup(group) }
+            }
+            view.setOnClickListener { selectGroup(group.id) }
+            return view
+        }
+    }
+
+    /**
+     * 条目列表适配器：标题 + 内容摘要 + 编辑/删除按钮；点击行也打开编辑。
+     */
+    private inner class EntryAdapter : BaseAdapter() {
+
+        /** 当前已解密条目引用。 */
+        private var items: List<PhraseEntry> = emptyList()
+
+        /**
+         * 同步替换条目列表并刷新。
+         *
+         * @param newItems 新的已解密条目；空列表立即释放旧明文引用。
+         */
+        fun replace(newItems: List<PhraseEntry>) {
+            items = newItems
+            notifyDataSetChanged()
+        }
+
+        override fun getCount(): Int = items.size
+
+        override fun getItem(position: Int): PhraseEntry = items[position]
+
+        override fun getItemId(position: Int): Long = items[position].id
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+            val view = convertView
+                ?: layoutInflater.inflate(R.layout.item_phrase_manage_entry, parent, false)
+            val entry = items[position]
+            view.findViewById<TextView>(R.id.entry_title).text = entry.title
+            view.findViewById<TextView>(R.id.entry_summary).text =
+                summarizePhraseContent(entry.content)
+            view.findViewById<Button>(R.id.entry_edit_button).setOnClickListener {
+                launchEditEntry(entry)
+            }
+            view.findViewById<Button>(R.id.entry_delete_button).setOnClickListener {
+                confirmDeleteEntry(entry)
+            }
+            view.setOnClickListener { launchEditEntry(entry) }
+            return view
+        }
+    }
+}

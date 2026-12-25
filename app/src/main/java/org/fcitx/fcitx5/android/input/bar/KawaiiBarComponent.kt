@@ -305,6 +305,8 @@ class KawaiiBarComponent : UniqueViewComponent<KawaiiBarComponent, FrameLayout>(
                     windowManager.attachWindow(ClipboardWindow())
                 }
                 phraseButton.setOnClickListener {
+                    // PhraseWindow.onAttached 会消费 PhraseUiController 的待恢复分组（Activity 返回后选中）；
+                    // 管理/搜索/新增/解锁 Activity 由面板扩展栏通过 Service 上下文启动并登记恢复。
                     windowManager.attachWindow(PhraseWindow())
                 }
                 moreButton.setOnClickListener {

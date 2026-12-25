@@ -191,5 +191,6 @@ class PhraseEntryUi(override val ctx: Context, private val theme: Theme) : Ui {
         titleView.text = ""
         summaryView.text = ""
         root.setOnClickListener(null)
+        root.setOnLongClickListener(null)
     }
 }

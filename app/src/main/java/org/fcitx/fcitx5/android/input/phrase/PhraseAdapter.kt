@@ -15,14 +15,17 @@ import org.fcitx.fcitx5.android.data.theme.Theme
  * 使用同步的列表替换（`submitEntries`）而不是异步 Diff；清空时同步清除已绑定 ViewHolder 的
  * 文本与点击回调、移除并回收 RecyclerView 子视图、清空 recycled view pool，保证锁定/错误/
  * 切换分组时立即释放旧条目明文引用，不把已锁定的明文留在隐藏列表或回收池里。
- * 不提供长按菜单：编辑/删除入口在 Task 4 接入，避免出现无响应菜单项。
+ * 长按回调交给 `PhraseWindow` 弹出编辑/删除菜单（Task 4 接线）；清空/回收时同时解除点击与
+ * 长按回调，避免旧条目继续响应。
  *
  * @param theme 当前主题，透传给 [PhraseEntryUi]。
  * @param onEntryClick 条目点击回调；由 `PhraseWindow.onFill` 执行真实提交。
+ * @param onEntryLongClick 条目长按回调；由 `PhraseWindow` 弹出编辑/删除菜单。
  */
 class PhraseAdapter(
     private val theme: Theme,
     private val onEntryClick: (PhraseEntry) -> Unit,
+    private val onEntryLongClick: (PhraseEntry) -> Unit,
 ) : RecyclerView.Adapter<PhraseAdapter.ViewHolder>() {
 
     /** 当前展示的条目列表；替换时立即覆盖旧引用。 */
@@ -89,6 +92,10 @@ class PhraseAdapter(
         holder.entryUi.setEntry(entry.title, summarizePhraseContent(entry.content))
         holder.entryUi.root.setOnClickListener {
             onEntryClick(entry)
+        }
+        holder.entryUi.root.setOnLongClickListener {
+            onEntryLongClick(entry)
+            true
         }
     }
 
