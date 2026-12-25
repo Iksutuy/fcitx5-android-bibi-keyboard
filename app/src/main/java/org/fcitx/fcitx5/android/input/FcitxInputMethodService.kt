@@ -7,6 +7,11 @@ package org.fcitx.fcitx5.android.input
 
 import android.annotation.SuppressLint
 import android.app.Dialog
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.res.ColorStateList
 import android.content.res.Configuration
@@ -28,6 +33,7 @@ import android.view.inputmethod.CursorAnchorInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InlineSuggestionsRequest
 import android.view.inputmethod.InlineSuggestionsResponse
+import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodSubtype
 import android.widget.FrameLayout
 import android.widget.inline.InlinePresentationSpec
@@ -44,6 +50,8 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.consumeEach
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.core.CapabilityFlags
@@ -61,12 +69,25 @@ import org.fcitx.fcitx5.android.data.InputFeedbacks
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.data.prefs.ManagedPreference
 import org.fcitx.fcitx5.android.data.prefs.ManagedPreferenceProvider
+import org.fcitx.fcitx5.android.data.phrase.crypto.PhraseVaultManager
 import org.fcitx.fcitx5.android.data.theme.Theme
 import org.fcitx.fcitx5.android.data.theme.ThemeManager
 import org.fcitx.fcitx5.android.input.cursor.CursorRange
 import org.fcitx.fcitx5.android.input.cursor.CursorTracker
+import org.fcitx.fcitx5.android.input.phrase.InputSessionTracker
+import org.fcitx.fcitx5.android.input.phrase.PendingPhraseFill
+import org.fcitx.fcitx5.android.input.phrase.PhraseAppBackgroundObserver
+import org.fcitx.fcitx5.android.input.phrase.PhraseEditorKey
+import org.fcitx.fcitx5.android.input.phrase.PhraseFillRequest
+import org.fcitx.fcitx5.android.input.phrase.PhraseFillTakeResult
+import org.fcitx.fcitx5.android.input.phrase.PhraseSessionController
+import org.fcitx.fcitx5.android.input.phrase.PhraseTarget
+import org.fcitx.fcitx5.android.input.phrase.PhraseTargetVerifier
+import org.fcitx.fcitx5.android.input.phrase.PhraseVaultSession
+import org.fcitx.fcitx5.android.input.phrase.PhraseUiStateHooks
 import org.fcitx.fcitx5.android.link.AsrkbClipboardSyncBridge
 import org.fcitx.fcitx5.android.link.VoiceInputClient
+import org.fcitx.fcitx5.android.ui.phrase.PhraseUiController
 import org.fcitx.fcitx5.android.utils.InputMethodUtil
 import org.fcitx.fcitx5.android.utils.alpha
 import org.fcitx.fcitx5.android.utils.forceShowSelf
@@ -100,6 +121,101 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     private var lastMetaState: Int = 0
 
     private lateinit var pkgNameCache: PackageNameCache
+
+    /** 常用语输入会话目标跟踪器；主线程读写，记录当前宿主包名/EditorInfo/连接身份。 */
+    private val phraseInputTracker = InputSessionTracker()
+
+    /** 最近一次观测到的 `InputConnection` 对象；用于给每个连接实例分配不复用的身份 token。 */
+    private var phraseTrackedConnection: InputConnection? = null
+
+    /** 当前输入连接身份 token；0 表示无连接或连接已清理。 */
+    private var phraseTrackedConnectionToken: Long = 0L
+
+    /** 下一个连接身份 token；单调递增且不复用，避免旧连接 token 被新连接误认为同一实例。 */
+    private var phraseNextConnectionToken: Long = 1L
+
+    /** 把 Task 4 `PhraseUiController` 适配为会话控制器的纯 JVM 钩子。 */
+    private val phraseUiStateHooks = object : PhraseUiStateHooks {
+        /** 委托查询常用语 Activity 流程计数（不携带明文/密码）。 */
+        override fun isActivityFlowActive(): Boolean = PhraseUiController.isActivityFlowActive()
+
+        /** 委托查询是否有待恢复面板请求。 */
+        override fun isRestorePending(): Boolean = PhraseUiController.peekRestore() != null
+
+        /** 清理搜索选中的条目引用（仅 id）。 */
+        override fun clearSelection() {
+            PhraseUiController.clearSelection()
+        }
+
+        /** 清理待恢复面板请求（仅分组 id/来源）。 */
+        override fun clearRestore() {
+            PhraseUiController.clearRestore()
+        }
+    }
+
+    /**
+     * 生产加密仓库适配器：只在 `PhraseVaultManager` 已创建时操作。
+     *
+     * 键盘隐藏/屏幕关闭等生命周期事件可能发生在用户从未使用常用语时；通过 `peekInstance()`
+     * 避免为了锁定而打开 `phrasedb`/Keystore。未创建 manager 即没有 DEK/pending 会话。
+     */
+    private val phraseVaultSession = object : PhraseVaultSession {
+        /** 锁定已创建的 manager 的全部会话；未创建时无操作。 */
+        override fun lockAll() {
+            PhraseVaultManager.peekInstance()?.lockAll()
+        }
+
+        /** 清理已创建 manager 的过期会话/pending；未创建时无操作。 */
+        override fun sweepExpired() {
+            PhraseVaultManager.peekInstance()?.sweepExpired()
+        }
+
+        /** 续期指定加密分组会话；未创建 manager 时无操作。 */
+        override fun touch(groupId: Long) {
+            PhraseVaultManager.peekInstance()?.touch(groupId)
+        }
+
+        /** 查询剩余 TTL；未创建 manager 视为锁定/过期（0）。 */
+        override fun remainingTtlMs(groupId: Long): Long =
+            PhraseVaultManager.peekInstance()?.remainingTtlMs(groupId) ?: 0L
+    }
+
+    /**
+     * 常用语填充目标绑定、Activity 恢复与加密会话生命周期控制器。
+     *
+     * 首次访问时创建（不在 `Application.onCreate`/direct-boot 提前初始化）；时钟使用单调
+     * `SystemClock.elapsedRealtime`，与 `PhraseVault` 的 60 秒 TTL 对齐。Activity、面板与服务
+     * 共享同一实例，不持有明文/DEK。
+     */
+    internal val phraseSessionController: PhraseSessionController by lazy {
+        PhraseSessionController(
+            clock = SystemClock::elapsedRealtime,
+            pendingFill = PendingPhraseFill(clock = SystemClock::elapsedRealtime),
+            vault = phraseVaultSession,
+            currentTarget = { currentPhraseTarget() },
+            uiState = phraseUiStateHooks,
+        )
+    }
+
+    /** 本应用 Activity 前后台观察者：最后一个 Activity 停止且未 finish 时立即锁定。 */
+    private val phraseAppBackgroundObserver = PhraseAppBackgroundObserver {
+        phraseSessionController.onAppBackgrounded()
+    }
+
+    /** 屏幕关闭接收器：收到 `ACTION_SCREEN_OFF` 时无条件锁定加密会话并清理 pending。 */
+    private val phraseScreenOffReceiver = object : BroadcastReceiver() {
+        /**
+         * 处理系统广播；只响应 [Intent.ACTION_SCREEN_OFF]，不读取/输出任何用户数据。
+         *
+         * @param context 接收器上下文（可为 null）。
+         * @param intent 广播 Intent；action 非屏幕关闭时忽略。
+         */
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                phraseSessionController.onScreenOff()
+            }
+        }
+    }
 
     private lateinit var decorView: View
     private lateinit var contentView: FrameLayout
@@ -228,6 +344,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             }
         }
         super.onCreate()
+        registerPhraseSessionHooks()
         asrkbClipboardSyncBridge.create()
         decorView = window.window!!.decorView
         contentView = decorView.findViewById(android.R.id.content)
@@ -236,6 +353,36 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
          * would reuse the Configuration object, causing `lastKnownConfig` to change before diff
          */
         lastKnownConfig = Configuration(resources.configuration)
+    }
+
+    /**
+     * 注册常用语会话生命周期钩子：屏幕关闭广播、本应用 Activity 前后台观察与每秒超时 tick。
+     *
+     * 只注册轻量监听；不初始化常用语仓库/Keystore（vault 适配器通过 `peekInstance()` 惰性访问）。
+     */
+    private fun registerPhraseSessionHooks() {
+        registerReceiver(phraseScreenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
+        application.registerActivityLifecycleCallbacks(phraseAppBackgroundObserver)
+        lifecycleScope.launch {
+            while (isActive) {
+                delay(PHRASE_TIMEOUT_TICK_MS)
+                phraseSessionController.onTimeoutTick()
+            }
+        }
+    }
+
+    /**
+     * 反注册常用语会话生命周期钩子；与 [registerPhraseSessionHooks] 成对调用。
+     *
+     * 接收器未注册时忽略反注册异常（例如服务创建中途失败），不输出任何用户数据。
+     */
+    private fun unregisterPhraseSessionHooks() {
+        application.unregisterActivityLifecycleCallbacks(phraseAppBackgroundObserver)
+        try {
+            unregisterReceiver(phraseScreenOffReceiver)
+        } catch (e: IllegalArgumentException) {
+            Timber.w("Phrase screen-off receiver was not registered")
+        }
     }
 
     private fun handleFcitxEvent(event: FcitxEvent<*>) {
@@ -486,6 +633,163 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         return true
     }
 
+    /**
+     * 将常用语明文提交到当前输入连接，并原子消费一次性目标绑定请求（Task 5 真实提交入口）。
+     *
+     * 仅当 [PhraseFillRequest] 仍为当前 pending、未过期/未被替换，且当前活跃连接与目标校验通过
+     * （普通明文按包名+字段匹配；secret 需强目标或 `confirmed = true` 的显式确认）时才提交；
+     * 否则失败并清理 pending（被拒绝/过期/不匹配时）。成功路径复用 [commitText] 处理组合输入与
+     * 选区，不写剪贴板、不复制提交逻辑。必须在 IME 主线程调用，保证“校验—消费—提交”原子。
+     *
+     * @param text 待提交明文；由调用方在已解锁会话/内存条目中读取，不来自 Intent/SharedPreferences。
+     * @param request 一次性填充请求（含 handle/target/generation）；handle 会被消费。
+     * @param confirmed 用户是否已显式确认目标（仅 weak secret 需要）。
+     * @return 已提交返回 true；请求无效/目标不匹配/无输入连接返回 false。
+     */
+    fun commitPhrase(text: String, request: PhraseFillRequest, confirmed: Boolean = false): Boolean {
+        val current = currentPhraseTarget()
+        val result = phraseSessionController.takeForCommit(request.handle, confirmed)
+        if (result !is PhraseFillTakeResult.Accepted) return false
+        val accepted = result.request
+        if (accepted.handle != request.handle) return false
+        if (currentInputConnection == null || current == null || current.connectionToken == 0L) {
+            phraseSessionController.clearPendingFill()
+            return false
+        }
+        if (!PhraseTargetVerifier.isSameHostField(accepted.target, current)) {
+            phraseSessionController.clearPendingFill()
+            return false
+        }
+        commitText(text)
+        return true
+    }
+
+    /**
+     * 目标绑定提交的兼容入口：仅当当前 pending 的绑定目标与 [target] 完全一致时提交。
+     *
+     * 不绕过一次性 handle/代际校验；没有匹配的 pending 请求或目标不一致时返回 false 并保持
+     * 安全。调用方通常应使用 [commitPhrase] 的请求重载。
+     *
+     * @param text 待提交明文。
+     * @param target 期望的输入目标（必须等于当前 pending 请求的绑定目标）。
+     * @return 已提交返回 true；无匹配 pending/提交失败返回 false。
+     */
+    fun commitPhrase(text: String, target: PhraseTarget): Boolean {
+        val pending = phraseSessionController.peekPendingFill() ?: return false
+        if (pending.target != target) return false
+        return commitPhrase(text, pending)
+    }
+
+    /**
+     * 读取当前常用语输入目标（宿主包名 + EditorInfo 指纹 + 当前连接身份）。
+     *
+     * 基于 `InputSessionTracker` 最近一次 `onStartInput`/`onStartInputView` 记录，并通过
+     * [currentPhraseConnectionToken] 实时刷新连接 token：连接实例变化时强目标校验会自动降级为
+     * 待确认，不会把旧目标当成同一连接。必须在主线程调用。
+     *
+     * @return 当前目标；尚未开始输入/已 finish 时返回 null。
+     */
+    private fun currentPhraseTarget(): PhraseTarget? {
+        val tracked = phraseInputTracker.current() ?: return null
+        val token = currentPhraseConnectionToken()
+        return if (tracked.connectionToken == token) {
+            tracked
+        } else {
+            phraseInputTracker.onConnectionChanged(token)
+        }
+    }
+
+    /**
+     * 获取当前 `InputConnection` 的进程内身份 token。
+     *
+     * 通过对象引用比较（`!==`）检测实例变化并分配单调递增、不复用的 token；连接为 null 时返回 0，
+     * 目标校验会据此拒绝提交。必须在主线程调用。
+     *
+     * @return 当前连接身份；无连接返回 0。
+     */
+    private fun currentPhraseConnectionToken(): Long {
+        val connection = currentInputConnection ?: return 0L
+        if (connection !== phraseTrackedConnection) {
+            phraseTrackedConnection = connection
+            phraseTrackedConnectionToken = phraseNextConnectionToken
+            phraseNextConnectionToken += 1L
+        }
+        return phraseTrackedConnectionToken
+    }
+
+    /** 清空当前连接跟踪，使下次连接（即使对象复用）获得新 token。 */
+    private fun resetPhraseConnectionTracking() {
+        phraseTrackedConnection = null
+        phraseTrackedConnectionToken = 0L
+    }
+
+    /**
+     * 解析当前宿主应用包名。
+     *
+     * 通过 `currentInputBinding.uid` + 包名缓存解析；绑定为空或解析失败时返回空串（目标不可填充）。
+     *
+     * @return 宿主包名；未知时为空串。
+     */
+    private fun currentPhraseHostPackage(): String {
+        val uid = currentInputBinding?.uid ?: return ""
+        return pkgNameCache.forUid(uid)
+    }
+
+    /**
+     * 判断宿主包名是否为本应用（Fcitx）。
+     *
+     * @param packageName 宿主包名。
+     * @return 非空且等于本应用包名时返回 true。
+     */
+    private fun currentPhraseIsOwnApp(packageName: String): Boolean =
+        packageName.isNotEmpty() && packageName == applicationContext.packageName
+
+    /**
+     * 从 `EditorInfo` 构造字段身份指纹；`hintText` 只以 SHA-256 指纹形式保存。
+     *
+     * @param attribute 当前 EditorInfo。
+     * @return 字段身份指纹。
+     */
+    private fun phraseEditorKeyOf(attribute: EditorInfo): PhraseEditorKey =
+        PhraseEditorKey.from(
+            inputType = attribute.inputType,
+            fieldId = attribute.fieldId,
+            imeOptions = attribute.imeOptions,
+            hintText = attribute.hintText?.toString(),
+        )
+
+    /**
+     * 在 `onStartInput` 时更新输入会话跟踪器并通知会话控制器。
+     *
+     * @param attribute 当前 EditorInfo。
+     */
+    private fun trackPhraseInputStart(attribute: EditorInfo) {
+        val packageName = currentPhraseHostPackage()
+        val target = phraseInputTracker.onStartInput(
+            packageName = packageName,
+            editorKey = phraseEditorKeyOf(attribute),
+            connectionToken = currentPhraseConnectionToken(),
+            isOwnApp = currentPhraseIsOwnApp(packageName),
+        )
+        phraseSessionController.onInputSessionStarted(target)
+    }
+
+    /**
+     * 在 `onStartInputView` 时更新 EditorInfo（若变化）；未变化时不重复触发会话事件。
+     *
+     * @param info 当前 EditorInfo。
+     */
+    private fun trackPhraseEditorInfo(info: EditorInfo) {
+        val packageName = currentPhraseHostPackage()
+        val target = phraseInputTracker.onEditorInfoUpdated(
+            packageName = packageName,
+            editorKey = phraseEditorKeyOf(info),
+            connectionToken = currentPhraseConnectionToken(),
+            isOwnApp = currentPhraseIsOwnApp(packageName),
+        ) ?: return
+        phraseSessionController.onInputSessionStarted(target)
+    }
+
     private fun sendDownKeyEvent(eventTime: Long, keyEventCode: Int, metaState: Int = 0) {
         currentInputConnection?.sendKeyEvent(
             KeyEvent(
@@ -618,7 +922,24 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     override fun onWindowHidden() {
         VoiceInputClient.onInputViewHidden()
         asrkbClipboardSyncBridge.windowHidden()
+        // 键盘/IME 窗口隐藏：锁屏状态无条件锁定；否则内部 Activity 流程期间跳过，其余情况锁定。
+        handlePhraseKeyboardOrDeviceLocked()
         super.onWindowHidden()
+    }
+
+    /**
+     * 处理键盘隐藏事件：设备已锁屏时无条件锁定；否则交给会话控制器按内部 Activity 流程判断。
+     *
+     * 使用 [KeyguardManager.isDeviceLocked] 区分“锁屏导致的隐藏”与“正常键盘隐藏/启动内部
+     * Activity 导致的隐藏”，只读取系统状态，不记录/输出用户数据。
+     */
+    private fun handlePhraseKeyboardOrDeviceLocked() {
+        val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        if (keyguard?.isDeviceLocked == true) {
+            phraseSessionController.onDeviceLocked()
+        } else {
+            phraseSessionController.onKeyboardHidden()
+        }
     }
 
     override fun onCreateInputView(): View? {
@@ -728,6 +1049,9 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     private var firstBindInput = true
 
     override fun onBindInput() {
+        // 新的输入绑定：旧连接身份失效，避免新客户端复用旧 token 被误判为同一 InputConnection。
+        resetPhraseConnectionTracking()
+        phraseInputTracker.onFinishInput()
         val uid = currentInputBinding.uid
         val pkgName = pkgNameCache.forUid(uid)
         Timber.d("onBindInput: uid=$uid pkg=$pkgName")
@@ -791,6 +1115,8 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         // EditorInfo may change between onStartInput and onStartInputView
         inputDeviceMgr.notifyOnStartInput(attribute)
         Timber.d("onStartInput: initialSel=${selection.current}, restarting=$restarting")
+        // 记录宿主包名/EditorInfo/连接身份并通知会话控制器；任何会话变化先校验/清理待填充请求。
+        trackPhraseInputStart(attribute)
         val isNullType = attribute.isTypeNull()
         // wait until InputContext created/activated
         postFcitxJob {
@@ -812,6 +1138,9 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         Timber.d("onStartInputView: restarting=$restarting")
+        // 浏览器等场景 EditorInfo 可能在 onStartInput 与 onStartInputView 之间变化；先更新目标，
+        // 再让 InputView.startInput 决定是否恢复 PhraseWindow。
+        trackPhraseEditorInfo(info)
         postFcitxJob {
             focus(true)
         }
@@ -1105,6 +1434,8 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
 
     override fun onFinishInputView(finishingInput: Boolean) {
         Timber.d("onFinishInputView: finishingInput=$finishingInput")
+        // 键盘隐藏：锁屏时无条件锁定；否则内部 Activity 流程/待恢复期间跳过，避免误锁。
+        handlePhraseKeyboardOrDeviceLocked()
         VoiceInputClient.onInputViewHidden()
         decorLocationUpdated = false
         inputDeviceMgr.onFinishInputView()
@@ -1122,6 +1453,10 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
 
     override fun onFinishInput() {
         Timber.d("onFinishInput")
+        // 输入会话结束/焦点丢失：清空连接身份与跟踪目标；非内部 Activity 流程时锁定加密会话。
+        resetPhraseConnectionTracking()
+        phraseInputTracker.onFinishInput()
+        phraseSessionController.onFocusLost()
         VoiceInputClient.onFinishInput()
         postFcitxJob {
             focus(false)
@@ -1130,6 +1465,10 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     override fun onUnbindInput() {
+        // 输入连接解绑（IME 切换/客户端解绑）：先通知会话控制器，再清空本地连接/目标跟踪。
+        phraseSessionController.onInputUnbound()
+        resetPhraseConnectionTracking()
+        phraseInputTracker.onFinishInput()
         cachedKeyEvents.evictAll()
         cachedKeyEventIndex = 0
         cursorUpdateIndex = 0
@@ -1142,6 +1481,9 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     override fun onDestroy() {
+        // IME 服务销毁：无条件清空会话/待填充/恢复状态，并反注册本服务的生命周期钩子。
+        phraseSessionController.onServiceDestroyed()
+        unregisterPhraseSessionHooks()
         VoiceInputClient.onServiceDestroyed(this)
         asrkbClipboardSyncBridge.destroy()
         recreateInputViewPrefs.forEach {
@@ -1179,5 +1521,8 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     companion object {
         const val DefaultHighlightColor = 0x008577  // material_deep_teal_500
         const val DeleteSurroundingFlag = "org.fcitx.fcitx5.android.DELETE_SURROUNDING"
+
+        /** 常用语加密会话超时检查间隔（毫秒）；用于 60 秒无操作超时与过期 pending 清理。 */
+        private const val PHRASE_TIMEOUT_TICK_MS = 1_000L
     }
 }

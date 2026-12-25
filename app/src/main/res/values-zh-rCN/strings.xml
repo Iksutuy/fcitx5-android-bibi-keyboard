@@ -387,6 +387,10 @@
     <string name="phrase_error_load">加载常用语失败，请稍后重试。</string>
     <string name="phrase_error_decrypt">无法解密常用语，请重新解锁该分组。</string>
     <string name="phrase_focus_input">请先聚焦输入框</string>
+    <string name="phrase_fill_confirm_title">填充常用语？</string>
+    <string name="phrase_fill_confirm_message">将“%1$s”填充到 %2$s？</string>
+    <string name="phrase_fill_confirm_action">填充</string>
+    <string name="phrase_fill_failed">无法填充。请重新聚焦输入框后再选择常用语。</string>
     <!-- 常用语 Activity -->
     <string name="phrase_add">新增常用语</string>
     <string name="phrase_search">搜索</string>

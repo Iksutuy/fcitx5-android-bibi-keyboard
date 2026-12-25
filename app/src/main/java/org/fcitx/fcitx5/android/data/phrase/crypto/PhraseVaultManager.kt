@@ -250,6 +250,16 @@ class PhraseVaultManagerHolder {
             instance ?: factory().also { instance = it }
         }
     }
+
+    /**
+     * 读取已创建的 manager，但不触发 [getOrCreate] 工厂。
+     *
+     * 用途：IME 会话控制器在用户尚未使用常用语功能时避免无谓初始化仓库/Keystore；锁定时若无
+     * 会话则无需创建 manager。只读快照，不修改状态。
+     *
+     * @return 已创建的唯一 manager；尚未创建返回 null。
+     */
+    fun peek(): PhraseVaultManager? = instance
 }
 
 /**
@@ -1202,5 +1212,15 @@ class PhraseVaultManager(
                 clock = SystemClock::elapsedRealtime,
             )
         }
+
+        /**
+         * 读取已创建的进程级 [PhraseVaultManager]，不触发惰性创建。
+         *
+         * 供 IME 会话控制器在未初始化常用语数据层时安全地执行锁定/清理（无实例即无会话），避免
+         * 仅因键盘生命周期事件就打开 `phrasedb`/Keystore。只读快照，线程安全。
+         *
+         * @return 已创建实例；尚未创建返回 null。
+         */
+        fun peekInstance(): PhraseVaultManager? = holder.peek()
     }
 }

@@ -1,0 +1,434 @@
+/*
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ * SPDX-FileCopyrightText: Copyright 2026 Fcitx5 for Android Contributors
+ */
+package org.fcitx.fcitx5.android.input.phrase
+
+import android.text.InputType
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * `PhraseSessionController` 纯 JVM 事件/生命周期测试（不依赖 Android 运行时）。
+ *
+ * 覆盖：面板关闭、键盘隐藏、屏幕关闭、设备锁定、应用后台、焦点丢失、输入解绑、超时 tick、
+ * touch 续期、内部 Activity 流程白名单、Activity 返回目标校验、应用切换、字段切换、自身应用输入、
+ * 锁监听通知与 `PendingPhraseFill` 清理。Fake 实现替代 `PhraseVaultManager` 与 `PhraseUiController`，
+ * 不接触真实 DEK/Keystore/Activity。
+ *
+ * 局限：真实 `ACTION_SCREEN_OFF` 接收、Activity 生命周期回调顺序与 InputConnection 身份需真机
+ * 验收；本测试只证明控制器状态机在给定事件序列下的决策。
+ */
+class PhraseSessionControllerTest {
+
+    /** 可控单调时钟（毫秒）。 */
+    private class FakeClock(var nowMs: Long = 10_000L) {
+        /** 推进时钟。 */
+        fun advance(deltaMs: Long) {
+            nowMs += deltaMs
+        }
+    }
+
+    /** 记录锁定/touch/sweep 调用的假 vault。 */
+    private class FakeVault : PhraseVaultSession {
+        var lockAllCount: Int = 0
+        var sweepCount: Int = 0
+        val touchedGroups: MutableList<Long> = mutableListOf()
+        val remaining: MutableMap<Long, Long> = mutableMapOf()
+
+        override fun lockAll() {
+            lockAllCount += 1
+            remaining.clear()
+        }
+
+        override fun sweepExpired() {
+            sweepCount += 1
+        }
+
+        override fun touch(groupId: Long) {
+            touchedGroups += groupId
+        }
+
+        override fun remainingTtlMs(groupId: Long): Long = remaining[groupId] ?: 0L
+    }
+
+    /** 假 UI/Activity 流程钩子，记录清除调用次数。 */
+    private class FakeUiState : PhraseUiStateHooks {
+        var activityFlowActive: Boolean = false
+        var restorePending: Boolean = false
+        var clearSelectionCount: Int = 0
+        var clearRestoreCount: Int = 0
+
+        override fun isActivityFlowActive(): Boolean = activityFlowActive
+
+        override fun isRestorePending(): Boolean = restorePending
+
+        override fun clearSelection() {
+            clearSelectionCount += 1
+        }
+
+        override fun clearRestore() {
+            clearRestoreCount += 1
+        }
+    }
+
+    /** 测试夹具：控制器 + 可变当前目标 + fake 依赖。 */
+    private class Fixture(nowMs: Long = 10_000L) {
+        val clock = FakeClock(nowMs)
+        val vault = FakeVault()
+        val uiState = FakeUiState()
+        val pending = PendingPhraseFill(clock = { clock.nowMs })
+        var current: PhraseTarget? = null
+        val controller = PhraseSessionController(
+            clock = { clock.nowMs },
+            pendingFill = pending,
+            vault = vault,
+            currentTarget = { current },
+            uiState = uiState,
+        )
+    }
+
+    /** 构造 Password 字段 key。 */
+    private fun passwordKey(fieldId: Int = 42, hint: String? = "password"): PhraseEditorKey =
+        PhraseEditorKey.from(
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
+            fieldId = fieldId,
+            imeOptions = 0,
+            hintText = hint,
+        )
+
+    /** 构造普通文本字段 key。 */
+    private fun plainKey(fieldId: Int = 42, hint: String? = "note"): PhraseEditorKey =
+        PhraseEditorKey.from(
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_NORMAL,
+            fieldId = fieldId,
+            imeOptions = 0,
+            hintText = hint,
+        )
+
+    /** 构造目标快照。 */
+    private fun newTarget(
+        packageName: String = "com.example.app",
+        editorKey: PhraseEditorKey = passwordKey(),
+        connectionToken: Long = 7L,
+        inputSessionId: Long = 1L,
+        isOwnApp: Boolean = false,
+    ): PhraseTarget = PhraseTarget(
+        packageName = packageName,
+        editorKey = editorKey,
+        connectionToken = connectionToken,
+        inputSessionId = inputSessionId,
+        isOwnApp = isOwnApp,
+    )
+
+    /** 面板正常关闭：锁定 vault、清 pending 与恢复/选择状态、通知监听器。 */
+    @Test
+    fun `panel close locks vault and clears pending state`() {
+        val fixture = Fixture()
+        fixture.current = newTarget()
+        val request = fixture.controller.offerFill(PhraseFillKind.SECRET)
+        assertNotNull(request)
+        val reasons = mutableListOf<PhraseLockReason>()
+        fixture.controller.addLockListener("window") { reasons += it }
+
+        fixture.controller.onPanelClosed()
+
+        assertEquals(1, fixture.vault.lockAllCount)
+        assertNull(fixture.controller.peekPendingFill())
+        assertEquals(1, fixture.uiState.clearSelectionCount)
+        assertEquals(1, fixture.uiState.clearRestoreCount)
+        assertEquals(listOf(PhraseLockReason.PANEL_CLOSED), reasons)
+    }
+
+    /** 内部 Activity 流程期间键盘隐藏与面板 detach 事件不得误锁或清 restore。 */
+    @Test
+    fun `keyboard hide and panel close are skipped during internal activity flow`() {
+        val fixture = Fixture()
+        fixture.current = newTarget()
+        fixture.uiState.activityFlowActive = true
+        fixture.uiState.restorePending = true
+        val request = fixture.controller.offerFill(PhraseFillKind.SECRET)
+        assertNotNull(request)
+
+        fixture.controller.onKeyboardHidden()
+        fixture.controller.onPanelClosed()
+
+        assertEquals(0, fixture.vault.lockAllCount)
+        assertEquals(0, fixture.uiState.clearRestoreCount)
+        assertNotNull(
+            "internal activity flow must not clear pending fill unexpectedly",
+            fixture.controller.peekPendingFill(),
+        )
+
+        fixture.uiState.activityFlowActive = false
+        fixture.uiState.restorePending = false
+        fixture.controller.onKeyboardHidden()
+        assertEquals(1, fixture.vault.lockAllCount)
+    }
+
+    /** 待恢复请求非空时（Activity 启动/返回窗口）键盘隐藏不误锁。 */
+    @Test
+    fun `keyboard hide is skipped while restore request pending`() {
+        val fixture = Fixture()
+        fixture.current = newTarget()
+        fixture.uiState.restorePending = true
+        fixture.controller.onKeyboardHidden()
+        assertEquals(0, fixture.vault.lockAllCount)
+        fixture.uiState.restorePending = false
+        fixture.controller.onKeyboardHidden()
+        assertEquals(1, fixture.vault.lockAllCount)
+    }
+
+    /** 键盘隐藏锁定后，迟到的提交回调不得再消费旧 handle。 */
+    @Test
+    fun `late fill callback after keyboard hide lock is rejected`() {
+        val fixture = Fixture()
+        fixture.current = newTarget()
+        val request = fixture.controller.offerFill(PhraseFillKind.SECRET)
+        assertNotNull(request)
+        fixture.controller.onKeyboardHidden()
+        assertEquals(1, fixture.vault.lockAllCount)
+        assertEquals(PhraseFillTakeResult.Rejected, fixture.controller.takeForCommit(request!!.handle))
+    }
+
+    /** 屏幕关闭/设备锁定/应用后台/服务销毁不受 Activity 白名单保护，必须锁定。 */
+    @Test
+    fun `screen off device locked app background and service destroy always lock`() {
+        val fixture = Fixture()
+        fixture.current = newTarget()
+        fixture.uiState.activityFlowActive = true
+        fixture.uiState.restorePending = true
+
+        fixture.controller.onScreenOff()
+        fixture.controller.onDeviceLocked()
+        fixture.controller.onAppBackgrounded()
+        fixture.controller.onServiceDestroyed()
+
+        assertEquals(4, fixture.vault.lockAllCount)
+        assertEquals(4, fixture.uiState.clearRestoreCount)
+        assertEquals(4, fixture.uiState.clearSelectionCount)
+    }
+
+    /** 焦点丢失与输入解绑在内部流程中跳过，正常状态下锁定。 */
+    @Test
+    fun `focus lost and unbind lock only outside internal flow`() {
+        val fixture = Fixture()
+        fixture.current = newTarget()
+        fixture.uiState.activityFlowActive = true
+        fixture.controller.onFocusLost()
+        fixture.controller.onInputUnbound()
+        assertEquals(0, fixture.vault.lockAllCount)
+        assertEquals(0, fixture.uiState.clearRestoreCount)
+
+        fixture.uiState.activityFlowActive = false
+        fixture.controller.onFocusLost()
+        assertEquals(1, fixture.vault.lockAllCount)
+        fixture.controller.onInputUnbound()
+        assertEquals(2, fixture.vault.lockAllCount)
+    }
+
+    /** Activity 返回原宿主字段：保留恢复目标，普通明文可直接消费，secret 走确认后可消费。 */
+    @Test
+    fun `activity return restores same host field and supports restored selection`() {
+        val fixture = Fixture()
+        val original = newTarget(connectionToken = 7L, inputSessionId = 1L)
+        fixture.current = original
+        fixture.uiState.restorePending = true
+        fixture.controller.onInternalActivityLaunched()
+        fixture.controller.onInputSessionStarted(original)
+        assertTrue(fixture.controller.shouldRestorePhraseWindow())
+        assertEquals(0, fixture.vault.lockAllCount)
+
+        // 返回宿主后连接身份重建（同包同字段）
+        val returned = newTarget(connectionToken = 9L, inputSessionId = 2L)
+        fixture.current = returned
+        fixture.controller.onInputSessionStarted(returned)
+        assertEquals(0, fixture.vault.lockAllCount)
+        assertTrue(fixture.controller.shouldRestorePhraseWindow())
+        assertEquals(0, fixture.uiState.clearRestoreCount)
+
+        val plainRequest = requireNotNull(fixture.controller.offerRestoredSelection(PhraseFillKind.PLAIN))
+        // offerRestoredSelection 已消费原宿主目标，后续由请求自身绑定
+        assertFalse(fixture.controller.shouldRestorePhraseWindow())
+        assertTrue(
+            fixture.controller.takeForCommit(plainRequest.handle) is PhraseFillTakeResult.Accepted
+        )
+
+        fixture.controller.onInternalActivityLaunched()
+        val secretRequest = requireNotNull(fixture.controller.offerRestoredSelection(PhraseFillKind.SECRET))
+        val returnedAgain = newTarget(connectionToken = 10L, inputSessionId = 3L)
+        fixture.current = returnedAgain
+        assertEquals(PhraseTargetVerdict.CONFIRMATION_REQUIRED, fixture.controller.evaluate(secretRequest))
+        assertEquals(
+            PhraseFillTakeResult.ConfirmationRequired,
+            fixture.controller.takeForCommit(secretRequest.handle),
+        )
+        assertTrue(
+            "explicit confirmation may consume weak secret after return",
+            fixture.controller.takeForCommit(secretRequest.handle, confirmed = true) is PhraseFillTakeResult.Accepted
+        )
+        fixture.controller.onRestoreCompleted()
+        assertFalse(fixture.controller.shouldRestorePhraseWindow())
+    }
+
+    /** Activity 返回后目标字段/应用变化：清空并锁定，不恢复面板。 */
+    @Test
+    fun `activity return to different field clears and locks`() {
+        val fixture = Fixture()
+        fixture.current = newTarget(editorKey = passwordKey(fieldId = 42))
+        fixture.uiState.restorePending = true
+        fixture.controller.onInternalActivityLaunched()
+
+        val differentField = newTarget(editorKey = passwordKey(fieldId = 99), connectionToken = 9L)
+        fixture.current = differentField
+        fixture.controller.onInputSessionStarted(differentField)
+
+        assertEquals(1, fixture.vault.lockAllCount)
+        assertEquals(1, fixture.uiState.clearSelectionCount)
+        assertEquals(1, fixture.uiState.clearRestoreCount)
+        assertFalse(fixture.controller.shouldRestorePhraseWindow())
+        assertNull(fixture.controller.offerRestoredSelection(PhraseFillKind.PLAIN))
+    }
+
+    /** Activity 返回但没有任何待恢复请求：不保留旧目标，直接锁定。 */
+    @Test
+    fun `activity return without restore request locks`() {
+        val fixture = Fixture()
+        val original = newTarget()
+        fixture.current = original
+        fixture.uiState.restorePending = false
+        fixture.controller.onInternalActivityLaunched()
+        fixture.controller.onInputSessionStarted(original)
+
+        assertEquals(1, fixture.vault.lockAllCount)
+        assertEquals(1, fixture.uiState.clearRestoreCount)
+    }
+
+    /** 切换外部应用：锁定并清空 pending；同应用字段切换只清 pending 不锁。 */
+    @Test
+    fun `app switch locks while same app field change only clears pending`() {
+        val fixture = Fixture()
+        val fieldA = newTarget(editorKey = passwordKey(fieldId = 42))
+        val fieldB = newTarget(editorKey = passwordKey(fieldId = 43))
+        val otherApp = newTarget(packageName = "com.other.app")
+
+        fixture.current = fieldA
+        fixture.controller.onInputSessionStarted(fieldA)
+        assertNotNull(fixture.controller.offerFill(PhraseFillKind.SECRET))
+
+        fixture.current = fieldB
+        fixture.controller.onInputSessionStarted(fieldB)
+        assertEquals(0, fixture.vault.lockAllCount)
+        assertNull(fixture.controller.peekPendingFill())
+
+        fixture.current = otherApp
+        fixture.controller.onInputSessionStarted(otherApp)
+        assertEquals(1, fixture.vault.lockAllCount)
+        assertEquals(1, fixture.uiState.clearSelectionCount)
+        assertEquals(1, fixture.uiState.clearRestoreCount)
+    }
+
+    /** 本应用自己的输入（例如编辑页 EditText）绝不自动填充、不锁 vault、不清 Activity 恢复状态。 */
+    @Test
+    fun `own app input clears pending but keeps restore and vault`() {
+        val fixture = Fixture()
+        fixture.current = newTarget(isOwnApp = true)
+        fixture.uiState.restorePending = true
+        fixture.uiState.activityFlowActive = true
+
+        assertNull(fixture.controller.offerFill(PhraseFillKind.PLAIN))
+        fixture.controller.onInputSessionStarted(newTarget(isOwnApp = true))
+
+        assertEquals(0, fixture.vault.lockAllCount)
+        assertEquals(0, fixture.uiState.clearRestoreCount)
+        assertEquals(0, fixture.uiState.clearSelectionCount)
+    }
+
+    /** 超时 tick：已跟踪加密组剩余 TTL 为 0 时锁定并清 pending；touch 续期后不锁。 */
+    @Test
+    fun `timeout tick locks expired tracked group and touch keeps session alive`() {
+        val fixture = Fixture()
+        fixture.current = newTarget()
+        fixture.vault.remaining[1L] = 60_000L
+        fixture.controller.onEncryptedGroupVisible(1L)
+        fixture.controller.onGroupAccessed(1L)
+        assertEquals(listOf(1L), fixture.vault.touchedGroups)
+
+        fixture.controller.onTimeoutTick()
+        assertEquals(0, fixture.vault.lockAllCount)
+        assertEquals(1, fixture.vault.sweepCount)
+
+        fixture.current = newTarget()
+        assertNotNull(fixture.controller.offerFill(PhraseFillKind.SECRET))
+        fixture.vault.remaining[1L] = 0L
+        assertTrue(fixture.controller.onTimeoutTick())
+        assertEquals(1, fixture.vault.lockAllCount)
+        assertNull(fixture.controller.peekPendingFill())
+    }
+
+    /** 无跟踪组时超时 tick 只 sweep，不误锁。 */
+    @Test
+    fun `timeout tick without tracked groups does not lock`() {
+        val fixture = Fixture()
+        assertFalse(fixture.controller.onTimeoutTick())
+        assertEquals(0, fixture.vault.lockAllCount)
+        assertEquals(1, fixture.vault.sweepCount)
+    }
+
+    /** 锁监听器可注册/移除，并在锁定时收到原因。 */
+    @Test
+    fun `lock listeners are notified and removable`() {
+        val fixture = Fixture()
+        val reasons = mutableListOf<PhraseLockReason>()
+        fixture.controller.addLockListener("window") { reasons += it }
+        fixture.controller.onScreenOff()
+        fixture.controller.removeLockListener("window")
+        fixture.controller.onScreenOff()
+        assertEquals(listOf(PhraseLockReason.SCREEN_OFF), reasons)
+    }
+
+    /** onRestoreCompleted 清空待恢复目标；内部 Activity 启动会清除旧的 pending fill。 */
+    @Test
+    fun `restore completion clears host target and activity launch clears old fill`() {
+        val fixture = Fixture()
+        fixture.current = newTarget()
+        fixture.uiState.restorePending = true
+        assertNotNull(fixture.controller.offerFill(PhraseFillKind.SECRET))
+        fixture.controller.onInternalActivityLaunched()
+        assertNull("launching internal activity must not keep old pending fill", fixture.controller.peekPendingFill())
+        assertTrue(fixture.controller.shouldRestorePhraseWindow())
+        fixture.controller.onRestoreCompleted()
+        assertFalse(fixture.controller.shouldRestorePhraseWindow())
+    }
+
+    /** 无当前目标时 offerFill 失败并清理残留 pending；null 会话不锁 vault。 */
+    @Test
+    fun `no current target rejects offer and null session clears pending`() {
+        val fixture = Fixture()
+        fixture.current = newTarget()
+        assertNotNull(fixture.controller.offerFill(PhraseFillKind.PLAIN))
+        fixture.current = null
+        assertNull(fixture.controller.offerFill(PhraseFillKind.PLAIN))
+        assertNull(fixture.controller.peekPendingFill())
+        fixture.controller.onInputSessionStarted(null)
+        assertEquals(0, fixture.vault.lockAllCount)
+    }
+
+    /** 普通字段上的 secret 直接点击也必须确认（不能仅凭包名+字段自动提交）。 */
+    @Test
+    fun `secret on non password field requires confirmation before commit`() {
+        val fixture = Fixture()
+        val plain = newTarget(editorKey = plainKey())
+        fixture.current = plain
+        fixture.uiState.restorePending = false
+        val request = requireNotNull(fixture.controller.offerFill(PhraseFillKind.SECRET))
+        assertEquals(PhraseTargetVerdict.CONFIRMATION_REQUIRED, fixture.controller.evaluate(request))
+        assertEquals(PhraseFillTakeResult.ConfirmationRequired, fixture.controller.takeForCommit(request.handle))
+        assertNotNull(fixture.controller.peekPendingFill())
+        assertTrue(fixture.controller.takeForCommit(request.handle, confirmed = true) is PhraseFillTakeResult.Accepted)
+    }
+}

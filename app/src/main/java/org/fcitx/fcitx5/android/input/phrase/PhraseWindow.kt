@@ -13,6 +13,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -43,16 +44,19 @@ import timber.log.Timber
  *   普通组直接读取明文条目，加密组只在 `isUnlocked` 为 true 时收集解密结果，锁定/过期时立即
  *   清空适配器并显示锁定态；
  * - 状态归约全部交给 [PhrasePanelReducer]，窗口只负责数据加载、生命周期与把快照渲染到 [PhraseUi]；
- * - 点击条目经 [onFill] 调用 [FcitxInputMethodService.commitPhrase]；返回 false 时提示
- *   “请先聚焦输入框”；不写剪贴板；
+ * - 点击条目经 [onFill] 通过 [PhraseSessionController.offerFill] 绑定当前输入目标并生成一次性请求，
+ *   再由 [FcitxInputMethodService.commitPhrase] 校验目标/消费 handle 后提交；weak secret 弹出显式
+ *   确认（显示目标应用与条目标题）；返回 false 时提示“请先聚焦输入框”；不写剪贴板；
  * - 加密组条目点击前重新校验解锁会话并 `touch` 续期，过期则回到锁定态，绝不提交残留明文；
  * - 面板关闭（[onDetached]）时调用 `cancelUnlock()`/`lockAll()` 立即锁定加密分组并清空明文引用；
  * - Task 4 接线：标题栏扩展提供管理/搜索/新增入口（`PhraseManageActivity`/`PhraseSearchActivity`/
  *   `PhraseEditActivity`），锁定分组 tab 与锁定态解锁按钮拉起 `PhraseUnlockActivity`，条目长按
- *   提供编辑/删除（删除需确认）；所有 Activity 启动前登记 `PhraseUiController` 待恢复分组；
+ *   提供编辑/删除（删除需确认）；所有 Activity 启动前登记 `PhraseUiController` 待恢复分组并调用
+ *   [PhraseSessionController.onInternalActivityLaunched] 记录宿主目标；
  * - 旧窗口 detach 与 Activity 流程协调：Activity 运行中或仍有待恢复请求时跳过面板 detach 的
  *   `cancelUnlock()/lockAll()`，避免取消进行中的 pending handle 或清掉刚解锁的会话；返回后面板
- *   消费待恢复分组，正常关闭面板仍会锁定。后台/锁屏/超时的全局锁定由 Task 5 会话控制器补齐。
+ *   消费待恢复分组与搜索选中条目；正常关闭面板仍会锁定。键盘隐藏/锁屏/后台/超时的全局锁定由
+ *   [PhraseSessionController] 与 IME Service 生命周期接线补齐。
  *
  * 线程：UI 与状态字段只在主线程读写；仓库/解密在 IO 调度器执行，结果回到主线程渲染。
  * 安全：不记录条目内容/标题/密文/密钥；不把标题/内容放入 Intent；窗口销毁时取消协程并清空条目引用。
@@ -110,6 +114,15 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
     private var entriesJob: Job? = null
     private var lockWatchJob: Job? = null
 
+    /** 搜索/管理 Activity 返回后消费选中条目的协程；卸载/锁定时取消。 */
+    private var selectionJob: Job? = null
+
+    /** 本次窗口挂载是否已处理搜索选中条目（避免 groups 多次发射重复消费）。 */
+    private var restoredSelectionHandled: Boolean = false
+
+    /** 会话控制器（目标绑定填充、Activity 返回恢复与锁定清理）。 */
+    private val sessionController get() = service.phraseSessionController
+
     /** 面板标题。 */
     override val title: String by lazy {
         context.getString(R.string.phrases)
@@ -133,6 +146,8 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
      */
     override fun onAttached() {
         adapter.submitEntries(emptyList())
+        // 会话控制器锁定事件：同步清空适配器/条目/对话框明文，不在这里调用 lockAll。
+        sessionController.addLockListener(this) { onSessionLocked() }
         // Activity 返回后的恢复请求：只含分组 id/来源，选中对应分组并刷新；无请求时沿用进程内选中组。
         val restore = PhraseUiController.consumeRestore()
         val restoredGroupId = restore?.groupId
@@ -152,6 +167,18 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
                 showSnackbar(PhraseUnlockMessages.stringRes(message), Snackbar.LENGTH_LONG)
             }
         }
+        // 搜索/管理 Activity 返回的选中条目：只在确有恢复请求时消费；否则清掉旧选择。
+        val selectionPending = PhraseUiController.peekSelection() != null
+        if (restore == null || !selectionPending) {
+            if (restore == null && selectionPending) {
+                PhraseUiController.clearSelection()
+                sessionController.clearPendingFill()
+            }
+            sessionController.onRestoreCompleted()
+            restoredSelectionHandled = true
+        } else {
+            restoredSelectionHandled = false
+        }
         startLoading()
     }
 
@@ -170,12 +197,16 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
      * 锁定。Activity 自身 `onStop` 清空展示内容，后台/锁屏锁定由 Task 5 会话控制器负责。
      */
     override fun onDetached() {
+        service.phraseSessionController.removeLockListener(this)
         groupsJob?.cancel()
         groupsJob = null
         entriesJob?.cancel()
         entriesJob = null
         lockWatchJob?.cancel()
         lockWatchJob = null
+        val selectionInFlight = selectionJob != null
+        selectionJob?.cancel()
+        selectionJob = null
         groups = emptyList()
         selectedGroupId = null
         loadedGroupId = null
@@ -191,6 +222,14 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
                 manager.cancelUnlock()
                 manager.lockAll()
             }
+            // 清理 pending/选择/恢复并通知其它监听器；onPanelClosed 自身也会重查内部流程守卫。
+            service.phraseSessionController.onPanelClosed()
+        } else if (selectionInFlight) {
+            // 旧窗口在内部流程中卸载且仍在消费搜索结果：旧恢复请求已被本窗口消费，新窗口不会
+            // 再恢复，清掉选择/pending，避免迟到请求残留。
+            PhraseUiController.clearSelection()
+            service.phraseSessionController.clearPendingFill()
+            service.phraseSessionController.onRestoreCompleted()
         }
         snackbarInstance?.dismiss()
         snackbarInstance = null
@@ -261,6 +300,7 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         } else {
             render()
         }
+        maybeConsumeRestoredSelection()
     }
 
     /** 分组加载失败：清空条目并显示错误态，不记录异常消息以外泄敏感数据。 */
@@ -274,8 +314,99 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         } else {
             PhrasePanelError.LoadFailed
         }
+        PhraseUiController.clearSelection()
+        sessionController.clearPendingFill()
+        sessionController.onRestoreCompleted()
         adapter.submitEntries(emptyList())
         render()
+    }
+
+    /**
+     * 处理搜索/管理 Activity 返回时选中的条目（Task 5）。
+     *
+     * 只在确有选中条目时执行一次：根据分组类型创建一次性请求并绑定启动前记录的宿主目标；读取
+     * 条目时加密组必须仍解锁，读取/目标校验失败会清空选择与 pending 并提示；普通明文按目标匹配
+     * 直接提交，secret 仅在强目标时自动提交，否则弹出显式确认对话框（显示目标应用与条目标题）。
+     * 任何路径都不把明文放入 Intent/SharedPreferences/日志/剪贴板。
+     */
+    private fun maybeConsumeRestoredSelection() {
+        if (restoredSelectionHandled) return
+        val selection = PhraseUiController.peekSelection()
+        if (selection == null) {
+            restoredSelectionHandled = true
+            return
+        }
+        val manager = vaultManager ?: return
+        val group = groups.firstOrNull { it.id == selection.groupId }
+        restoredSelectionHandled = true
+        if (group == null) {
+            PhraseUiController.clearSelection()
+            sessionController.onRestoreCompleted()
+            return
+        }
+        selectionJob?.cancel()
+        selectionJob = service.lifecycleScope.launch {
+            val kind = if (group.encrypted) PhraseFillKind.SECRET else PhraseFillKind.PLAIN
+            val request = sessionController.offerRestoredSelection(kind)
+            if (request == null) {
+                PhraseUiController.clearSelection()
+                sessionController.onRestoreCompleted()
+                showSnackbar(R.string.phrase_fill_failed, Snackbar.LENGTH_SHORT)
+                return@launch
+            }
+            // 目标不匹配/无连接/过期时先拒绝，避免把明文字段读入内存。
+            if (sessionController.evaluate(request) == PhraseTargetVerdict.REJECTED) {
+                sessionController.clearPendingFill()
+                PhraseUiController.clearSelection()
+                sessionController.onRestoreCompleted()
+                showSnackbar(R.string.phrase_fill_failed, Snackbar.LENGTH_SHORT)
+                return@launch
+            }
+            if (group.encrypted && !manager.isUnlocked(group.id)) {
+                sessionController.clearPendingFill()
+                PhraseUiController.clearSelection()
+                sessionController.onRestoreCompleted()
+                showSnackbar(R.string.phrase_error_unlock_required, Snackbar.LENGTH_SHORT)
+                return@launch
+            }
+            val entry = try {
+                withContext(Dispatchers.IO) {
+                    manager.entries(group.id).first().firstOrNull { it.id == selection.entryId }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                sessionController.clearPendingFill()
+                PhraseUiController.clearSelection()
+                sessionController.onRestoreCompleted()
+                showSnackbar(R.string.phrase_error_load, Snackbar.LENGTH_SHORT)
+                return@launch
+            }
+            if (entry == null) {
+                sessionController.clearPendingFill()
+                PhraseUiController.clearSelection()
+                sessionController.onRestoreCompleted()
+                showSnackbar(R.string.phrase_error_entry_not_found, Snackbar.LENGTH_SHORT)
+                return@launch
+            }
+            // 读取期间会话可能刚好过期/被锁定：绝不提交残留明文。
+            if (group.encrypted && !manager.isUnlocked(group.id)) {
+                sessionController.clearPendingFill()
+                PhraseUiController.clearSelection()
+                sessionController.onRestoreCompleted()
+                showSnackbar(R.string.phrase_error_unlock_required, Snackbar.LENGTH_SHORT)
+                return@launch
+            }
+            PhraseUiController.consumeSelection()
+            sessionController.onRestoreCompleted()
+            if (service.commitPhrase(entry.content, request)) return@launch
+            if (sessionController.evaluate(request) == PhraseTargetVerdict.CONFIRMATION_REQUIRED) {
+                confirmFill(entry, request)
+            } else {
+                sessionController.clearPendingFill()
+                showSnackbar(R.string.phrase_fill_failed, Snackbar.LENGTH_SHORT)
+            }
+        }
     }
 
     /**
@@ -308,6 +439,7 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
                 return
             }
             vaultLocked = false
+            sessionController.onEncryptedGroupVisible(selected.id)
             startLockWatcher(selected.id)
         }
 
@@ -397,6 +529,32 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         render()
     }
 
+    /**
+     * 会话控制器锁定监听：同步清空面板内全部明文引用、适配器、对话框与在途加载。
+     *
+     * 由 [PhraseSessionController] 在锁屏/超时/后台/焦点丢失等事件触发；不在这里调用 `lockAll`
+     * （控制器已锁定 vault）。加密分组进入锁定态；普通分组清空后重新加载（明文不敏感但保持
+     * 视图一致）。监听器在主线程回调，窗口已 detach 时会先移除监听器，不会触碰已销毁视图。
+     */
+    private fun onSessionLocked() {
+        entriesJob?.cancel()
+        entriesJob = null
+        lockWatchJob?.cancel()
+        lockWatchJob = null
+        selectionJob?.cancel()
+        selectionJob = null
+        entries = emptyList()
+        panelError = null
+        dismissActiveDialog()
+        adapter.submitEntries(emptyList())
+        val selected = currentSnapshot().selectedGroup
+        vaultLocked = selected?.encrypted == true
+        render()
+        if (selected != null && !selected.encrypted) {
+            refresh()
+        }
+    }
+
     /** 关闭当前长按/删除确认对话框；锁定或错误时同步调用，避免继续显示已解密标题。 */
     private fun dismissActiveDialog() {
         activeDialog?.dismiss()
@@ -404,12 +562,16 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
     }
 
     /**
-     * 条目点击处理：校验分组与（如需）解锁会话后提交明文，不写剪贴板。
+     * 条目点击处理：校验分组与（如需）解锁会话后，通过会话控制器登记目标并消费一次性请求提交。
      *
-     * 普通组直接调用 [FcitxInputMethodService.commitPhrase]；加密组先确认会话仍解锁并 `touch`
-     * 续期，过期则回到锁定态并中止提交。提交返回 false（无输入连接）时显示“请先聚焦输入框”。
+     * 普通组与加密组共用同一条目标绑定提交路径：
+     * 1. 加密组先确认会话仍解锁并 `touch` 续期，过期则回到锁定态并中止提交；
+     * 2. [PhraseSessionController.offerFill] 绑定当前输入目标并生成一次性 handle；
+     * 3. [FcitxInputMethodService.commitPhrase] 校验 handle/目标/TTL 后原子提交，失败时按
+     *    `CONFIRMATION_REQUIRED` 弹出显式确认或提示“请先聚焦输入框”；
+     * 不写剪贴板，不把明文放入 Intent/SharedPreferences/日志。
      *
-     * @param entry 被点击的已解密条目。
+     * @param entry 被点击的已解密条目（明文只在内存与当前调用栈中使用）。
      */
     private fun onFill(entry: PhraseEntry) {
         if (entry.groupId != loadedGroupId) return
@@ -418,18 +580,92 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
             refresh()
             return
         }
+        val kind = if (group.encrypted) PhraseFillKind.SECRET else PhraseFillKind.PLAIN
         if (group.encrypted) {
             val manager = vaultManager
             if (manager == null || !manager.isUnlocked(group.id)) {
                 onVaultLocked(group.id)
                 return
             }
-            manager.touch(group.id)
+            sessionController.onGroupAccessed(group.id)
         }
-        if (service.commitPhrase(entry.content)) {
+        val request = sessionController.offerFill(kind)
+        if (request == null) {
+            showFocusInputHint()
             return
         }
-        showFocusInputHint()
+        if (service.commitPhrase(entry.content, request)) {
+            return
+        }
+        if (sessionController.evaluate(request) == PhraseTargetVerdict.CONFIRMATION_REQUIRED) {
+            confirmFill(entry, request)
+        } else {
+            sessionController.clearPendingFill()
+            showFocusInputHint()
+        }
+    }
+
+    /**
+     * 对弱目标 secret 弹出显式确认对话框（显示条目标题与目标应用）。
+     *
+     * 仅在包名+字段指纹仍匹配、请求未过期时由 [onFill] 或搜索结果恢复路径调用；用户确认后以
+     * `confirmed = true` 消费一次性请求并提交，取消或对话框被锁定/卸载关闭时清理 pending。
+     * 对话框只展示标题与目标应用（包名/应用名），不展示内容；`activeDialog` 在锁定时统一关闭，
+     * 避免明文标题残留。
+     *
+     * @param entry 待填充条目（仅内存模型；标题用于用户确认）。
+     * @param request 当前待确认的一次性请求。
+     */
+    private fun confirmFill(entry: PhraseEntry, request: PhraseFillRequest) {
+        val targetApp = targetAppLabel(request.target.packageName)
+        val dialog = AlertDialog.Builder(snackbarCtx)
+            .setTitle(R.string.phrase_fill_confirm_title)
+            .setMessage(
+                snackbarCtx.getString(
+                    R.string.phrase_fill_confirm_message,
+                    entry.title,
+                    targetApp,
+                )
+            )
+            .setPositiveButton(R.string.phrase_fill_confirm_action) { _, _ ->
+                activeDialog = null
+                if (!service.commitPhrase(entry.content, request, confirmed = true)) {
+                    sessionController.clearPendingFill()
+                    showSnackbar(R.string.phrase_fill_failed, Snackbar.LENGTH_SHORT)
+                }
+            }
+            .setNegativeButton(R.string.phrase_cancel) { _, _ ->
+                activeDialog = null
+                sessionController.clearPendingFill()
+            }
+            .setOnCancelListener {
+                activeDialog = null
+                sessionController.clearPendingFill()
+            }
+            .create()
+        activeDialog?.dismiss()
+        activeDialog = dialog
+        service.showDialog(dialog)
+    }
+
+    /**
+     * 解析目标应用名用于确认对话框展示；无法解析时退回包名。
+     *
+     * 受 Android 11+ 包可见性限制可能抛异常，此时安全降级为包名，不记录日志、不泄露内容。
+     *
+     * @param packageName 目标宿主包名。
+     * @return 应用名或包名；空包名返回空串。
+     */
+    @Suppress("DEPRECATION")
+    private fun targetAppLabel(packageName: String): String {
+        if (packageName.isEmpty()) return packageName
+        return try {
+            val pm = service.packageManager
+            pm.getApplicationLabel(pm.getApplicationInfo(packageName, 0)).toString()
+                .ifEmpty { packageName }
+        } catch (e: Exception) {
+            packageName
+        }
     }
 
     /**
@@ -460,6 +696,20 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
     }
 
     /**
+     * 启动常用语内部 Activity：先登记原宿主输入目标，再使用 Service 上下文启动。
+     *
+     * 必须在 [PhraseUiController.requestRestore] 之后调用；[PhraseSessionController.onInternalActivityLaunched]
+     * 会记录原宿主输入身份并清除旧 pending，使返回后的面板恢复/搜索选中条目绑定到正确目标。Intent
+     * 已由调用方携带 `FLAG_ACTIVITY_NEW_TASK`，不包含任何明文/密钥。
+     *
+     * @param intent 指向常用语 Activity 的显式 Intent。
+     */
+    private fun launchPhraseActivity(intent: Intent) {
+        sessionController.onInternalActivityLaunched()
+        service.startActivity(intent)
+    }
+
+    /**
      * 拉起解锁页并登记待恢复分组。
      *
      * 从 Service 上下文启动 Activity，必须携带 `FLAG_ACTIVITY_NEW_TASK`；不传任何明文/密钥。
@@ -470,7 +720,7 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         PhraseUiController.requestRestore(groupId, PhraseActivitySource.PANEL)
         val intent = PhraseActivityContract.unlockIntent(service, groupId, PhraseActivitySource.PANEL)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        service.startActivity(intent)
+        launchPhraseActivity(intent)
     }
 
     /** 打开管理页（普通分组增改删、固定加密组解锁/锁定、条目管理与全组搜索）。 */
@@ -478,7 +728,7 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         PhraseUiController.requestRestore(selectedGroupId, PhraseActivitySource.PANEL)
         val intent = PhraseActivityContract.manageIntent(service, PhraseActivitySource.PANEL)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        service.startActivity(intent)
+        launchPhraseActivity(intent)
     }
 
     /** 打开搜索页（默认仅当前选中分组；锁定加密组不参与搜索）。 */
@@ -490,7 +740,7 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
             source = PhraseActivitySource.PANEL,
             allGroups = false,
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        service.startActivity(intent)
+        launchPhraseActivity(intent)
     }
 
     /** 打开新增页（预选当前分组；加密组未解锁时在保存前由编辑页拉起解锁）。 */
@@ -502,7 +752,7 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
             entryId = null,
             source = PhraseActivitySource.PANEL,
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        service.startActivity(intent)
+        launchPhraseActivity(intent)
     }
 
     /**
@@ -527,7 +777,7 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
             entryId = entry.id,
             source = PhraseActivitySource.PANEL,
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        service.startActivity(intent)
+        launchPhraseActivity(intent)
     }
 
     /**

@@ -306,7 +306,8 @@ class KawaiiBarComponent : UniqueViewComponent<KawaiiBarComponent, FrameLayout>(
                 }
                 phraseButton.setOnClickListener {
                     // PhraseWindow.onAttached 会消费 PhraseUiController 的待恢复分组（Activity 返回后选中）；
-                    // 管理/搜索/新增/解锁 Activity 由面板扩展栏通过 Service 上下文启动并登记恢复。
+                    // 管理/搜索/新增/解锁 Activity 由面板扩展栏通过 Service 上下文启动并登记恢复；
+                    // PhraseWindow.launchPhraseActivity 会在启动前通过 PhraseSessionController 绑定宿主输入目标。
                     windowManager.attachWindow(PhraseWindow())
                 }
                 moreButton.setOnClickListener {
@@ -480,6 +481,12 @@ class KawaiiBarComponent : UniqueViewComponent<KawaiiBarComponent, FrameLayout>(
     }
 
     override fun onWindowDetached(window: InputWindow) {
+        if (window is PhraseWindow) {
+            // 常用语面板关闭：由会话控制器清理待填充/选择/恢复状态并锁定（内部 Activity 流程或
+            // 待恢复请求期间自动跳过，避免启动解锁/编辑/搜索 Activity 时误锁）。
+            // PhraseWindow.onDetached 已先同步清空适配器与对话框明文并处理常规面板锁定。
+            service.phraseSessionController.onPanelClosed()
+        }
         barStateMachine.push(WindowDetached)
     }
 

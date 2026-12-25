@@ -387,6 +387,10 @@
     <string name="phrase_error_load">Failed to load phrases. Please try again later.</string>
     <string name="phrase_error_decrypt">Unable to decrypt phrases. Please unlock the group again.</string>
     <string name="phrase_focus_input">Focus an input field first</string>
+    <string name="phrase_fill_confirm_title">Fill phrase?</string>
+    <string name="phrase_fill_confirm_message">Fill “%1$s” into %2$s?</string>
+    <string name="phrase_fill_confirm_action">Fill</string>
+    <string name="phrase_fill_failed">Couldn’t fill. Focus the input field again and reselect the phrase.</string>
     <!-- Phrases activities -->
     <string name="phrase_add">Add phrase</string>
     <string name="phrase_search">Search</string>

@@ -35,6 +35,7 @@ import org.fcitx.fcitx5.android.input.keyboard.CommonKeyActionListener
 import org.fcitx.fcitx5.android.input.keyboard.KeyboardHeightPercentBase.DisplayMetrics
 import org.fcitx.fcitx5.android.input.keyboard.KeyboardHeightPercentBase.RealSize
 import org.fcitx.fcitx5.android.input.keyboard.KeyboardWindow
+import org.fcitx.fcitx5.android.input.phrase.PhraseWindow
 import org.fcitx.fcitx5.android.input.picker.emojiPicker
 import org.fcitx.fcitx5.android.input.picker.emoticonPicker
 import org.fcitx.fcitx5.android.input.picker.symbolPicker
@@ -331,6 +332,12 @@ class InputView(
     fun startInput(info: EditorInfo, capFlags: CapabilityFlags, restarting: Boolean = false) {
         broadcaster.onStartInput(info, capFlags)
         returnKeyDrawable.updateDrawableOnEditorInfo(info)
+        // Activity 返回且原宿主输入目标仍匹配时优先恢复常用语面板；否则按原逻辑回到键盘。
+        // 目标不匹配/无连接/无待恢复请求时 shouldRestorePhraseWindow() 返回 false，保持安全。
+        if (service.phraseSessionController.shouldRestorePhraseWindow()) {
+            windowManager.attachWindow(PhraseWindow())
+            return
+        }
         if (focusChangeResetKeyboard || !restarting) {
             windowManager.attachWindow(KeyboardWindow)
         }
