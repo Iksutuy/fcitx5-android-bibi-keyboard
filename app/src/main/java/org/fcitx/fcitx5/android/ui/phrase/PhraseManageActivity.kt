@@ -1006,9 +1006,9 @@ class PhraseManageActivity : AppCompatActivity() {
      * @param dialog 待展示对话框。
      * @param onDismiss 对话框关闭时的额外清理回调（例如清空密码输入）。
      */
-    private fun showDialog(dialog: AlertDialog, onDismiss: (() -> Unit)? = null) {
+    private fun showDialog(dialog: AlertDialog, onDismiss: () -> Unit = {}) {
         dialog.setOnDismissListener {
-            onDismiss?.invoke()
+            onDismiss()
             if (activeDialog === dialog) activeDialog = null
         }
         activeDialog?.dismiss()
