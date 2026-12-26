@@ -5,7 +5,9 @@
 package org.fcitx.fcitx5.android.input.phrase
 
 import android.content.Intent
+import android.view.KeyEvent
 import android.view.View
+import android.view.WindowManager
 import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.snackbar.Snackbar
@@ -18,6 +20,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.monica.MonicaBridgeSession
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
@@ -60,10 +63,13 @@ import timber.log.Timber
  *   `PhraseUiController` 待恢复分组并调用 [PhraseSessionController.onInternalActivityLaunched] 记录
  *   宿主目标；
  * - 面板内解锁（用户已批准的改进）：锁定分组 tab 与锁定态解锁按钮进入 [PhraseInlineUnlockController]
- *   驱动的页内解锁，不启动 `PhraseUnlockActivity`/不弹 AlertDialog/不收起输入法；密码由
- *   [PhraseUnlockKeyboard] 输入到固定缓冲，成功经既有 `unlockWithPassword`/`initializeWithPassword`
- *   校验后刷新条目。仅“无密码包装且已有条目”的指纹提示使用既有透明 `PhraseUnlockActivity`
- *   作为次要入口（系统 BiometricPrompt 只能经 Activity 弹出），密码路径与 Activity 完全隔离；
+ *   驱动的页内解锁，不弹 AlertDialog/不收起输入法；密码由 [PhraseUnlockKeyboard] 输入到固定缓冲
+ *   （可打印非空白 ASCII；空组需二次输入确认），成功经既有 `unlockWithPassword`/
+ *   `initializeWithPassword` 校验后刷新条目。`CONFIGURED_FINGERPRINT` 与 `FINGERPRINT_ONLY` 提供
+ *   指纹次要按钮，所有模式提供“完整解锁页”次要出口：二者显式启动既有透明 `PhraseUnlockActivity`
+ *   （系统 BiometricPrompt/系统键盘非 ASCII 密码只能经 Activity 完成）；面板内密码提交路径不启动
+ *   Activity。内联解锁期间 IME 服务消费全部物理按键（ASCII/退格/Enter 路由到本状态机，绝不
+ *   转发宿主应用），IME 窗口开启 `FLAG_SECURE`，退出/卸载时清零密码缓冲；
  * - 旧窗口 detach 与 Activity 流程协调：Activity 运行中或仍有待恢复请求时跳过面板 detach 的
  *   `cancelUnlock()/lockAll()`，避免取消进行中的 pending handle 或清掉刚解锁的会话；返回后面板
  *   消费待恢复分组与搜索选中条目；正常关闭面板仍会锁定。键盘隐藏/锁屏/后台/超时的全局锁定由
@@ -112,6 +118,7 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
                 onSubmit = { submitInlineUnlock() },
                 onCancel = { cancelInlineUnlock() },
                 onFingerprint = { onInlineFingerprintRequested() },
+                onFullUnlock = { onInlineFullUnlockRequested() },
             )
         }
     }
@@ -133,6 +140,9 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
 
     /** 面板内解锁无操作超时清理协程。 */
     private var inlineIdleTimeoutJob: Job? = null
+
+    /** 是否已为当前 IME 窗口设置 FLAG_SECURE（仅在面板内解锁激活期间保持）。 */
+    private var inlineUnlockSecureApplied: Boolean = false
 
     private var repository: PhraseRepository? = null
     private var vaultManager: PhraseVaultManager? = null
@@ -182,6 +192,8 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         adapter.submitEntries(emptyList())
         // 会话控制器锁定事件：同步清空适配器/条目/对话框明文，不在这里调用 lockAll。
         sessionController.addLockListener(this) { onSessionLocked() }
+        // 物理键盘路由：内联解锁激活时由 IME 服务拦截并消费所有硬件按键，绝不转发给宿主应用。
+        PhraseInlineUnlockHardwareInput.register(this) { event -> handleInlineHardwareKey(event) }
         // Activity 返回后的恢复请求：只含分组 id/来源，选中对应分组并刷新；无请求时沿用进程内选中组。
         val restore = PhraseUiController.consumeRestore()
         val restoredGroupId = restore?.groupId
@@ -238,6 +250,7 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
      */
     override fun onDetached() {
         service.phraseSessionController.removeLockListener(this)
+        PhraseInlineUnlockHardwareInput.unregister(this)
         // 面板内解锁：无论面板以何种原因卸载，先取消所有在途协程并清零密码缓冲。
         abandonInlineUnlock(lockGroup = false)
         groupsJob?.cancel()
@@ -807,7 +820,8 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
      * 分组 tab 点击处理：先选中并刷新；未解锁的固定加密组同时进入面板内解锁（不启动 Activity）。
      *
      * 已解锁加密组与普通组只切换分组；锁定组进入面板内解锁页（不启动 Activity、不收起输入法）；
-     * 仅“仅指纹包装且已有条目”模式提供指纹次要按钮，复用既有透明解锁 Activity。
+     * 指纹按钮在 `CONFIGURED_FINGERPRINT`/`FINGERPRINT_ONLY` 显示，非 Idle 均提供“完整解锁页”
+     * 出口，二者复用既有透明解锁 Activity。
      *
      * @param group 被点击的分组。
      */
@@ -827,8 +841,8 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
     /**
      * 锁定态“解锁”按钮：对当前选中的加密分组进入面板内解锁；不匹配时仅刷新。
      *
-     * 已有密码包装→面板内输入密码解锁；空组无包装→面板内设置备用密码并解锁；仅指纹包装且已有
-     * 条目→面板内提示并仅提供指纹次要按钮（经既有透明 Activity 走系统认证）。
+     * 已有密码包装→面板内输入密码解锁；空组无包装→面板内两轮输入设置备用密码并解锁；仅指纹包装
+     * 且已有条目→面板内提示指纹/完整解锁页（经既有透明 Activity 走系统认证）。
      */
     private fun onUnlockRequested() {
         val group = currentSnapshot().selectedGroup ?: return
@@ -870,9 +884,31 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         render()
         inlineUnlockJob = service.lifecycleScope.launch {
             try {
-                val fallback = withContext(Dispatchers.IO) { manager.passwordFallbackState(groupId) }
+                // Opening 读取加超时兜底：挂起/异常不会让解锁页永久停在“正在检查解锁方式”。
+                val fallback = withTimeoutOrNull(PhraseInlineUnlockPolicy.INLINE_LOOKUP_TIMEOUT_MS) {
+                    withContext(Dispatchers.IO) { manager.passwordFallbackState(groupId) }
+                }
                 if (!isActive) return@launch
-                if (selectedGroupId != groupId || loadedGroupId != groupId || manager.isUnlocked(groupId)) {
+                if (fallback == null) {
+                    if (inlineUnlock.failOpen(token, groupId, PhraseInlineUnlockFailure.Timeout)) {
+                        restartInlineIdleTimer()
+                        render()
+                    }
+                    return@launch
+                }
+                if (selectedGroupId != groupId || loadedGroupId != groupId) {
+                    // 分组切换/窗口卸载后早退：只取消本次 Opening token，不覆盖新一轮状态/不锁 vault。
+                    if (inlineUnlock.cancelOpening(token, groupId)) {
+                        render()
+                    }
+                    return@launch
+                }
+                if (manager.isUnlocked(groupId)) {
+                    // 已被外部流程（完整解锁页/指纹 Activity 等）解锁：退出 Opening 并加载明文条目。
+                    if (inlineUnlock.cancelOpening(token, groupId)) {
+                        render()
+                        refresh()
+                    }
                     return@launch
                 }
                 val mode = PhraseInlineUnlockPolicy.modeFor(fallback)
@@ -887,7 +923,17 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
                 } else {
                     null
                 }
-                if (!inlineUnlock.ready(token, groupId, mode, failure, cooldown)) return@launch
+                if (!inlineUnlock.ready(
+                        token = token,
+                        groupId = groupId,
+                        mode = mode,
+                        failure = failure,
+                        cooldownRemainingMs = cooldown,
+                        fingerprintAvailable = PhraseInlineUnlockPolicy.showsFingerprint(fallback),
+                    )
+                ) {
+                    return@launch
+                }
                 if (cooldown > 0L) startInlineCooldownWatcher(groupId)
                 restartInlineIdleTimer()
                 render()
@@ -934,6 +980,8 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         val manager = vaultManager ?: return
         val submit = inlineUnlock.submit()
         if (submit == null) {
+            // 首轮确认/本地校验失败仍停留在解锁页：重置空闲超时并渲染错误/确认提示。
+            if (inlineUnlock.isActive()) restartInlineIdleTimer()
             render()
             return
         }
@@ -1027,18 +1075,66 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
     }
 
     /**
-     * 面板内指纹次要按钮：仅“仅指纹包装且已有条目”模式可用。
+     * 面板内指纹次要按钮：`fingerprintAvailable` 为 true 时可用（`CONFIGURED_FINGERPRINT` 与
+     * `FINGERPRINT_ONLY`，由 `passwordFallbackState` 推导）。
      *
      * 先清零缓冲并退出面板内状态机，再复用既有透明 `PhraseUnlockActivity`（系统 BiometricPrompt
-     * 只能经 Activity 弹出）；密码路径与本入口完全隔离。
+     * 只能经 Activity 弹出）；仅作为次要入口，密码提交路径不调用本方法。
      */
     private fun onInlineFingerprintRequested() {
         val ready = inlineUnlock.state() as? PhraseInlineUnlockState.Ready ?: return
-        if (!PhraseInlineUnlockPolicy.showsFingerprint(ready.mode)) return
+        if (!ready.fingerprintAvailable) return
         val groupId = ready.groupId
         abandonInlineUnlock(lockGroup = true)
         render()
         launchUnlock(groupId)
+    }
+
+    /**
+     * “完整解锁页”次要出口：为已有非 ASCII 密码/需要系统完整解锁的用户提供明确路径。
+     *
+     * 点击后清零缓冲、退出面板内状态机并启动既有透明 `PhraseUnlockActivity`（完整页支持系统
+     * 键盘输入任意允许字符与生物识别）；键盘/密码提交流程本身仍不启动 Activity。
+     */
+    private fun onInlineFullUnlockRequested() {
+        val groupId = inlineUnlock.state().groupId ?: return
+        abandonInlineUnlock(lockGroup = true)
+        render()
+        launchUnlock(groupId)
+    }
+
+    /**
+     * 物理键盘按键处理（由 `FcitxInputMethodService` 在 `onKeyDown/onKeyUp` 最前面派发）。
+     *
+     * 内联解锁激活时消费所有按键并返回 true，绝不转发给宿主应用/InputConnection；仅在
+     * ACTION_DOWN 且密码输入可用时把可打印非空白 ASCII、退格、Enter 路由到状态机，其余按键
+     * （修饰键/空白/非 ASCII/抬起/仅指纹或 Opening/Failed 状态）只消费不产生动作。
+     *
+     * @param event 物理按键事件。
+     * @return true 表示事件已由解锁页消费；false 表示未激活，交回原引擎路径。
+     */
+    private fun handleInlineHardwareKey(event: KeyEvent): Boolean {
+        val state = inlineUnlock.state()
+        if (state == PhraseInlineUnlockState.Idle) return false
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            val ready = state as? PhraseInlineUnlockState.Ready
+            val action = PhraseInlineUnlockHardwareInputPolicy.resolve(
+                isActionDown = true,
+                isBackspaceKey = event.keyCode == KeyEvent.KEYCODE_DEL ||
+                    event.keyCode == KeyEvent.KEYCODE_FORWARD_DEL,
+                isSubmitKey = event.keyCode == KeyEvent.KEYCODE_ENTER ||
+                    event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER,
+                unicodeChar = event.unicodeChar,
+                passwordEntryEnabled = ready?.passwordEntryEnabled == true,
+            )
+            when (action) {
+                is PhraseInlineHardwareAction.Input -> onInlineCharacter(action.char)
+                PhraseInlineHardwareAction.Backspace -> onInlineBackspace()
+                PhraseInlineHardwareAction.Submit -> submitInlineUnlock()
+                PhraseInlineHardwareAction.Consume -> Unit
+            }
+        }
+        return true
     }
 
     /**
@@ -1096,6 +1192,29 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         if (lockGroup && groupId != null) {
             vaultManager?.lock(groupId)
         }
+        updateInlineUnlockWindowSecurity(false)
+    }
+
+    /**
+     * 内联解锁激活期间为 IME 窗口设置 `FLAG_SECURE`，退出/卸载时清除，降低系统截屏/录屏
+     * 捕获解锁页（掩码/错误提示/键盘）的风险。仅影响 Fcitx IME 窗口自身，不改变其他窗口策略；
+     * 进程内内存残余/系统级截屏属平台限制。
+     *
+     * @param active true 表示内联解锁处于 Opening/Ready/Failed；false 表示 Idle/已卸载。
+     */
+    private fun updateInlineUnlockWindowSecurity(active: Boolean) {
+        val window = service.window?.window
+        if (active) {
+            if (window != null && !inlineUnlockSecureApplied) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                inlineUnlockSecureApplied = true
+            }
+        } else {
+            if (window != null && inlineUnlockSecureApplied) {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+            inlineUnlockSecureApplied = false
+        }
     }
 
     /**
@@ -1113,11 +1232,12 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
     }
 
     /**
-     * 拉起既有透明解锁 Activity 并登记待恢复分组（仅指纹次要入口/系统生物识别使用）。
+     * 拉起既有透明解锁 Activity 并登记待恢复分组（仅指纹/完整解锁页次要出口使用）。
      *
-     * 密码路径不走此方法：它只由 [onInlineFingerprintRequested] 调用；系统 BiometricPrompt 只能
-     * 经 Activity 弹出，因此该入口保留且不携带任何明文/密钥。从 Service 上下文启动 Activity，
-     * 必须携带 `FLAG_ACTIVITY_NEW_TASK`。
+     * 面板内密码提交路径不走此方法：它只由 [onInlineFingerprintRequested]（系统 BiometricPrompt
+     * 只能经 Activity 弹出）与 [onInlineFullUnlockRequested]（非 ASCII 密码/完整解锁页出口）调用；
+     * 该入口不携带任何明文/密钥。从 Service 上下文启动 Activity，必须携带
+     * `FLAG_ACTIVITY_NEW_TASK`。
      *
      * @param groupId 目标加密分组 id。
      */
@@ -1322,6 +1442,8 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         // 面板内解锁优先于列表/锁定页：仅当分组仍选中、仍为加密组且仍锁定时显示解锁页；
         // 分组被删除、切换、外部解锁或管理器不可用时立即放弃并清零密码缓冲。
         val inlineState = inlineUnlock.state()
+        // 内联解锁活跃时开启 IME 窗口 FLAG_SECURE；Idle/放弃时清除。
+        updateInlineUnlockWindowSecurity(inlineState != PhraseInlineUnlockState.Idle)
         if (inlineState != PhraseInlineUnlockState.Idle) {
             val groupId = inlineState.groupId
             val group = groupId?.let { id -> groups.firstOrNull { it.id == id } }

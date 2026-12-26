@@ -13,11 +13,14 @@ import java.io.File
  * 面板内解锁与“常用语解锁”设置页的静态接线回归测试（纯 JVM，不引入 Robolectric）。
  *
  * 验证：
- * 1. 锁定分组 tab/解锁按钮只进入面板内解锁，密码路径不启动 Activity/AlertDialog；
- * 2. 指纹次要入口仅“仅指纹包装”模式可用，且仍复用既有透明 Activity；
- * 3. 取消/超时/会话锁定/卸载都会清空密码缓冲并锁定在途尝试；
- * 4. 设置页独立项、路由、首页入口、偏好键、默认值、动态 TTL 与面板关闭开关全部真实接线；
- * 5. 新增双语文案齐全、无新增 Room schema/migration、无占位实现/日志泄漏、无硬编码颜色。
+ * 1. 锁定分组 tab/解锁按钮只进入面板内解锁，密码提交路径不启动 Activity/AlertDialog；
+ * 2. 指纹按钮（CONFIGURED_FINGERPRINT/FINGERPRINT_ONLY）与“完整解锁页”出口复用既有透明 Activity，
+ *    与面板内密码路径隔离；恢复保护 TTL 跟随自动锁定设置 provider；
+ * 3. 取消/超时/会话锁定/卸载都会清空密码缓冲并锁定在途尝试；Opening 有超时/早退清理；
+ * 4. 物理键盘在内联解锁期间由 IME 服务消费并路由（ASCII/退格/Enter），绝不转发宿主应用；
+ * 5. 内联解锁期间 IME 窗口 FLAG_SECURE，退出清除；设置确认/指纹/掩码/验证中文案真实接线；
+ * 6. 设置页独立项、路由、首页入口、偏好键、默认值、动态 TTL 与面板关闭开关全部真实接线；
+ * 7. 新增双语文案齐全、无新增 Room schema/migration、无占位实现/日志泄漏、无硬编码颜色。
  *
  * 局限：只检查源码文本/资源存在性，**不验证运行时行为**；运行时依赖云端 CI 编译/测试与真机
  * 手工验收（面板高度、安全键盘触控、IME 不收起、系统指纹弹窗仍存在等）。
@@ -59,6 +62,12 @@ class PhraseInlineUnlockWiringTest {
         "app/src/main/java/org/fcitx/fcitx5/android/input/phrase/PhraseUnlockKeyboard.kt"
     private val keyboardLayoutPath =
         "app/src/main/java/org/fcitx/fcitx5/android/input/phrase/PhraseUnlockKeyboardLayout.kt"
+    private val hardwarePolicyPath =
+        "app/src/main/java/org/fcitx/fcitx5/android/input/phrase/PhraseInlineUnlockHardwareInputPolicy.kt"
+    private val hardwareInputPath =
+        "app/src/main/java/org/fcitx/fcitx5/android/input/phrase/PhraseInlineUnlockHardwareInput.kt"
+    private val servicePath =
+        "app/src/main/java/org/fcitx/fcitx5/android/input/FcitxInputMethodService.kt"
     private val fragmentPath =
         "app/src/main/java/org/fcitx/fcitx5/android/ui/main/settings/behavior/PhraseUnlockSettingsFragment.kt"
     private val settingsRoutePath =
@@ -80,6 +89,8 @@ class PhraseInlineUnlockWiringTest {
         inlineUiPath,
         keyboardPath,
         keyboardLayoutPath,
+        hardwarePolicyPath,
+        hardwareInputPath,
         fragmentPath,
         "app/src/main/java/org/fcitx/fcitx5/android/data/phrase/PhraseAutoLockTimeout.kt",
         windowPath,
@@ -107,6 +118,12 @@ class PhraseInlineUnlockWiringTest {
         "phrase_fixed_lock_summary",
         "phrase_inline_unlock_opening",
         "phrase_inline_unlock_use_fingerprint",
+        "phrase_inline_setup_ascii_hint",
+        "phrase_inline_use_full_unlock",
+        "phrase_inline_mask_ellipsis",
+        "phrase_inline_verifying",
+        "phrase_inline_next",
+        "phrase_inline_unlock_timeout",
         "phrase_inline_key_letters",
         "phrase_inline_key_digits",
         "phrase_inline_key_symbols",
@@ -150,20 +167,33 @@ class PhraseInlineUnlockWiringTest {
         assertFalse("submit must not show AlertDialog", submit.contains("AlertDialog"))
     }
 
-    /** 指纹入口仅“仅指纹包装”模式可用并复用既有透明 Activity；密码路径不经过它。 */
+    /** 指纹/完整解锁页次要入口复用既有透明 Activity；面板内密码路径不经过它们。 */
     @Test
-    fun `fingerprint secondary entry is isolated from password path`() {
+    fun `fingerprint and full unlock secondary entries are isolated from password path`() {
         val source = repoText(windowPath)
+        val opening = blockBetween(source, "private fun openInlineUnlock", "private fun onInlineCharacter")
+        assertTrue(
+            "inline unlock must derive fingerprint availability from fallback state",
+            opening.contains("fingerprintAvailable = PhraseInlineUnlockPolicy.showsFingerprint(fallback)"),
+        )
         val fingerprint = blockBetween(
             source,
             "private fun onInlineFingerprintRequested",
-            "private fun startInlineCooldownWatcher",
+            "private fun onInlineFullUnlockRequested",
         )
-        assertTrue("fingerprint handler must check mode policy", fingerprint.contains("PhraseInlineUnlockPolicy.showsFingerprint"))
+        assertTrue("fingerprint handler must check per-state availability", fingerprint.contains("ready.fingerprintAvailable"))
         assertTrue("fingerprint handler must reuse unlock activity", fingerprint.contains("launchUnlock(groupId)"))
         assertTrue("fingerprint handler must clear inline buffer", fingerprint.contains("abandonInlineUnlock(lockGroup = true)"))
 
-        // 既有透明 Activity 保留给指纹/非面板入口；密码 UI/键盘/状态机不得引用它。
+        val fullUnlock = blockBetween(
+            source,
+            "private fun onInlineFullUnlockRequested",
+            "private fun handleInlineHardwareKey",
+        )
+        assertTrue("full unlock exit must reuse existing unlock activity", fullUnlock.contains("launchUnlock(groupId)"))
+        assertTrue("full unlock exit must clear inline buffer", fullUnlock.contains("abandonInlineUnlock(lockGroup = true)"))
+
+        // 既有透明 Activity 保留给指纹/完整解锁页/非面板入口；密码 UI/键盘/状态机不得引用它。
         val unlockActivity = repoText(
             "app/src/main/java/org/fcitx/fcitx5/android/ui/phrase/PhraseUnlockActivity.kt"
         )
@@ -312,11 +342,23 @@ class PhraseInlineUnlockWiringTest {
         val inlineUi = repoText(inlineUiPath)
         assertTrue(inlineUi.contains("theme.keyTextColor"))
         assertTrue(inlineUi.contains("theme.altKeyTextColor"))
-        assertTrue(inlineUi.contains("theme.accentKeyBackgroundColor"))
+        // 错误提示使用主题 popupBackground/popupText 配对（对比度），不再用强调色当文字色。
+        assertTrue(inlineUi.contains("theme.popupBackgroundColor"))
+        assertTrue(inlineUi.contains("theme.popupTextColor"))
         assertTrue(inlineUi.contains("theme.clipboardEntryColor"))
         assertTrue(inlineUi.contains("R.string.phrase_unlock_title"))
+        assertTrue(inlineUi.contains("R.string.phrase_inline_use_full_unlock"))
+        assertTrue(inlineUi.contains("R.string.phrase_inline_setup_ascii_hint"))
+        assertTrue(inlineUi.contains("R.string.phrase_inline_verifying"))
+        assertTrue(inlineUi.contains("R.string.phrase_inline_mask_ellipsis"))
+        assertTrue(inlineUi.contains("R.string.phrase_inline_next"))
         assertTrue(inlineUi.contains("PhraseInlineUnlockFailure"))
         assertTrue(inlineUi.contains("PhraseUnlockMessages"))
+        assertTrue(
+            "full unlock button must be wired to callback",
+            inlineUi.contains("R.string.phrase_inline_use_full_unlock") &&
+                inlineUi.contains("onFullUnlock?.invoke()"),
+        )
         assertFalse("inline page must not hardcode colors", Regex("0x[0-9a-fA-F]{6,8}").containsMatchIn(inlineUi))
         assertFalse("inline page must not hardcode Color.parseColor", inlineUi.contains("Color.parseColor"))
 
@@ -325,6 +367,7 @@ class PhraseInlineUnlockWiringTest {
         assertTrue(keyboard.contains("theme.keyBackgroundColor"))
         assertTrue(keyboard.contains("theme.accentKeyBackgroundColor"))
         assertTrue(keyboard.contains("theme.keyPressHighlightColor"))
+        assertTrue("keys must use theme border color", keyboard.contains("theme.dividerColor"))
         assertTrue(keyboard.contains("R.string.phrase_inline_key_letters"))
         assertTrue(keyboard.contains("R.string.phrase_inline_key_digits"))
         assertTrue(keyboard.contains("R.string.phrase_inline_key_symbols"))
@@ -332,6 +375,127 @@ class PhraseInlineUnlockWiringTest {
         assertTrue(keyboard.contains("R.string.phrase_inline_key_backspace"))
         assertFalse("keyboard must not hardcode colors", Regex("0x[0-9a-fA-F]{6,8}").containsMatchIn(keyboard))
         assertFalse("keyboard must not hardcode Color.parseColor", keyboard.contains("Color.parseColor"))
+    }
+
+    /** I5：IME 服务在内联解锁激活时拦截所有物理按键，路由到状态机且绝不转发宿主应用。 */
+    @Test
+    fun `physical keyboard is intercepted and consumed during inline unlock`() {
+        val window = repoText(windowPath)
+        assertTrue(
+            "window must register hardware key handler",
+            window.contains("PhraseInlineUnlockHardwareInput.register(this) { event -> handleInlineHardwareKey(event) }"),
+        )
+        assertTrue(
+            "window must unregister hardware key handler on detach",
+            window.contains("PhraseInlineUnlockHardwareInput.unregister(this)"),
+        )
+        val handler = blockBetween(window, "private fun handleInlineHardwareKey", "private fun startInlineCooldownWatcher")
+        assertTrue("handler must only consume when inline unlock active", handler.contains("inlineUnlock.state()"))
+        assertTrue("handler must use pure routing policy", handler.contains("PhraseInlineUnlockHardwareInputPolicy.resolve("))
+        assertTrue("handler must route characters", handler.contains("PhraseInlineHardwareAction.Input -> onInlineCharacter(action.char)"))
+        assertTrue("handler must route backspace", handler.contains("PhraseInlineHardwareAction.Backspace -> onInlineBackspace()"))
+        assertTrue("handler must route submit", handler.contains("PhraseInlineHardwareAction.Submit -> submitInlineUnlock()"))
+        assertTrue("handler must consume all active keys", handler.contains("return true"))
+
+        val service = repoText(servicePath)
+        val keyDown = blockBetween(service, "override fun onKeyDown", "override fun onKeyUp")
+        assertTrue(
+            "onKeyDown must dispatch hardware keys to inline unlock first",
+            keyDown.contains("PhraseInlineUnlockHardwareInput.dispatch(event)"),
+        )
+        assertTrue(
+            "onKeyDown must consume before forwarding to Fcitx engine",
+            keyDown.indexOf("PhraseInlineUnlockHardwareInput.dispatch(event)") <
+                keyDown.indexOf("forwardKeyEvent(event)"),
+        )
+        assertTrue(
+            "onKeyDown must consume before notifying the physical keyboard manager",
+            keyDown.indexOf("PhraseInlineUnlockHardwareInput.dispatch(event)") <
+                keyDown.indexOf("inputDeviceMgr.evaluateOnKeyDown"),
+        )
+        val keyUp = blockBetween(service, "override fun onKeyUp", "onViewClicked")
+        assertTrue(
+            "onKeyUp must also consume inline unlock keys",
+            keyUp.contains("PhraseInlineUnlockHardwareInput.dispatch(event)"),
+        )
+        assertTrue(
+            "onKeyUp must consume before forwarding",
+            keyUp.indexOf("PhraseInlineUnlockHardwareInput.dispatch(event)") <
+                keyUp.indexOf("forwardKeyEvent(event)"),
+        )
+    }
+
+    /** M2：Opening 读取超时/切换分组早退不会永久挂起或误锁。 */
+    @Test
+    fun `opening lookup has timeout and early-exit cleanup`() {
+        val window = repoText(windowPath)
+        val opening = blockBetween(window, "private fun openInlineUnlock", "private fun onInlineCharacter")
+        assertTrue("lookup must be bounded by timeout", opening.contains("withTimeoutOrNull("))
+        assertTrue("lookup must use policy timeout constant", opening.contains("INLINE_LOOKUP_TIMEOUT_MS"))
+        assertTrue("timeout must enter Failed(Timeout)", opening.contains("PhraseInlineUnlockFailure.Timeout"))
+        assertTrue("early exit must clear only matching Opening token", opening.contains("inlineUnlock.cancelOpening(token, groupId)"))
+        assertTrue("external unlock must refresh entries", opening.contains("refresh()"))
+    }
+
+    /** M4：内联解锁期间 IME 窗口启用 FLAG_SECURE，退出/卸载清除。 */
+    @Test
+    fun `inline unlock applies flag secure while active and clears it on exit`() {
+        val window = repoText(windowPath)
+        assertTrue(window.contains("WindowManager.LayoutParams.FLAG_SECURE"))
+        val helper = blockBetween(
+            window,
+            "private fun updateInlineUnlockWindowSecurity",
+            "private fun launchPhraseActivity",
+        )
+        assertTrue("helper must add FLAG_SECURE", helper.contains("window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)"))
+        assertTrue("helper must clear FLAG_SECURE", helper.contains("window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)"))
+        val render = blockBetween(window, "private fun render()", "private fun currentSnapshot")
+        assertTrue(
+            "render must toggle secure flag from inline state",
+            render.contains("updateInlineUnlockWindowSecurity(inlineState != PhraseInlineUnlockState.Idle)"),
+        )
+        val abandon = blockBetween(window, "private fun abandonInlineUnlock", "private fun updateInlineUnlockWindowSecurity")
+        assertTrue("abandon must clear secure flag", abandon.contains("updateInlineUnlockWindowSecurity(false)"))
+        val detach = blockBetween(window, "override fun onDetached()", "\n    }")
+        assertTrue("detach must clear inline unlock/secure flag", detach.contains("abandonInlineUnlock(lockGroup = false)"))
+    }
+
+    /** I2：恢复保护 TTL 注入 provider，跟随自动锁定设置（max(60s, auto-lock TTL)）。 */
+    @Test
+    fun `restore protection ttl follows auto lock setting via provider`() {
+        val controller = repoText(sessionControllerPath)
+        assertTrue(controller.contains("restoreTtlMsProvider: () -> Long = { RESTORE_TTL_MS }"))
+        assertTrue(controller.contains("fun restoreTtlMsFor(autoLockTimeoutMs: Long): Long"))
+        assertTrue(controller.contains("maxOf(RESTORE_TTL_MS, autoLockTimeoutMs.coerceAtLeast(0L))"))
+        val prune = blockBetween(controller, "private fun pruneExpiredRestore", "private fun clearRestoreTargetLocked")
+        assertTrue("prune must read provider dynamically", prune.contains("restoreTtlMsProvider()"))
+        assertFalse("prune must not use fixed RESTORE_TTL_MS directly", prune.contains(">= RESTORE_TTL_MS"))
+        val service = repoText(servicePath)
+        assertTrue("service must inject restore TTL provider", service.contains("restoreTtlMsProvider ="))
+        assertTrue(
+            "service must derive restore TTL from auto lock setting",
+            service.contains("PhraseSessionController.restoreTtlMsFor(") &&
+                service.contains("AppPrefs.getInstance().phrase.autoLockTimeout.getValue().timeoutMs"),
+        )
+    }
+
+    /** I1/I3/M1/M6：设置确认阶段/指纹可用性/掩码提示/验证中文案在 UI 中真实接线。 */
+    @Test
+    fun `inline unlock ui handles setup confirmation fingerprint mask and verifying hints`() {
+        val inlineUi = repoText(inlineUiPath)
+        assertTrue("UI must render confirming hint", inlineUi.contains("state.confirming"))
+        assertTrue("UI must use confirm hint string", inlineUi.contains("R.string.phrase_password_confirm_hint"))
+        assertTrue("UI must show verifying hint", inlineUi.contains("R.string.phrase_inline_verifying"))
+        assertTrue("UI must use next label for first setup entry", inlineUi.contains("R.string.phrase_inline_next"))
+        assertTrue("UI must show mismatch failure", inlineUi.contains("PhraseInlineUnlockFailure.Mismatch"))
+        assertTrue("UI must show timeout failure", inlineUi.contains("PhraseInlineUnlockFailure.Timeout"))
+        assertTrue(
+            "UI must show fingerprint from Ready state",
+            inlineUi.contains("showFingerprint(state.fingerprintAvailable)"),
+        )
+        assertTrue("UI must show mask ellipsis", inlineUi.contains("R.string.phrase_inline_mask_ellipsis"))
+        assertTrue("UI must cap visible mask dots", inlineUi.contains("MAX_VISIBLE_MASK_DOTS"))
+        assertTrue("UI must expose full unlock exit", inlineUi.contains("R.string.phrase_inline_use_full_unlock"))
     }
 
     /** 新增文案在默认与简体中文资源中都有非空定义。 */

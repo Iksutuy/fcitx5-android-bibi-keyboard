@@ -7,6 +7,7 @@ package org.fcitx.fcitx5.android.input.phrase
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -14,6 +15,7 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.annotation.StringRes
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.phrase.crypto.PhrasePasswordError
 import org.fcitx.fcitx5.android.data.theme.Theme
@@ -23,12 +25,14 @@ import splitties.views.dsl.core.Ui
 import splitties.views.setPaddingDp
 
 /**
- * 面板内解锁页：标题/加密组名、掩码圆点、提示/错误、取消与可选指纹按钮 + 自包含安全键盘。
+ * 面板内解锁页：标题/加密组名、掩码圆点、提示/错误、取消、可选指纹按钮、“完整解锁页”次要出口
+ * 与自包含安全键盘（ASCII 主路径）。
  *
- * 只负责把 [PhraseInlineUnlockState] 渲染为主题化视图并转发点击；不访问 vault、不启动
- * Activity/不弹出对话框、不触碰输入连接。密码字符只保存在 [PhraseInlineUnlockController] 的
- * 固定缓冲中，本 UI 只渲染圆点数量，不读取密码内容；所有文案均来自双语字符串资源，颜色/尺寸
- * 来自 [Theme] 与常量。
+ * 只负责把 [PhraseInlineUnlockState] 渲染为主题化视图并转发点击；不访问 vault、不直接启动
+ * Activity/不弹出对话框、不触碰输入连接（“完整解锁页”/指纹出口仅回调窗口，由窗口显式启动既有
+ * 透明解锁页）。密码字符只保存在 [PhraseInlineUnlockController] 的固定缓冲中，本 UI 只渲染
+ * 圆点数量（超过 24 个时追加省略号提示），不读取密码内容；所有文案均来自双语字符串资源，
+ * 颜色/尺寸来自 [Theme] 与常量。错误文案使用 popupBackground/popupText 主题配对，保证对比度。
  *
  * @param ctx 上下文。
  * @param theme 当前主题（背景、文字、强调色与按钮底色）。
@@ -63,8 +67,23 @@ class PhraseInlineUnlockUi(
         /** 键盘与错误/掩码之间的间距（dp）。 */
         const val KEYBOARD_TOP_MARGIN_DP = 6
 
-        /** 指纹按钮顶部间距（dp）。 */
-        const val FINGERPRINT_TOP_MARGIN_DP = 12
+        /** 次要操作行（指纹/完整解锁页）顶部间距（dp）。 */
+        const val ACTIONS_TOP_MARGIN_DP = 6
+
+        /** 次要操作按钮之间/边缘间距（dp）。 */
+        const val ACTION_BUTTON_GAP_DP = 4
+
+        /** 次要操作按钮水平内边距（dp）。 */
+        const val ACTION_BUTTON_HORIZONTAL_PADDING_DP = 8
+
+        /** 错误提示圆角（dp）。 */
+        const val ERROR_CORNER_RADIUS_DP = 8
+
+        /** 错误提示水平内边距（dp）。 */
+        const val ERROR_HORIZONTAL_PADDING_DP = 10
+
+        /** 错误提示垂直内边距（dp）。 */
+        const val ERROR_VERTICAL_PADDING_DP = 4
 
         /** 标题字号（sp）。 */
         const val TITLE_TEXT_SIZE_SP = 16f
@@ -97,8 +116,11 @@ class PhraseInlineUnlockUi(
     /** 取消按钮/取消键回调。 */
     private var onCancel: (() -> Unit)? = null
 
-    /** 指纹次要按钮回调（仅“仅指纹包装”模式可见）。 */
+    /** 指纹次要按钮回调（`CONFIGURED_FINGERPRINT` 与 `FINGERPRINT_ONLY` 模式可见）。 */
     private var onFingerprint: (() -> Unit)? = null
+
+    /** “完整解锁页”次要出口回调（非 ASCII 密码/需要系统完整解锁时使用）。 */
+    private var onFullUnlock: (() -> Unit)? = null
 
     /** 当前渲染的分组与模式；变化时复位键盘页/Shift。 */
     private var renderedKey: Pair<Long, PhraseInlineUnlockMode>? = null
@@ -154,7 +176,18 @@ class PhraseInlineUnlockUi(
     private val errorView = TextView(ctx).apply {
         gravity = Gravity.CENTER
         textSize = BODY_TEXT_SIZE_SP
-        setTextColor(theme.accentKeyBackgroundColor)
+        // 使用主题 popupBackground/popupText 配对，保证浅色/深色主题下错误提示对比度。
+        setTextColor(theme.popupTextColor)
+        background = GradientDrawable().apply {
+            cornerRadius = ctx.dp(ERROR_CORNER_RADIUS_DP).toFloat()
+            setColor(theme.popupBackgroundColor)
+        }
+        setPaddingDp(
+            ERROR_HORIZONTAL_PADDING_DP,
+            ERROR_VERTICAL_PADDING_DP,
+            ERROR_HORIZONTAL_PADDING_DP,
+            ERROR_VERTICAL_PADDING_DP,
+        )
         visibility = View.GONE
     }
 
@@ -167,19 +200,55 @@ class PhraseInlineUnlockUi(
         onCancel = { onCancel?.invoke() },
     )
 
-    private val fingerprintButton = Button(ctx).apply {
-        setText(R.string.phrase_inline_unlock_use_fingerprint)
-        setTextColor(theme.keyTextColor)
-        textSize = BODY_TEXT_SIZE_SP
-        backgroundTintList = ColorStateList.valueOf(theme.clipboardEntryColor)
-        setPaddingDp(
-            HEADER_HORIZONTAL_PADDING_DP,
-            0,
-            HEADER_HORIZONTAL_PADDING_DP,
-            0,
-        )
+    /** 次要操作按钮统一样式（主题底色/文字色、允许两行避免窄屏截断）。 */
+    private fun createActionButton(@StringRes labelRes: Int, onClick: () -> Unit): Button =
+        Button(ctx).apply {
+            setText(labelRes)
+            setTextColor(theme.keyTextColor)
+            textSize = BODY_TEXT_SIZE_SP
+            backgroundTintList = ColorStateList.valueOf(theme.clipboardEntryColor)
+            maxLines = 2
+            minimumWidth = 0
+            minimumHeight = 0
+            setPaddingDp(
+                ACTION_BUTTON_HORIZONTAL_PADDING_DP,
+                ERROR_VERTICAL_PADDING_DP,
+                ACTION_BUTTON_HORIZONTAL_PADDING_DP,
+                ERROR_VERTICAL_PADDING_DP,
+            )
+            visibility = View.GONE
+            setOnClickListener { onClick() }
+        }
+
+    private val fingerprintButton = createActionButton(
+        R.string.phrase_inline_unlock_use_fingerprint,
+        onClick = { onFingerprint?.invoke() },
+    )
+
+    private val fullUnlockButton = createActionButton(
+        R.string.phrase_inline_use_full_unlock,
+        onClick = { onFullUnlock?.invoke() },
+    )
+
+    /** 次要操作行：指纹（可选）+ 完整解锁页出口。 */
+    private val actionsRow = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
         visibility = View.GONE
-        setOnClickListener { onFingerprint?.invoke() }
+        addView(
+            fingerprintButton,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                leftMargin = ctx.dp(ACTION_BUTTON_GAP_DP)
+                rightMargin = ctx.dp(ACTION_BUTTON_GAP_DP)
+            },
+        )
+        addView(
+            fullUnlockButton,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                leftMargin = ctx.dp(ACTION_BUTTON_GAP_DP)
+                rightMargin = ctx.dp(ACTION_BUTTON_GAP_DP)
+            },
+        )
     }
 
     override val root: View = LinearLayout(ctx).apply {
@@ -274,13 +343,12 @@ class PhraseInlineUnlockUi(
             },
         )
         addView(
-            fingerprintButton,
+            actionsRow,
             LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                topMargin = ctx.dp(FINGERPRINT_TOP_MARGIN_DP)
+                topMargin = ctx.dp(ACTIONS_TOP_MARGIN_DP)
             },
         )
     }
@@ -292,7 +360,8 @@ class PhraseInlineUnlockUi(
      * @param onBackspace 退格键。
      * @param onSubmit 确认键。
      * @param onCancel 取消按钮/取消键。
-     * @param onFingerprint 指纹次要按钮。
+     * @param onFingerprint 指纹次要按钮（`CONFIGURED_FINGERPRINT` / `FINGERPRINT_ONLY`）。
+     * @param onFullUnlock “完整解锁页”次要出口（非 ASCII 密码/系统完整解锁）。
      */
     fun setListeners(
         onCharacter: (Char) -> Unit,
@@ -300,12 +369,14 @@ class PhraseInlineUnlockUi(
         onSubmit: () -> Unit,
         onCancel: () -> Unit,
         onFingerprint: () -> Unit,
+        onFullUnlock: () -> Unit,
     ) {
         this.onCharacter = onCharacter
         this.onBackspace = onBackspace
         this.onSubmit = onSubmit
         this.onCancel = onCancel
         this.onFingerprint = onFingerprint
+        this.onFullUnlock = onFullUnlock
     }
 
     /**
@@ -324,6 +395,7 @@ class PhraseInlineUnlockUi(
                 showError(null)
                 showKeyboard(false)
                 showFingerprint(false)
+                showFullUnlock(false)
             }
 
             is PhraseInlineUnlockState.Opening -> {
@@ -333,6 +405,8 @@ class PhraseInlineUnlockUi(
                 showError(null)
                 showKeyboard(false)
                 showFingerprint(false)
+                // Opening 也可能因读取超时/挂起需要退出：提供完整解锁页出口。
+                showFullUnlock(true)
             }
 
             is PhraseInlineUnlockState.Failed -> {
@@ -342,6 +416,7 @@ class PhraseInlineUnlockUi(
                 showError(failureText(state.failure))
                 showKeyboard(false)
                 showFingerprint(false)
+                showFullUnlock(true)
             }
 
             is PhraseInlineUnlockState.Ready -> {
@@ -352,18 +427,29 @@ class PhraseInlineUnlockUi(
                 }
                 val passwordMode = state.passwordEntryEnabled
                 val failure = state.failure?.let { failureText(it) }
+                val hint = when {
+                    state.submitting -> ctx.getString(R.string.phrase_inline_verifying)
+                    failure != null -> null
+                    state.confirming -> ctx.getString(R.string.phrase_password_confirm_hint)
+                    else -> ctx.getString(hintResFor(state.mode))
+                }
                 showMask(passwordMode, state.inputLength)
-                // 有错误时用错误文案替代提示，避免窄面板下键盘被两行文字挤压。
-                showHint(if (failure == null) ctx.getString(hintResFor(state.mode)) else null)
+                showHint(hint)
                 showError(failure)
                 showKeyboard(passwordMode)
                 showFingerprint(state.fingerprintAvailable)
+                // 非 ASCII 密码/需要系统完整解锁时始终有明确出口（即使密码键盘不可用）。
+                showFullUnlock(true)
                 if (passwordMode) {
                     keyboard.setConfirmLabel(
-                        if (state.mode == PhraseInlineUnlockMode.SETUP_PASSWORD) {
-                            R.string.phrase_password_set_and_unlock
-                        } else {
-                            R.string.phrase_unlock
+                        when {
+                            state.mode == PhraseInlineUnlockMode.SETUP_PASSWORD && state.confirming ->
+                                R.string.phrase_password_set_and_unlock
+
+                            state.mode == PhraseInlineUnlockMode.SETUP_PASSWORD ->
+                                R.string.phrase_inline_next
+
+                            else -> R.string.phrase_unlock
                         }
                     )
                     keyboard.setTypingEnabled(!state.submitting && state.cooldownRemainingMs <= 0L)
@@ -405,6 +491,12 @@ class PhraseInlineUnlockUi(
             PhraseInlineUnlockPolicy.cooldownSeconds(failure.remainingMs),
         )
 
+        PhraseInlineUnlockFailure.Mismatch ->
+            ctx.getString(R.string.phrase_password_mismatch)
+
+        PhraseInlineUnlockFailure.Timeout ->
+            ctx.getString(R.string.phrase_inline_unlock_timeout)
+
         is PhraseInlineUnlockFailure.Vault -> ctx.getString(
             PhraseUnlockMessages.stringRes(PhraseUnlockMessages.fromVaultError(failure.error))
         )
@@ -418,7 +510,7 @@ class PhraseInlineUnlockUi(
      */
     private fun hintResFor(mode: PhraseInlineUnlockMode): Int = when (mode) {
         PhraseInlineUnlockMode.PASSWORD -> R.string.phrase_password_unlock_hint
-        PhraseInlineUnlockMode.SETUP_PASSWORD -> R.string.phrase_password_set_hint
+        PhraseInlineUnlockMode.SETUP_PASSWORD -> R.string.phrase_inline_setup_ascii_hint
         PhraseInlineUnlockMode.FINGERPRINT_ONLY -> R.string.phrase_password_requires_fingerprint
     }
 
@@ -426,7 +518,13 @@ class PhraseInlineUnlockUi(
     private fun showMask(visible: Boolean, length: Int = 0) {
         maskView.visibility = if (visible) View.VISIBLE else View.GONE
         maskView.text = if (visible) {
-            MASK_CHAR.repeat(length.coerceIn(0, MAX_VISIBLE_MASK_DOTS))
+            val dots = MASK_CHAR.repeat(length.coerceIn(0, MAX_VISIBLE_MASK_DOTS))
+            val truncated = length > MAX_VISIBLE_MASK_DOTS
+            if (truncated) {
+                dots + ctx.getString(R.string.phrase_inline_mask_ellipsis)
+            } else {
+                dots
+            }
         } else {
             ""
         }
@@ -459,8 +557,22 @@ class PhraseInlineUnlockUi(
         keyboard.root.visibility = if (visible) View.VISIBLE else View.GONE
     }
 
-    /** 显示/隐藏指纹次要按钮。 */
+    /** 显示/隐藏指纹次要按钮，并在按钮全部隐藏时收起操作行。 */
     private fun showFingerprint(visible: Boolean) {
         fingerprintButton.visibility = if (visible) View.VISIBLE else View.GONE
+        updateActionsRowVisibility()
+    }
+
+    /** 显示/隐藏“完整解锁页”次要出口，并在按钮全部隐藏时收起操作行。 */
+    private fun showFullUnlock(visible: Boolean) {
+        fullUnlockButton.visibility = if (visible) View.VISIBLE else View.GONE
+        updateActionsRowVisibility()
+    }
+
+    /** 任一次要按钮可见时显示操作行，否则隐藏避免占用键盘高度。 */
+    private fun updateActionsRowVisibility() {
+        val anyVisible = fingerprintButton.visibility == View.VISIBLE ||
+            fullUnlockButton.visibility == View.VISIBLE
+        actionsRow.visibility = if (anyVisible) View.VISIBLE else View.GONE
     }
 }

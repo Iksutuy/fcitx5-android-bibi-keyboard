@@ -100,8 +100,10 @@ interface PhraseUiStateHooks {
  * - 绑定一次性填充请求（[offerFill] / [offerRestoredSelection]），消费时验证目标（[takeForCommit]）；
  *   任何 `onStartInput`/输入会话变化都会先清空旧 pending（不跨会话保留，Activity 返回后的搜索
  *   选中条目是在返回后重新 offer）；
- * - Activity 启动前记录原宿主输入目标（[onInternalActivityLaunched]）并打上短 TTL
- *   （[RESTORE_TTL_MS]），返回时校验目标一致（[onInputSessionStarted]/[shouldRestorePhraseWindow]），
+ * - Activity 启动前记录原宿主输入目标（[onInternalActivityLaunched]）并打上 TTL
+ *   （默认 [RESTORE_TTL_MS]，生产环境经 [restoreTtlMsProvider] 跟随自动锁定设置取
+ *   max(60 秒, 当前 auto-lock TTL)），返回时校验目标一致（[onInputSessionStarted]/
+ *   [shouldRestorePhraseWindow]），
  *   不一致、过期或返回后再次隐藏/失焦/解绑则清空并锁定；
  * - `InputView` 自动恢复面板受 [PhraseInputViewRestorePolicy.PHRASE_INPUT_VIEW_RESTORE_ENABLED]
  *   控制；Task 0 真机 spike 通过前该开关为 false，回退为仅键盘窗口并保留目标绑定提交；
@@ -131,6 +133,9 @@ interface PhraseUiStateHooks {
  * 参数为触发锁定的原因，null 表示启动内部 Activity 前。默认空实现以保持旧测试/调用方兼容。
  * @param shouldPreserveRestoreTarget 外部 Monica 授权页进行中时为 true；此时普通锁事件保留
  * 授权前记录的宿主目标，返回后仍只按该原始目标匹配。默认 true 关闭以保持既有行为。
+ * @param restoreTtlMsProvider 恢复目标保护 TTL 提供者（毫秒）。默认 [RESTORE_TTL_MS]；生产环境
+ * 注入 `max(RESTORE_TTL_MS, AppPrefs.phrase.autoLockTimeout.timeoutMs)`，使 5/15 分钟自动锁定
+ * 设置下恢复保护不会在 60 秒提前过期；每次过期判断动态读取。
  */
 class PhraseSessionController(
     private val clock: () -> Long,
@@ -142,16 +147,27 @@ class PhraseSessionController(
         PhraseInputViewRestorePolicy.PHRASE_INPUT_VIEW_RESTORE_ENABLED,
     private val onSecretsInvalidated: (PhraseLockReason?) -> Unit = { _ -> },
     private val shouldPreserveRestoreTarget: () -> Boolean = { false },
+    private val restoreTtlMsProvider: () -> Long = { RESTORE_TTL_MS },
 ) {
     companion object {
         /**
-         * 启动内部 Activity 前记录的宿主恢复目标有效期（毫秒）。
+         * 启动内部 Activity 前记录的宿主恢复目标基础有效期（毫秒，默认 60 秒）。
          *
          * 目标只用于返回后的恢复校验/搜索选中条目绑定；超时后视为陈旧：清 restore/pendingHostTarget，
-         * 不再让键盘隐藏/焦点丢失/解绑被无限期跳过（随后事件会走锁定路径）。60 秒与加密会话
-         * 无操作超时对齐；真机 spike/验收需记录该 TTL 与未跟踪组超时通知的边界。
+         * 不再让键盘隐藏/焦点丢失/解绑被无限期跳过（随后事件会走锁定路径）。生产环境实际 TTL 通过
+         * [restoreTtlMsProvider] 取 `max(RESTORE_TTL_MS, 当前解锁自动锁定 TTL)`，因此选择 5/15 分钟
+         * 自动锁定时恢复保护同样延长；真机 spike/验收需记录该 TTL 与未跟踪组超时通知的边界。
          */
         const val RESTORE_TTL_MS: Long = 60_000L
+
+        /**
+         * 计算恢复保护实际 TTL：至少为 [RESTORE_TTL_MS]（60 秒），并跟随自动锁定设置延长。
+         *
+         * @param autoLockTimeoutMs 设置页“解锁后自动锁定”的毫秒值（可能为 30s/60s/300s/900s）。
+         * @return `max(RESTORE_TTL_MS, autoLockTimeoutMs)`；非正值回退 60 秒。
+         */
+        fun restoreTtlMsFor(autoLockTimeoutMs: Long): Long =
+            maxOf(RESTORE_TTL_MS, autoLockTimeoutMs.coerceAtLeast(0L))
     }
 
     /** 保护本类状态字段的短锁；不在持锁期间调用 vault/UI/监听器。 */
@@ -160,7 +176,7 @@ class PhraseSessionController(
     /** 启动内部 Activity 前记录的宿主输入目标；返回后用于恢复校验。 */
     private var pendingHostTarget: PhraseTarget? = null
 
-    /** [pendingHostTarget] 的记录时间（单调毫秒）；用于 [RESTORE_TTL_MS] 与时钟回拨 fail-closed。 */
+    /** [pendingHostTarget] 的记录时间（单调毫秒）；用于 [restoreTtlMsProvider] 与时钟回拨 fail-closed。 */
     private var pendingHostCapturedAtMs: Long = 0L
 
     /** 宿主是否已返回匹配目标（结束恢复保护，避免返回后键盘隐藏/失焦仍被跳过）。 */
@@ -579,10 +595,12 @@ class PhraseSessionController(
      */
     private fun pruneExpiredRestore(): Boolean {
         val now = clock()
+        // 动态读取恢复保护 TTL（生产为 max(60s, 当前 auto-lock TTL)）：5/15 分钟设置不会提前过期。
+        val restoreTtlMs = restoreTtlMsProvider().coerceAtLeast(1L)
         return synchronized(stateLock) {
             val target = pendingHostTarget ?: return@synchronized false
             val capturedAt = pendingHostCapturedAtMs
-            val expired = now < capturedAt || now - capturedAt >= RESTORE_TTL_MS
+            val expired = now < capturedAt || now - capturedAt >= restoreTtlMs
             if (expired) {
                 clearRestoreTargetLocked()
             }

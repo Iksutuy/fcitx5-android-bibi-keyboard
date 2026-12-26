@@ -541,6 +541,12 @@
     <string name="phrase_fixed_lock_summary">Always on. For safety this cannot be turned off.</string>
     <string name="phrase_inline_unlock_opening">Checking unlock options…</string>
     <string name="phrase_inline_unlock_use_fingerprint">Use fingerprint to unlock</string>
+    <string name="phrase_inline_setup_ascii_hint">This encrypted group is empty. Set a 4–64 character backup password without spaces; the panel keyboard supports ASCII characters only (use the full unlock page for other characters).</string>
+    <string name="phrase_inline_use_full_unlock">Use full unlock page</string>
+    <string name="phrase_inline_mask_ellipsis">…</string>
+    <string name="phrase_inline_verifying">Verifying…</string>
+    <string name="phrase_inline_next">Next</string>
+    <string name="phrase_inline_unlock_timeout">Checking unlock options timed out. Try again or use the full unlock page.</string>
     <string name="phrase_inline_key_letters">ABC</string>
     <string name="phrase_inline_key_digits">123</string>
     <string name="phrase_inline_key_symbols">#+=</string>

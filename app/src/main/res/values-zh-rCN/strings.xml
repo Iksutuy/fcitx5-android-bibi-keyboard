@@ -541,6 +541,12 @@
     <string name="phrase_fixed_lock_summary">始终开启，出于安全考虑不可关闭。</string>
     <string name="phrase_inline_unlock_opening">正在检查解锁方式…</string>
     <string name="phrase_inline_unlock_use_fingerprint">使用指纹解锁</string>
+    <string name="phrase_inline_setup_ascii_hint">此加密分组为空。可设置 4–64 个字符、不含空白字符的备用密码；面板键盘仅支持 ASCII 字符（其他字符请使用完整解锁页）。</string>
+    <string name="phrase_inline_use_full_unlock">使用完整解锁页</string>
+    <string name="phrase_inline_mask_ellipsis">…</string>
+    <string name="phrase_inline_verifying">正在验证…</string>
+    <string name="phrase_inline_next">下一步</string>
+    <string name="phrase_inline_unlock_timeout">检查解锁方式超时，请重试或使用完整解锁页。</string>
     <string name="phrase_inline_key_letters">ABC</string>
     <string name="phrase_inline_key_digits">123</string>
     <string name="phrase_inline_key_symbols">#+=</string>

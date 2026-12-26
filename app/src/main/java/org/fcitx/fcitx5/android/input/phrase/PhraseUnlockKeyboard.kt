@@ -23,8 +23,9 @@ import splitties.views.setPaddingDp
  * 面板内安全键盘视图（自包含，不接入输入法输入连接）。
  *
  * 按键只回调 [PhraseInlineUnlockUi] 注入的字符/退格/确认/取消处理函数，不向当前应用提交任何
- * 文本、不弹出系统输入法、不离开 IME 窗口。字符集与布局由 [PhraseUnlockKeyboardLayout] 定义；
- * 颜色/圆角/字号全部来自 [Theme] 与常量，特殊键文案来自双语字符串资源。
+ * 文本、不弹出系统输入法、不离开 IME 窗口。字符集与布局由 [PhraseUnlockKeyboardLayout] 定义
+ * （仅可打印非空白 ASCII；非 ASCII 密码使用“完整解锁页”出口）；颜色/边框/圆角/字号全部来自
+ * [Theme] 与常量，特殊键文案来自双语字符串资源。
  *
  * @param ctx 上下文。
  * @param theme 当前主题（背景、按键、强调色与文字色）。
@@ -51,6 +52,9 @@ class PhraseUnlockKeyboard(
 
         /** 按键圆角（dp），与常用语标签页圆角风格一致。 */
         const val KEY_CORNER_RADIUS_DP = 6
+
+        /** 按键主题边框宽度（dp）；颜色取自主题 dividerColor。 */
+        const val KEY_BORDER_WIDTH_DP = 1
 
         /** 按键左右间距（dp）。 */
         const val KEY_GAP_DP = 3
@@ -271,6 +275,8 @@ class PhraseUnlockKeyboard(
             background = GradientDrawable().apply {
                 cornerRadius = ctx.dp(KEY_CORNER_RADIUS_DP).toFloat()
                 setColor(style.background)
+                // 主题边框（dividerColor）提升按键边界识别度，浅色/深色主题均由 Theme 决定。
+                setStroke(ctx.dp(KEY_BORDER_WIDTH_DP), theme.dividerColor)
             }
             foreground = pressHighlightDrawable(theme.keyPressHighlightColor)
             setOnClickListener { handleKey(key) }

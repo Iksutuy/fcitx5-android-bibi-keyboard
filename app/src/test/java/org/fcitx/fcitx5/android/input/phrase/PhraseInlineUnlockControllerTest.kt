@@ -19,9 +19,9 @@ import org.junit.Test
 /**
  * 面板内解锁状态机、密码输入缓冲与纯策略的 JVM 测试。
  *
- * 覆盖：密码包装状态→交互模式映射、4–64 位非空白密码输入与字符过滤、空/过短校验、
- * 提交清空缓冲、取消/后台锁屏清理、冷却阻止输入、仅指纹模式隔离密码入口、迟到结果隔离、
- * 面板关闭立即锁定策略与冷却秒数换算。
+ * 覆盖：密码包装状态→交互模式映射与指纹策略、4–64 位非空白密码输入与字符过滤、空/过短校验、
+ * SETUP 两轮确认/不一致重置/取消清除、提交清空缓冲、取消/后台锁屏清理、冷却阻止输入、
+ * 仅指纹模式隔离密码入口、迟到结果隔离、Opening 取消、面板关闭立即锁定策略与冷却秒数换算。
  */
 class PhraseInlineUnlockControllerTest {
 
@@ -75,6 +75,20 @@ class PhraseInlineUnlockControllerTest {
         assertTrue(PhraseInlineUnlockPolicy.allowsPasswordInput(PhraseInlineUnlockMode.SETUP_PASSWORD))
         assertFalse(PhraseInlineUnlockPolicy.showsFingerprint(PhraseInlineUnlockMode.PASSWORD))
         assertFalse(PhraseInlineUnlockPolicy.showsFingerprint(PhraseInlineUnlockMode.SETUP_PASSWORD))
+
+        // I3：按密码包装状态判断指纹次要入口——CONFIGURED_FINGERPRINT 与 FINGERPRINT_ONLY 都显示。
+        assertTrue(
+            PhraseInlineUnlockPolicy.showsFingerprint(PhrasePasswordFallbackState.CONFIGURED_FINGERPRINT)
+        )
+        assertTrue(
+            PhraseInlineUnlockPolicy.showsFingerprint(PhrasePasswordFallbackState.NOT_CONFIGURED_FINGERPRINT)
+        )
+        assertFalse(
+            PhraseInlineUnlockPolicy.showsFingerprint(PhrasePasswordFallbackState.CONFIGURED_PASSWORD_ONLY)
+        )
+        assertFalse(
+            PhraseInlineUnlockPolicy.showsFingerprint(PhrasePasswordFallbackState.NOT_CONFIGURED_EMPTY)
+        )
     }
 
     /** open 进入 Opening；新 open 使旧 token 失效，迟到 ready/failOpen 不会覆盖新状态。 */
@@ -232,15 +246,32 @@ class PhraseInlineUnlockControllerTest {
         assertFalse(controller.input('e'))
     }
 
-    /** 设置模式提交返回 SETUP_PASSWORD；成功回到 Idle 并拒绝重复/迟到完成。 */
+    /** 设置模式需两轮一致输入才提交；成功回到 Idle 并拒绝重复/迟到完成。 */
     @Test
-    fun `setup mode succeeds once and ignores stale completions`() {
+    fun `setup mode requires matching confirmation then succeeds once`() {
         val controller = PhraseInlineUnlockController()
         openReady(controller, groupId = 5L, mode = PhraseInlineUnlockMode.SETUP_PASSWORD)
         type(controller, "pass")
-        val submit = controller.submit()!!
+
+        // 第一轮：不提交，进入 confirming 阶段并清空当前输入。
+        assertNull("first setup entry must wait for confirmation", controller.submit())
+        var state = controller.state() as PhraseInlineUnlockState.Ready
+        assertTrue(state.confirming)
+        assertEquals(0, state.inputLength)
+        assertNull(state.failure)
+        assertFalse(state.submitting)
+
+        // 第二轮：与第一轮一致才返回 SETUP_PASSWORD 提交。
+        type(controller, "pass")
+        val submit = controller.submit()
+        assertNotNull("matching confirmation must produce submit", submit)
+        submit!!
         assertEquals(PhraseInlineUnlockMode.SETUP_PASSWORD, submit.mode)
+        assertEquals("pass", String(submit.password))
         submit.password.fill('\u0000')
+        state = controller.state() as PhraseInlineUnlockState.Ready
+        assertTrue(state.submitting)
+        assertFalse(state.confirming)
 
         assertTrue(controller.completeSuccess(5L, submit.attemptId))
         assertEquals(PhraseInlineUnlockState.Idle, controller.state())
@@ -252,6 +283,64 @@ class PhraseInlineUnlockControllerTest {
                 PhraseInlineUnlockFailure.WrongPassword,
             )
         )
+    }
+
+    /** 设置模式两次输入不一致：提示 Mismatch、清空两轮缓冲并回到首轮重试，之后可成功。 */
+    @Test
+    fun `setup mode mismatch clears both entries and retries from first step`() {
+        val controller = PhraseInlineUnlockController()
+        openReady(controller, groupId = 6L, mode = PhraseInlineUnlockMode.SETUP_PASSWORD)
+        type(controller, "abcd")
+        assertNull(controller.submit())
+        assertTrue((controller.state() as PhraseInlineUnlockState.Ready).confirming)
+
+        type(controller, "abce")
+        assertNull("mismatched confirmation must not submit", controller.submit())
+        var state = controller.state() as PhraseInlineUnlockState.Ready
+        assertFalse("mismatch must return to first step", state.confirming)
+        assertFalse(state.submitting)
+        assertEquals(0, state.inputLength)
+        assertEquals(PhraseInlineUnlockFailure.Mismatch, state.failure)
+
+        // 重新从第一轮开始：新输入清除错误，两轮一致后提交成功。
+        type(controller, "wxyz")
+        state = controller.state() as PhraseInlineUnlockState.Ready
+        assertNull(state.failure)
+        assertNull(controller.submit())
+        state = controller.state() as PhraseInlineUnlockState.Ready
+        assertTrue(state.confirming)
+        assertNull(state.failure)
+
+        type(controller, "wxyz")
+        val submit = controller.submit()
+        assertNotNull("retry with matching entries must submit", submit)
+        submit!!
+        assertEquals("wxyz", String(submit.password))
+        submit.password.fill('\u0000')
+    }
+
+    /** 设置模式取消/重开必须清空首轮暂存密码，不能沿用旧确认值。 */
+    @Test
+    fun `setup pending password is cleared on cancel and reopen`() {
+        val controller = PhraseInlineUnlockController()
+        openReady(controller, groupId = 7L, mode = PhraseInlineUnlockMode.SETUP_PASSWORD)
+        type(controller, "abcd")
+        assertNull(controller.submit())
+        assertTrue((controller.state() as PhraseInlineUnlockState.Ready).confirming)
+
+        assertEquals(7L, controller.cancel())
+        assertEquals(PhraseInlineUnlockState.Idle, controller.state())
+
+        openReady(controller, groupId = 7L, mode = PhraseInlineUnlockMode.SETUP_PASSWORD)
+        type(controller, "wxyz")
+        assertNull(controller.submit())
+        assertTrue((controller.state() as PhraseInlineUnlockState.Ready).confirming)
+        type(controller, "wxyz")
+        val submit = controller.submit()
+        assertNotNull("old pending confirmation must not be reused", submit)
+        submit!!
+        assertEquals("wxyz", String(submit.password))
+        submit.password.fill('\u0000')
     }
 
     /** 失败后缓冲为空、可继续输入；失败文案类别按节流状态传入。 */
@@ -353,6 +442,77 @@ class PhraseInlineUnlockControllerTest {
         assertFalse(controller.backspace())
         assertNull(controller.submit())
         assertEquals(state, controller.state())
+    }
+
+    /** I3：密码模式 + CONFIGURED_FINGERPRINT 时密码仍主路径，同时显示指纹次要入口。 */
+    @Test
+    fun `password mode with configured fingerprint keeps password and shows fingerprint`() {
+        val controller = PhraseInlineUnlockController()
+        val token = controller.open(1L)
+        assertTrue(
+            controller.ready(
+                token = token,
+                groupId = 1L,
+                mode = PhraseInlineUnlockMode.PASSWORD,
+                fingerprintAvailable = true,
+            )
+        )
+        val state = controller.state() as PhraseInlineUnlockState.Ready
+        assertTrue(state.passwordEntryEnabled)
+        assertTrue(state.fingerprintAvailable)
+        type(controller, "abcd")
+        assertNotNull(controller.submit())
+    }
+
+    /** 密码模式 + 仅密码包装（无指纹）：密码主路径，不显示指纹次要入口。 */
+    @Test
+    fun `password-only mode hides fingerprint entry`() {
+        val controller = PhraseInlineUnlockController()
+        val token = controller.open(1L)
+        assertTrue(
+            controller.ready(
+                token = token,
+                groupId = 1L,
+                mode = PhraseInlineUnlockMode.PASSWORD,
+                fingerprintAvailable = false,
+            )
+        )
+        assertFalse((controller.state() as PhraseInlineUnlockState.Ready).fingerprintAvailable)
+    }
+
+    /** I2/M2：Opening 超时/早退可取消；过期的取消请求不影响新一轮 Opening。 */
+    @Test
+    fun `cancelOpening only clears the matching opening token`() {
+        val controller = PhraseInlineUnlockController()
+        val first = controller.open(1L)
+        assertFalse(controller.cancelOpening(first + 1, 1L))
+        assertTrue(controller.cancelOpening(first, 1L))
+        assertEquals(PhraseInlineUnlockState.Idle, controller.state())
+
+        val second = controller.open(2L)
+        assertTrue(controller.ready(second, 2L, PhraseInlineUnlockMode.PASSWORD))
+        assertFalse(
+            "cancelOpening must not clear Ready state",
+            controller.cancelOpening(second, 2L),
+        )
+        assertEquals(
+            PhraseInlineUnlockMode.PASSWORD,
+            (controller.state() as PhraseInlineUnlockState.Ready).mode,
+        )
+        val next = controller.open(3L)
+        assertFalse(controller.cancelOpening(second, 3L))
+        assertEquals(PhraseInlineUnlockState.Opening(3L), controller.state())
+        assertTrue(controller.cancelOpening(next, 3L))
+    }
+
+    /** 面板内解锁读取超时常量必须为正且不影响空闲超时语义。 */
+    @Test
+    fun `lookup timeout constant is positive`() {
+        assertTrue(PhraseInlineUnlockPolicy.INLINE_LOOKUP_TIMEOUT_MS > 0L)
+        assertTrue(
+            PhraseInlineUnlockPolicy.INLINE_LOOKUP_TIMEOUT_MS <
+                PhraseInlineUnlockPolicy.INLINE_IDLE_TIMEOUT_MS
+        )
     }
 
     /** 面板关闭立即锁定策略：严格跟设置，内部 Activity 流程期间始终不锁。 */

@@ -50,6 +50,12 @@ sealed interface PhraseInlineUnlockFailure {
     /** 密码尝试处于冷却中，剩余 [remainingMs] 毫秒。 */
     data class Cooldown(val remainingMs: Long) : PhraseInlineUnlockFailure
 
+    /** 空组设置备用密码时两次输入不一致（已清空两轮输入，可重新开始）。 */
+    data object Mismatch : PhraseInlineUnlockFailure
+
+    /** 读取解锁方式超时（Opening 状态兜底，可重试/取消）。 */
+    data object Timeout : PhraseInlineUnlockFailure
+
     /** 其他 vault/密钥错误（通过 `PhraseUnlockMessages` 映射为既有文案）。 */
     data class Vault(val error: PhraseVaultError) : PhraseInlineUnlockFailure
 }
@@ -81,6 +87,10 @@ sealed interface PhraseInlineUnlockState {
      * @property submitting 是否正在校验密码（提交期间禁止继续输入/重复提交）。
      * @property failure 最近一次失败/校验错误；成功提交或继续输入后清除。
      * @property cooldownRemainingMs 冷却剩余毫秒；大于 0 时禁止输入与提交。
+     * @property confirming SETUP_PASSWORD 模式是否处于“再次输入以确认”阶段；密码模式恒为 false。
+     * @property fingerprintAvailable 是否显示指纹次要入口（CONFIGURED_FINGERPRINT 与
+     *   FINGERPRINT_ONLY 为 true；CONFIGURED_PASSWORD_ONLY/SETUP_PASSWORD 为 false，但后者仍可经
+     *   “完整解锁页”出口使用系统验证）。
      */
     data class Ready(
         override val groupId: Long,
@@ -89,14 +99,13 @@ sealed interface PhraseInlineUnlockState {
         val submitting: Boolean,
         val failure: PhraseInlineUnlockFailure?,
         val cooldownRemainingMs: Long,
+        val confirming: Boolean = false,
+        val fingerprintAvailable: Boolean =
+            PhraseInlineUnlockPolicy.showsFingerprint(mode),
     ) : PhraseInlineUnlockState {
         /** 是否允许通过面板内安全键盘输入密码。 */
         val passwordEntryEnabled: Boolean
             get() = PhraseInlineUnlockPolicy.allowsPasswordInput(mode)
-
-        /** 是否显示指纹（现有透明 Activity）次要入口。 */
-        val fingerprintAvailable: Boolean
-            get() = PhraseInlineUnlockPolicy.showsFingerprint(mode)
 
         /** 确认键是否可点击：密码模式、未提交、不在冷却且已达到最小密码长度（4）。 */
         val confirmEnabled: Boolean
@@ -121,6 +130,13 @@ object PhraseInlineUnlockPolicy {
      * 与解锁会话 TTL 独立；仅用于及时丢弃已输入但未提交的密码字符。
      */
     const val INLINE_IDLE_TIMEOUT_MS: Long = 60_000L
+
+    /**
+     * 读取解锁方式（密码包装/节流状态）的超时（毫秒）：避免 Opening 状态永久挂起。
+     *
+     * 超时后进入 Failed(Timeout)，用户可取消或重试；不阻塞面板关闭/后台清理。
+     */
+    const val INLINE_LOOKUP_TIMEOUT_MS: Long = 10_000L
 
     /**
      * 将密码包装状态映射为面板内交互模式。
@@ -158,6 +174,24 @@ object PhraseInlineUnlockPolicy {
      */
     fun showsFingerprint(mode: PhraseInlineUnlockMode): Boolean =
         mode == PhraseInlineUnlockMode.FINGERPRINT_ONLY
+
+    /**
+     * 按密码包装状态判断是否提供指纹次要入口。
+     *
+     * `CONFIGURED_FINGERPRINT`（密码 + 指纹包装）与 `NOT_CONFIGURED_FINGERPRINT`（仅指纹包装）
+     * 均显示次要指纹按钮；`CONFIGURED_PASSWORD_ONLY` / `NOT_CONFIGURED_EMPTY` 不显示。密码仍是
+     * 面板内主路径；仅指纹包装时指纹是唯一解锁入口，另提供“完整解锁页”出口。
+     *
+     * @param fallback [PhraseVaultManager.passwordFallbackState] 的结果。
+     * @return true 表示提供指纹次要按钮。
+     */
+    fun showsFingerprint(fallback: PhrasePasswordFallbackState): Boolean = when (fallback) {
+        PhrasePasswordFallbackState.CONFIGURED_FINGERPRINT,
+        PhrasePasswordFallbackState.NOT_CONFIGURED_FINGERPRINT -> true
+
+        PhrasePasswordFallbackState.CONFIGURED_PASSWORD_ONLY,
+        PhrasePasswordFallbackState.NOT_CONFIGURED_EMPTY -> false
+    }
 
     /**
      * 面板内安全键盘允许追加的字符：非空白、非控制、非代理项（与 `PhrasePasswordPolicy` 的
@@ -262,6 +296,25 @@ class PhraseUnlockInputBuffer(
     fun snapshot(): CharArray = chars.copyOf(length)
 
     /**
+     * 与另一缓冲做常量时间长度+逐字符比较（不分配明文副本，不泄露内容）。
+     *
+     * 长度不同直接返回 false；长度相同则遍历所有位置（不提前退出）以避免基于内容差异的时序。
+     *
+     * @param other 另一密码输入缓冲（通常为空组设置密码的第一轮确认缓冲）。
+     * @return true 表示长度与内容完全一致。
+     */
+    fun matches(other: PhraseUnlockInputBuffer): Boolean {
+        if (length != other.length) return false
+        var equal = true
+        for (index in 0 until length) {
+            if (chars[index] != other.chars[index]) {
+                equal = false
+            }
+        }
+        return equal
+    }
+
+    /**
      * 按密码策略校验当前缓冲（使用临时副本并在校验后清零）。
      *
      * @return 策略校验结果。
@@ -308,6 +361,8 @@ class PhraseInlineUnlockSubmit(
  * - [open] 进入 [PhraseInlineUnlockState.Opening]，返回的 token 用于校验异步读取结果；
  * - [ready]/[failOpen] 完成解锁方式读取；
  * - [input]/[backspace]/[submit] 仅在密码模式、非提交、非冷却时生效；
+ * - SETUP_PASSWORD 需要两轮输入：首轮通过本地策略后暂存到独立确认缓冲并进入 confirming 阶段，
+ *   第二轮一致才生成提交；不一致则清空两轮缓冲、回到首轮并提示 Mismatch；
  * - [submit] 通过本地策略后复制密码并立即清空缓冲，生成新的 attemptId；
  * - [completeSuccess]/[completeFailure] 只接受当前代次与当前分组的结果，取消后的迟到结果被忽略；
  * - [cancel] 清零缓冲并使所有在途 token/attemptId 失效（用于取消/后台/锁屏/超时/卸载）。
@@ -316,6 +371,9 @@ class PhraseInlineUnlockSubmit(
  */
 class PhraseInlineUnlockController {
     private val buffer = PhraseUnlockInputBuffer()
+
+    /** SETUP_PASSWORD 首轮密码暂存（第二轮一致后才用于提交；取消/失败/不一致时清零）。 */
+    private val setupPasswordBuffer = PhraseUnlockInputBuffer()
     private var current: PhraseInlineUnlockState = PhraseInlineUnlockState.Idle
     private var generation: Long = 0L
 
@@ -334,8 +392,30 @@ class PhraseInlineUnlockController {
     fun open(groupId: Long): Long {
         generation += 1
         buffer.clear()
+        setupPasswordBuffer.clear()
         current = PhraseInlineUnlockState.Opening(groupId)
         return generation
+    }
+
+    /**
+     * 当前 Opening 仍属于 [token] 时取消它并回到 Idle（用于异步读取早退/超时兜底）。
+     *
+     * 与 [cancel] 不同：只在状态仍是同 token 的 Opening 时生效，不会误清新一轮打开/Ready；不返回
+     * 分组 id（Opening 阶段没有已建立会话，调用方无需锁 vault）。
+     *
+     * @param token [open] 返回的 token。
+     * @param groupId 目标分组 id。
+     * @return true 表示已取消并回到 Idle。
+     */
+    fun cancelOpening(token: Long, groupId: Long): Boolean {
+        if (token != generation) return false
+        val opening = current as? PhraseInlineUnlockState.Opening ?: return false
+        if (opening.groupId != groupId) return false
+        buffer.clear()
+        setupPasswordBuffer.clear()
+        generation += 1
+        current = PhraseInlineUnlockState.Idle
+        return true
     }
 
     /**
@@ -346,6 +426,8 @@ class PhraseInlineUnlockController {
      * @param mode 交互模式。
      * @param failure 初始失败（如冷却中）；无则 null。
      * @param cooldownRemainingMs 初始冷却剩余毫秒。
+     * @param fingerprintAvailable 是否显示指纹次要入口；默认按 [mode] 推导（仅 FINGERPRINT_ONLY），
+     *   调用方依据 `passwordFallbackState` 传入（`CONFIGURED_FINGERPRINT` 也应为 true）。
      * @return true 表示已应用；token 过期或状态不匹配时返回 false 且不改变状态。
      */
     fun ready(
@@ -354,11 +436,13 @@ class PhraseInlineUnlockController {
         mode: PhraseInlineUnlockMode,
         failure: PhraseInlineUnlockFailure? = null,
         cooldownRemainingMs: Long = 0L,
+        fingerprintAvailable: Boolean = PhraseInlineUnlockPolicy.showsFingerprint(mode),
     ): Boolean {
         if (token != generation) return false
         val opening = current as? PhraseInlineUnlockState.Opening ?: return false
         if (opening.groupId != groupId) return false
         buffer.clear()
+        setupPasswordBuffer.clear()
         current = PhraseInlineUnlockState.Ready(
             groupId = groupId,
             mode = mode,
@@ -366,6 +450,8 @@ class PhraseInlineUnlockController {
             submitting = false,
             failure = failure,
             cooldownRemainingMs = cooldownRemainingMs.coerceAtLeast(0L),
+            confirming = false,
+            fingerprintAvailable = fingerprintAvailable,
         )
         return true
     }
@@ -387,6 +473,7 @@ class PhraseInlineUnlockController {
         val opening = current as? PhraseInlineUnlockState.Opening ?: return false
         if (opening.groupId != groupId) return false
         buffer.clear()
+        setupPasswordBuffer.clear()
         current = PhraseInlineUnlockState.Failed(groupId, failure)
         return true
     }
@@ -423,12 +510,17 @@ class PhraseInlineUnlockController {
     }
 
     /**
-     * 校验并开始一次密码提交。
+     * 校验并开始一次密码提交（SETUP_PASSWORD 为两轮确认）。
      *
-     * 空输入/本地策略失败只设置 failure 并返回 null（缓冲保留以便继续输入）；校验通过后复制
-     * 密码、立即清空缓冲并进入 submitting 状态，返回的 attemptId 用于隔离迟到结果。
+     * 空输入/本地策略失败只设置 failure 并返回 null（缓冲保留以便继续输入）。SETUP_PASSWORD：
+     * - 首轮通过策略后把密码暂存到独立确认缓冲、清空当前输入并进入 confirming 阶段，返回 null；
+     * - 第二轮再次通过策略后与首轮比较：不一致则清空两轮缓冲、回到首轮并设置 Mismatch 返回 null；
+     *   一致则用第二轮内容作为密码并进入提交。
      *
-     * @return 待提交密码副本；不可提交时返回 null。
+     * PASSWORD 模式或 SETUP 第二轮一致后：复制密码、立即清空缓冲并进入 submitting 状态，返回的
+     * attemptId 用于隔离迟到结果。
+     *
+     * @return 待提交密码副本；需要确认/校验失败/不可提交时返回 null。
      */
     fun submit(): PhraseInlineUnlockSubmit? {
         val ready = current as? PhraseInlineUnlockState.Ready ?: return null
@@ -447,11 +539,58 @@ class PhraseInlineUnlockController {
 
             PhrasePasswordValidation.Valid -> Unit
         }
+        if (ready.mode == PhraseInlineUnlockMode.SETUP_PASSWORD) {
+            if (!ready.confirming) {
+                // 第一轮：暂存副本到独立确认缓冲，清空当前输入并进入“再次输入”阶段。
+                setupPasswordBuffer.clear()
+                val firstCopy = buffer.snapshot()
+                try {
+                    firstCopy.forEach { char -> setupPasswordBuffer.append(char) }
+                } finally {
+                    firstCopy.fill('\u0000')
+                }
+                buffer.clear()
+                current = ready.copy(
+                    inputLength = 0,
+                    confirming = true,
+                    failure = null,
+                )
+                return null
+            }
+            // 第二轮：必须与首轮完全一致；不一致清空两轮并回到首轮重试。
+            if (!setupPasswordBuffer.matches(buffer)) {
+                buffer.clear()
+                setupPasswordBuffer.clear()
+                current = ready.copy(
+                    inputLength = 0,
+                    confirming = false,
+                    failure = PhraseInlineUnlockFailure.Mismatch,
+                )
+                return null
+            }
+            val password = buffer.snapshot()
+            buffer.clear()
+            setupPasswordBuffer.clear()
+            generation += 1
+            val attemptId = generation
+            current = ready.copy(
+                inputLength = 0,
+                submitting = true,
+                confirming = false,
+                failure = null,
+            )
+            return PhraseInlineUnlockSubmit(
+                attemptId = attemptId,
+                groupId = ready.groupId,
+                mode = ready.mode,
+                password = password,
+            )
+        }
         val password = buffer.snapshot()
         buffer.clear()
         generation += 1
         val attemptId = generation
-        current = ready.copy(inputLength = 0, submitting = true, failure = null)
+        current = ready.copy(inputLength = 0, submitting = true, confirming = false, failure = null)
         return PhraseInlineUnlockSubmit(
             attemptId = attemptId,
             groupId = ready.groupId,
@@ -471,6 +610,7 @@ class PhraseInlineUnlockController {
         val ready = current as? PhraseInlineUnlockState.Ready ?: return false
         if (!ready.submitting || ready.groupId != groupId || attemptId != generation) return false
         buffer.clear()
+        setupPasswordBuffer.clear()
         generation += 1
         current = PhraseInlineUnlockState.Idle
         return true
@@ -493,9 +633,11 @@ class PhraseInlineUnlockController {
     ): Boolean {
         val ready = current as? PhraseInlineUnlockState.Ready ?: return false
         if (!ready.submitting || ready.groupId != groupId || attemptId != generation) return false
+        setupPasswordBuffer.clear()
         current = ready.copy(
             inputLength = 0,
             submitting = false,
+            confirming = false,
             failure = failure,
             cooldownRemainingMs = cooldownRemainingMs.coerceAtLeast(0L),
         )
@@ -540,6 +682,7 @@ class PhraseInlineUnlockController {
     fun cancel(): Long? {
         val groupId = current.groupId
         buffer.clear()
+        setupPasswordBuffer.clear()
         generation += 1
         current = PhraseInlineUnlockState.Idle
         return groupId
