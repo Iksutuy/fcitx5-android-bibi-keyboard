@@ -8,6 +8,16 @@ commits and stored under `docs/releases/`.
 
 ## [Unreleased]
 
+## [0.4.11] - 2026-12-26
+
+### Added / 新增
+
+- adaptive unlock keyboard and unlock-until-screen-off default ([b372a7d](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/commit/b372a7d99a8458ae6cffc403414b2685bcfd5820))
+  - 中文：修复面板内安全键盘按键被裁切：按可用高度自适应计算行高、字号、边距与圆角，最小高度不足时滚动兜底；完整解锁页收进标题栏，消除底部空白。
+  - 中文：新增“直到熄屏”自动锁定选项并设为默认：不因超时、关闭面板、切换应用或后台锁；仅熄屏、设备锁定、服务销毁或显式锁定；保留 30 秒/1 分钟/5 分钟/15 分钟选项，设置页同步禁用“关闭面板立即锁定”并更新摘要。
+  - 中文：Release notes 改为中英双语分节、逐条 bullet；修复直到熄屏模式下隐藏键盘/切应用后 UI 误显示为锁定；标题栏紧凑按钮触控目标 40dp；补 JVM/静态测试。
+  - 中文：安全残余：直到熄屏期间 DEK 保留内存，设备未熄屏时他人可直接访问加密分组；真机键盘高度、横屏/分屏、熄屏广播与设置持久化仍未验证。
+
 ## [0.4.10] - 2026-12-26
 
 ### Added / 新增
