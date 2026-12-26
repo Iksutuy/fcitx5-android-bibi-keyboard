@@ -30,6 +30,18 @@ class PhraseUnlockKeyboardLayoutTest {
         assertFalse(typeable.any { Character.isISOControl(it) })
     }
 
+    /** 每页行数必须与自适应尺寸使用的 ROW_COUNT 一致，避免最小高度/字号按错误行数计算。 */
+    @Test
+    fun `every page matches adaptive sizing row count`() {
+        PhraseUnlockKeyboardMode.entries.forEach { mode ->
+            assertEquals(
+                "row count mismatch for $mode",
+                PhraseUnlockKeyboardSizing.ROW_COUNT,
+                PhraseUnlockKeyboardLayout.rowCount(mode),
+            )
+        }
+    }
+
     /** 每页都有退格/取消/确认，并只能切换到其余两页。 */
     @Test
     fun `every page exposes editing cancel confirm and other pages`() {

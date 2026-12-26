@@ -368,6 +368,7 @@ def extract_zh_parts(body: str) -> list[str]:
             parts.append(text)
     return parts
 
+
 def extract_zh(body: str) -> str | None:
     """Extract the Chinese `ZH: ...` line(s) from a commit body.
 

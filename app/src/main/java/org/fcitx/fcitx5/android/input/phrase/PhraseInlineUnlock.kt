@@ -226,9 +226,8 @@ object PhraseInlineUnlockPolicy {
         lockOnPanelClose: Boolean,
         internalFlowActive: Boolean,
         autoLockTimeout: PhraseAutoLockTimeout = PhraseAutoLockTimeout.ONE_MINUTE,
-    ): Boolean = lockOnPanelClose &&
-        !internalFlowActive &&
-        !autoLockTimeout.isUntilScreenOff
+    ): Boolean = !internalFlowActive &&
+        PhraseSessionLockPolicy.effectiveLockOnPanelClose(lockOnPanelClose, autoLockTimeout)
 
     /**
      * 将冷却剩余毫秒转换为向上取整的秒数（用于“请在 N 秒后重试”文案）。

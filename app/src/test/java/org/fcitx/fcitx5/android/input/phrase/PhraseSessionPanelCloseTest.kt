@@ -22,6 +22,7 @@ class PhraseSessionPanelCloseTest {
     /** 记录 lockAll/sweep/touch 的假 vault。 */
     private class FakeVault : PhraseVaultSession {
         var lockAllCount: Int = 0
+        var cancelPendingCount: Int = 0
         var sweepCount: Int = 0
         val touchedGroups: MutableList<Long> = mutableListOf()
         val remaining: MutableMap<Long, Long> = mutableMapOf()
@@ -29,6 +30,10 @@ class PhraseSessionPanelCloseTest {
         override fun lockAll() {
             lockAllCount += 1
             remaining.clear()
+        }
+
+        override fun cancelPendingUnlocks() {
+            cancelPendingCount += 1
         }
 
         override fun sweepExpired() {
@@ -75,7 +80,7 @@ class PhraseSessionPanelCloseTest {
             uiState = uiState,
             restoreWindowEnabled = false,
         ).apply {
-            addLockListener(this) { reason -> reasons += reason }
+            addLockListener(this) { reason, _ -> reasons += reason }
         }
     }
 
@@ -98,6 +103,7 @@ class PhraseSessionPanelCloseTest {
         fixture.controller.onPanelClosed(vaultLocked = true, lockVault = false)
 
         assertEquals("vault session must survive panel close when setting is off", 0, fixture.vault.lockAllCount)
+        assertEquals("pending unlock contexts must not outlive the panel", 1, fixture.vault.cancelPendingCount)
         assertEquals(1, fixture.uiState.clearSelectionCount)
         assertEquals(1, fixture.uiState.clearRestoreCount)
         assertEquals(listOf(PhraseLockReason.PANEL_CLOSED), fixture.reasons)

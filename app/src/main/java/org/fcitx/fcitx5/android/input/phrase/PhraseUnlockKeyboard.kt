@@ -197,6 +197,7 @@ class PhraseUnlockKeyboard(
             templateCornerRadiusDp = prefs.keyRadius.getValue(),
             templateKeyHorizontalMarginDp = horizontalMarginDp,
             templateKeyVerticalMarginDp = verticalMarginDp,
+            rowCount = PhraseUnlockKeyboardLayout.rowCount(mode),
         )
     }
 
@@ -211,6 +212,7 @@ class PhraseUnlockKeyboard(
         val minHeight = PhraseUnlockKeyboardSizing.minimumHeightPx(
             density = dm.density,
             scaledDensity = scaledDensity(),
+            rowCount = PhraseUnlockKeyboardLayout.rowCount(mode),
         )
         return computeMetrics(minHeight).also { metrics = it }
     }

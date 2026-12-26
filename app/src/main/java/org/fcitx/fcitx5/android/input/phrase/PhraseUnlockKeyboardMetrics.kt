@@ -148,6 +148,17 @@ object PhraseUnlockKeyboardSizing {
     }
 
     /**
+     * 最小行间距（像素），由 dp 下限按显示密度换算（与 [minimumHeightPx] 公式一致）。
+     *
+     * @param density 显示密度（dp -> px）。
+     * @return 最小行间距（像素）。
+     */
+    fun minimumRowGapPx(density: Float): Int {
+        require(density > 0f) { "density must be positive" }
+        return dpToPx(MIN_ROW_GAP_DP, density)
+    }
+
+    /**
      * 键盘不裁切字符所需的最小高度（像素）：上下最小内边距 + 行间距 + 行数 × 最小行高。
      *
      * @param density 显示密度（dp -> px）。
@@ -163,7 +174,7 @@ object PhraseUnlockKeyboardSizing {
         require(density > 0f && scaledDensity > 0f) { "density must be positive" }
         require(rowCount > 0) { "rowCount must be positive" }
         val minPadding = dpToPx(MIN_KEYBOARD_PADDING_DP, density)
-        val minRowGap = dpToPx(MIN_ROW_GAP_DP, density)
+        val minRowGap = minimumRowGapPx(density)
         val rowHeight = minimumRowHeightPx(density, scaledDensity)
         return 2 * minPadding + (rowCount - 1) * minRowGap + rowCount * rowHeight
     }
@@ -193,7 +204,7 @@ object PhraseUnlockKeyboardSizing {
         require(rowCount > 0) { "rowCount must be positive" }
         val minHeight = minimumHeightPx(density, scaledDensity, rowCount)
         val minPadding = dpToPx(MIN_KEYBOARD_PADDING_DP, density)
-        val minRowGap = dpToPx(MIN_ROW_GAP_DP, density)
+        val minRowGap = minimumRowGapPx(density)
         val minRowHeight = minimumRowHeightPx(density, scaledDensity)
 
         var degraded = availableHeightPx < minHeight

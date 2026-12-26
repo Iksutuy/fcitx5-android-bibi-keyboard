@@ -131,6 +131,15 @@ object PhraseUnlockKeyboardLayout {
         }
 
     /**
+     * 返回指定页按键行数，供自适应高度/字号计算使用。
+     *
+     * @param mode 字符页。
+     * @return 行数（当前所有页一致；由测试断言与
+     * [PhraseUnlockKeyboardSizing.ROW_COUNT] 保持一致）。
+     */
+    fun rowCount(mode: PhraseUnlockKeyboardMode): Int = rows(mode).size
+
+    /**
      * 汇总键盘可输入的全部字符（字母含 Shift 大写字形）。
      *
      * @return 字符集合；应等于可打印非空白 ASCII 集合（94 个字符）。

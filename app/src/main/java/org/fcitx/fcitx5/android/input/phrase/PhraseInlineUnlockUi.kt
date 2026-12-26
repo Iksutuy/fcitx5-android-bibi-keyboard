@@ -97,6 +97,9 @@ class PhraseInlineUnlockUi(
         /** 次要按钮垂直内边距（dp）。 */
         const val ACTION_BUTTON_VERTICAL_PADDING_DP = 2
 
+        /** 紧凑次要按钮的最小触控目标（dp）；视觉仍为紧凑文字按钮，但可点击区不小于该值。 */
+        const val ACTION_TOUCH_TARGET_DP = 40
+
         /** 错误提示圆角（dp）。 */
         const val ERROR_CORNER_RADIUS_DP = 8
 
@@ -165,7 +168,10 @@ class PhraseInlineUnlockUi(
     }
 
     /**
-     * 创建紧凑次要按钮（主题底色/文字色、最小高度 0、单行省略），用于取消/指纹/完整解锁页。
+     * 创建紧凑次要按钮（主题底色/文字色、单行省略），用于取消/指纹/完整解锁页。
+     *
+     * 视觉保持 12sp 紧凑文字按钮，但最小宽度/高度均设为 [ACTION_TOUCH_TARGET_DP]（40dp，
+     * 落在 32–48dp 触控目标范围内），避免标题栏按钮难以点中。
      *
      * @param labelRes 双语字符串资源。
      * @param onClick 点击回调。
@@ -179,8 +185,8 @@ class PhraseInlineUnlockUi(
             backgroundTintList = ColorStateList.valueOf(theme.clipboardEntryColor)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            minimumWidth = 0
-            minimumHeight = 0
+            minimumWidth = ctx.dp(ACTION_TOUCH_TARGET_DP)
+            minimumHeight = ctx.dp(ACTION_TOUCH_TARGET_DP)
             setPaddingDp(
                 ACTION_BUTTON_HORIZONTAL_PADDING_DP,
                 ACTION_BUTTON_VERTICAL_PADDING_DP,
@@ -413,11 +419,26 @@ class PhraseInlineUnlockUi(
     init {
         // 布局完成后再分配键盘高度，避免在 layout 过程中直接修改 LayoutParams 触发重复布局告警。
         root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            root.post { updateKeyboardHeight() }
+            scheduleKeyboardHeightUpdate()
         }
         content.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            root.post { updateKeyboardHeight() }
+            scheduleKeyboardHeightUpdate()
         }
+        // ScrollView(fillViewport) 会把 content 撑到视口高度：长提示变短提示时 content 边界不变，
+        // content 监听不会触发。因此额外监听所有非键盘 chrome 子视图的布局变化（标题/指纹行/
+        // 掩码/提示/错误），保证底部空白能重新分配给键盘。
+        for (index in 0 until content.childCount) {
+            val child = content.getChildAt(index)
+            if (child === keyboard.root || child === bottomSpacer) continue
+            child.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                scheduleKeyboardHeightUpdate()
+            }
+        }
+    }
+
+    /** 在布局完成后的下一次主线程循环重新分配键盘高度（避免在 layout 期间修改 LayoutParams）。 */
+    private fun scheduleKeyboardHeightUpdate() {
+        root.post { updateKeyboardHeight() }
     }
 
     /**
@@ -441,6 +462,7 @@ class PhraseInlineUnlockUi(
         return PhraseUnlockKeyboardSizing.minimumHeightPx(
             density = dm.density,
             scaledDensity = scaledDensity(),
+            rowCount = PhraseUnlockKeyboardLayout.rowCount(PhraseUnlockKeyboardMode.Letters),
         )
     }
 
@@ -663,6 +685,7 @@ class PhraseInlineUnlockUi(
         } else {
             ""
         }
+        scheduleKeyboardHeightUpdate()
     }
 
     /** 显示/隐藏提示文本。 */
@@ -674,6 +697,7 @@ class PhraseInlineUnlockUi(
             hintView.visibility = View.VISIBLE
             hintView.text = text
         }
+        scheduleKeyboardHeightUpdate()
     }
 
     /** 显示/隐藏错误文本。 */
@@ -685,6 +709,7 @@ class PhraseInlineUnlockUi(
             errorView.visibility = View.VISIBLE
             errorView.text = text
         }
+        scheduleKeyboardHeightUpdate()
     }
 
     /**
@@ -695,17 +720,19 @@ class PhraseInlineUnlockUi(
     private fun showKeyboard(visible: Boolean) {
         keyboard.root.visibility = if (visible) View.VISIBLE else View.GONE
         bottomSpacer.visibility = if (visible) View.GONE else View.VISIBLE
-        root.post { updateKeyboardHeight() }
+        scheduleKeyboardHeightUpdate()
     }
 
     /** 显示/隐藏指纹次要按钮及所在紧凑行。 */
     private fun showFingerprint(visible: Boolean) {
         fingerprintButton.visibility = if (visible) View.VISIBLE else View.GONE
         fingerprintRow.visibility = if (visible) View.VISIBLE else View.GONE
+        scheduleKeyboardHeightUpdate()
     }
 
     /** 显示/隐藏标题栏内的“完整解锁页”出口。 */
     private fun showFullUnlock(visible: Boolean) {
         fullUnlockButton.visibility = if (visible) View.VISIBLE else View.GONE
+        scheduleKeyboardHeightUpdate()
     }
 }

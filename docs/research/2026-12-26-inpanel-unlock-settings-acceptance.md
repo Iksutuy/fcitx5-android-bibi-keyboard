@@ -40,7 +40,7 @@
 - **持久化与读取**：仅将枚举名与布尔值写入既有默认 `SharedPreferences`；`AppPrefs.Phrase` 注册为 provider 并加入 `syncToDeviceEncryptedStorage`。不保存密码/密钥/DEK/盐。IME 与设置页同进程，`PhraseVaultManager.getInstance` 通过 `timeoutMsProvider` 动态读取 `AppPrefs.getInstance().phrase.autoLockTimeout.getValue().timeoutMs`。
 - **TTL 语义**：`PhraseVault` 新增 `timeoutMsProvider: () -> Long`（保留 `timeoutMs: Long` 兼容构造器）；每次 `isUnlocked`/`get`/`remainingTtlMs`/`touch`/`sweepExpired` 按当前设置重新计算。设置变更对当前会话按 `lastActivityMs` 立即生效（缩短可使现有会话立即过期，延长可延长现有会话），新会话直接采用新 TTL；被移除的过期会话不会因延长 TTL 而恢复。`PhraseSessionController.onTimeoutTick` 与面板 `lockWatchJob` 轮询沿用同一 TTL。
 - **面板关闭开关**：`PhraseWindow.onDetached` 读取 `lockOnPanelClose`，经 `PhraseInlineUnlockPolicy.shouldLockVaultOnPanelClose(setting, internalFlowActive)` 决定是否 `lockAll()`；`PhraseSessionController.onPanelClosed(vaultLocked, lockVault)` 在 `lockVault=false` 时走 `lockUiStateOnly`：清理 pending/选择/恢复、通知监听器与清 Monica 待交接秘密，但不丢弃 vault 会话、保留 tracked groups 以让 TTL 到期仍强制锁定。内部 Activity 流程（指纹/管理/搜索等）仍优先保护。
-- **强制锁定不变**：锁屏/熄屏/设备锁定/切应用/后台/服务销毁仍由 `PhraseSessionController` 无条件 `lockAll()`；关闭面板开关只影响正常面板关闭。
+- **强制锁定不变**：有限超时模式下锁屏/熄屏/设备锁定/切应用/后台/服务销毁仍由 `PhraseSessionController` 无条件 `lockAll()`；关闭面板开关只影响正常面板关闭（“直到熄屏”模式见第八节）。
 
 ## 二、改动文件
 
@@ -146,21 +146,25 @@
 - **解锁页布局**（`PhraseInlineUnlockUi`）：
   - 根视图改为 `ScrollView(fillViewport = true)`，内容竖直排列；
   - “使用完整解锁页”移入标题栏紧凑按钮，指纹按钮改为标题栏下方紧凑次要行（仅可用时显示）；不再有键盘下方按钮行与底部大块空白；
-  - 键盘显示时由布局监听按面板剩余高度铺满；面板高度不足时键盘保持最小可用高度、页面可滚动查看，不重叠不裁字；键盘隐藏时用占位视图撑满面板。
-- **纯 JVM 测试**：`input/phrase/PhraseUnlockKeyboardMetricsTest.kt`（最小高度/最小尺寸、高度充足比例缩放、略小高度不裁切、不足降级、字体缩放、圆角主题上限、单调性、行数、键盘高度分配）；wiring 测试补充自适应组件/主题配置/滚动兜底/完整解锁页位置静态断言。
+  - 键盘显示时由布局监听按面板剩余高度铺满；面板高度不足时键盘保持最小可用高度、页面可滚动查看，不重叠不裁字；键盘隐藏时用占位视图撑满面板；
+  - 除根/内容容器外，额外监听标题、指纹行、掩码、提示、错误等 chrome 子视图的布局变化，并在 `showMask/showHint/showError/showKeyboard/showFingerprint/showFullUnlock` 后调度重算：修复 `ScrollView(fillViewport)` 把 content 撑到视口高度时长提示变短提示不触发 content 边界变化、底部空白残留的问题；
+  - 标题栏紧凑按钮最小触控目标 `ACTION_TOUCH_TARGET_DP = 40dp`（`minimumWidth/minimumHeight`），视觉仍为 12sp 紧凑按钮，点击区落在 32–48dp 范围；
+  - 键盘行数由 `PhraseUnlockKeyboardLayout.rowCount(mode)` 传入 `minimumHeightPx/compute`，布局测试断言三页行数与 `ROW_COUNT` 一致；`minimumRowGapPx` 公开并与行数线性测试共用同一公式（每增一行增加“最小行高 + 最小行间距”）。
+- **纯 JVM 测试**：`input/phrase/PhraseUnlockKeyboardMetricsTest.kt`（最小高度/最小尺寸、高度充足比例缩放、略小高度不裁切、不足降级、字体缩放、圆角主题上限、单调性、行数线性/行数一致性、键盘高度分配）；`PhraseUnlockKeyboardLayoutTest` 断言三页行数与 `ROW_COUNT` 一致；wiring 测试补充自适应组件/主题配置/滚动兜底/完整解锁页位置/chrome 布局监听/触控目标/行数来源静态断言。
 - **未验证（真机）**：典型/极小屏幕与横屏/分屏/大字体下键盘实际观感与触控、`ScrollView` 与 IME 面板手势是否冲突、滚动后按键可达性、键盘高度设置变更/旋转时重新布局时序；需真机手工验收。
 
 ### 2. 解锁直到熄屏
 
 - **设置模型**（`PhraseAutoLockTimeout`）：新增 `UNTIL_SCREEN_OFF`（`timeoutMs = PhraseVaultPolicy.NO_TIMEOUT_MS = Long.MAX_VALUE`）并设为默认；保留 30 秒/1 分钟/5 分钟/15 分钟。`PhraseVaultPolicy.remainingTtlMs` 对无限值恒返回正值，`sweepExpired`/`onTimeoutTick` 不会因时间到期锁定；`shouldLockOnEvent(event, timeoutMs)` 在无限模式仅熄屏/设备锁屏/用户主动锁定为 true（面板关闭/IME 隐藏为 false）。
-- **控制器策略**（`PhraseSessionLockPolicy`）：`shouldLockVault` 在“直到熄屏”下仅 `SCREEN_OFF`/`DEVICE_LOCKED`/`SERVICE_DESTROYED` 丢弃 vault 会话；`PANEL_CLOSED`/`KEYBOARD_HIDDEN`/`APP_BACKGROUNDED`/`FOCUS_LOST`/`INPUT_UNBOUND`/`TIMEOUT`/`ACTIVITY_TARGET_MISMATCH`/`RESTORE_EXPIRED`/`APP_SWITCHED`/`SELF_APP_INPUT`/`UNSUPPORTED_INPUT_TARGET` 只走 `lockUiStateOnly`（清理 pending/恢复/选择、通知界面清空明文、不调用 `vault.lockAll()`）。其他超时模式保持所有事件锁定。
-- **面板关闭**：`PhraseInlineUnlockPolicy.shouldLockVaultOnPanelClose` 增加 `autoLockTimeout` 参数；`PhraseWindow.onDetached` 传入设置实时值，“直到熄屏”下不调用 `lockAll()`（仅 `cancelUnlock()` + UI 状态清理）。
+- **控制器策略**（`PhraseSessionLockPolicy`）：`shouldLockVault` 在“直到熄屏”下仅 `SCREEN_OFF`/`DEVICE_LOCKED`/`SERVICE_DESTROYED` 丢弃 vault 会话；`PANEL_CLOSED`/`KEYBOARD_HIDDEN`/`APP_BACKGROUNDED`/`FOCUS_LOST`/`INPUT_UNBOUND`/`TIMEOUT`/`ACTIVITY_TARGET_MISMATCH`/`RESTORE_EXPIRED`/`APP_SWITCHED`/`SELF_APP_INPUT`/`UNSUPPORTED_INPUT_TARGET` 只走 `lockUiStateOnly`（清理 pending/恢复/选择与界面明文、不调用 `vault.lockAll()`）。其他超时模式保持所有事件锁定。
+- **通知与窗口状态（C1）**：`PhraseSessionController.addLockListener` 回调改为 `(PhraseLockReason, vaultLocked: Boolean)`；`lockUiStateOnly` 通知 `vaultLocked=false`，真正 `lockAll` 路径通知 `true`。`PhraseWindow.onSessionLocked(reason, vaultWasLocked)` 不再假设 vault 已锁：按 `vaultManager.isUnlocked(selected.id)` 与 `PhraseSessionLockPolicy.shouldMarkEncryptedGroupLocked` 决定是否显示锁定页，仍解锁的加密分组重新 `refresh()` 条目；`MonicaBridgeSession.clearAll()` 仅在 `PhraseSessionLockPolicy.shouldForceClearSecrets(reason)`（熄屏/设备锁屏/服务销毁）时调用，其他原因保留控制器已设置的外部授权握手（服务与窗口共用该判定）。`lockUiStateOnly` 在非内部 Activity 流程/非外部授权期间调用 `vault.cancelPendingUnlocks()`，避免 pending 解锁上下文随 UI 离开继续存活；内部流程/外部授权期间保留 pending（见安全残余）。
+- **面板关闭**：`PhraseInlineUnlockPolicy.shouldLockVaultOnPanelClose` 增加 `autoLockTimeout` 参数并委托 `PhraseSessionLockPolicy.effectiveLockOnPanelClose` 收敛重复策略；`PhraseWindow.onDetached` 传入设置实时值，“直到熄屏”下不调用 `lockAll()`（仅 `cancelUnlock()` 清 pending + UI 状态清理）。
 - **恢复保护 TTL**：`PhraseSessionController.restoreTtlMsFor` 对无限 TTL 收敛回基础 60 秒，避免内部 Activity 恢复保护永不过期。
 - **设置页**：`AppPrefs.Phrase` 的自动锁定默认改为 `UNTIL_SCREEN_OFF`；“关闭常用语面板后立即锁定”通过 `enableUiOn` 在“直到熄屏”下禁用并在摘要中说明被忽略；`PhraseUnlockSettingsFragment` 的固定安全提示标题/摘要按当前模式动态切换（直到熄屏仅熄屏/锁屏等锁定；其他模式含切换应用/面板关闭/TTL 到期）。
 - **服务接线**：`FcitxInputMethodService` 向 `PhraseSessionController` 注入 `autoLockTimeoutProvider`（读取 `AppPrefs.phrase.autoLockTimeout`）。
-- **测试**：`PhraseUnlockSettingsTest`（新选项/默认/无限/有限回归/文案资源）、`PhraseVaultDynamicTimeoutTest`（无限 TTL 不因时间过期、默认设置经 provider、有限与无限切换）、`PhraseVaultPolicyTest`（无限事件策略/剩余 TTL）、`PhraseSessionControllerTest`（直到熄屏下仅安全事件锁定、切应用/后台不锁、timeout tick 不锁、有限模式回归、策略映射）、`PhraseSessionPanelCloseTest`（直到熄屏禁用面板关闭锁定）、`PhraseSessionRestoreTtlTest`（无限 TTL 收敛回 60 秒）、wiring 测试（AppPrefs/设置页/服务注入/策略静态接线）。
-- **安全残余（用户显式选择或默认接受）**：选择“直到熄屏”后，设备未熄屏期间解锁会话（DEK）一直保留在进程内存中；他人在设备已解锁状态下可直接访问加密分组内容，应用进后台/切应用也不会清掉会话（仅清理界面明文与待填充状态）。该模式不改变其他超时选项的原有安全行为；如设备借出/共享场景需更短锁定，请手动选择 30 秒/1/5/15 分钟。显式调用 `PhraseVaultManager.lockAll()`/`cancelUnlock()` 仍立即锁定。
-- **未验证（真机）**：熄屏广播、Keyguard 锁定、切应用/后台、面板关闭、服务销毁在真实系统上的时序与设置切换即时生效；默认“直到熄屏”下的长期会话与界面重载；大字体/极小高度下的真实布局。
+- **测试**：`PhraseUnlockSettingsTest`（新选项/默认/无限/有限回归/文案资源）、`PhraseVaultDynamicTimeoutTest`（无限 TTL 不因时间过期、默认设置经 provider、有限与无限切换）、`PhraseVaultPolicyTest`（无限事件策略/剩余 TTL）、`PhraseSessionControllerTest`（直到熄屏下仅安全事件锁定、切应用/后台不锁、timeout tick 不锁、有限模式回归、策略映射、`vaultLocked=false/true` 通知、pending 清理与活动流程/外部授权保留、强制清理/UI 锁定态策略）、`PhraseSessionPanelCloseTest`（直到熄屏禁用面板关闭锁定、lockVault=false 清 pending）、`PhraseSessionRestoreTtlTest`（无限 TTL 收敛回 60 秒）、wiring 测试（AppPrefs/设置页/服务注入/策略/窗口通知分支/`clearAll` 守卫/chrome 布局监听/触控目标/行数来源静态接线）。
+- **安全残余（用户显式选择或默认接受）**：选择“直到熄屏”后，设备未熄屏期间解锁会话（DEK）一直保留在进程内存中；他人在设备已解锁状态下可直接访问加密分组内容，应用进后台/切应用也不会清掉会话（清理界面明文、待填充状态与未被内部流程/外部授权保护的 pending 解锁上下文）。该模式不改变其他超时选项的原有安全行为；如设备借出/共享场景需更短锁定，请手动选择 30 秒/1/5/15 分钟。显式锁定以 `PhraseVaultManager.lockAll()` 为准；`PhraseVaultManager.cancelUnlock()` **只丢弃 pending 解锁上下文**（Cipher/handle），不会锁定已解锁会话，不构成锁定事件。UI-only 清理在非内部 Activity 流程/非外部授权期间会调用 `cancelPendingUnlocks()`；若内部流程或外部授权握手正在进行而保留 pending，该 pending 解锁上下文最多残留至既有 60 秒 TTL（或流程结束），这是避免取消正在使用的外部授权/解锁 handle 的残余风险。
+- **未验证（真机）**：熄屏广播、Keyguard 锁定、切应用/后台、面板关闭、服务销毁在真实系统上的时序与设置切换即时生效；默认“直到熄屏”下的长期会话与界面重载、键盘隐藏/切应用后的面板重新显示（条目 refresh 与锁定页判定）；大字体/极小高度/长提示转短提示后的真实布局与 40dp 触控目标手感。
 
 ### 3. 发布说明排版（`scripts/auto_release.py`）
 

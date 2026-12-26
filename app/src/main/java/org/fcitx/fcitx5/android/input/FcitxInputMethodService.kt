@@ -86,6 +86,7 @@ import org.fcitx.fcitx5.android.input.phrase.PhraseKeyboardHideAction
 import org.fcitx.fcitx5.android.input.phrase.PhraseKeyboardHidePolicy
 import org.fcitx.fcitx5.android.input.phrase.PhraseLockReason
 import org.fcitx.fcitx5.android.input.phrase.PhraseSessionController
+import org.fcitx.fcitx5.android.input.phrase.PhraseSessionLockPolicy
 import org.fcitx.fcitx5.android.input.phrase.PhraseTarget
 import org.fcitx.fcitx5.android.input.phrase.PhraseTargetVerifier
 import org.fcitx.fcitx5.android.input.phrase.PhraseVaultSession
@@ -170,6 +171,11 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             PhraseVaultManager.peekInstance()?.lockAll()
         }
 
+        /** 丢弃未完成的 pending 解锁上下文（不锁定已解锁会话）；未创建时无操作。 */
+        override fun cancelPendingUnlocks() {
+            PhraseVaultManager.peekInstance()?.cancelUnlock()
+        }
+
         /** 清理已创建 manager 的过期会话/pending；未创建时无操作。 */
         override fun sweepExpired() {
             PhraseVaultManager.peekInstance()?.sweepExpired()
@@ -202,10 +208,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             currentTarget = { currentPhraseTarget() },
             uiState = phraseUiStateHooks,
             onSecretsInvalidated = { reason ->
-                if (reason == PhraseLockReason.SCREEN_OFF ||
-                    reason == PhraseLockReason.DEVICE_LOCKED ||
-                    reason == PhraseLockReason.SERVICE_DESTROYED
-                ) {
+                if (PhraseSessionLockPolicy.shouldForceClearSecrets(reason)) {
                     MonicaBridgeSession.clearAll()
                 } else {
                     // 外部 Monica 授权页短暂置前台（APP_BACKGROUNDED/APP_SWITCHED 等）时保留握手与

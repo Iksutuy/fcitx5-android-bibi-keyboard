@@ -51,6 +51,8 @@ class PhraseSessionRestoreTtlTest {
     private class FakeVault : PhraseVaultSession {
         override fun lockAll() = Unit
 
+        override fun cancelPendingUnlocks() = Unit
+
         override fun sweepExpired() = Unit
 
         override fun touch(groupId: Long) = Unit

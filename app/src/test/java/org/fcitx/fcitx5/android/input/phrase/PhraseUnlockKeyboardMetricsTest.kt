@@ -175,12 +175,18 @@ class PhraseUnlockKeyboardMetricsTest {
         }
     }
 
-    /** 行数变化时最小高度按行数线性增长。 */
+    /** 行数变化时最小高度按真实公式（每增一行增加一个行高 + 一个行间距）线性增长。 */
     @Test
     fun `minimum height scales with row count`() {
-        val four = PhraseUnlockKeyboardSizing.minimumHeightPx(3f, 3f, rowCount = 4)
-        val five = PhraseUnlockKeyboardSizing.minimumHeightPx(3f, 3f, rowCount = 5)
-        assertEquals(PhraseUnlockKeyboardSizing.minimumRowHeightPx(3f, 3f), five - four)
+        val density = 3f
+        val scaledDensity = 3f
+        val rowHeight = PhraseUnlockKeyboardSizing.minimumRowHeightPx(density, scaledDensity)
+        val rowGap = PhraseUnlockKeyboardSizing.minimumRowGapPx(density)
+        val three = PhraseUnlockKeyboardSizing.minimumHeightPx(density, scaledDensity, rowCount = 3)
+        val four = PhraseUnlockKeyboardSizing.minimumHeightPx(density, scaledDensity, rowCount = 4)
+        val five = PhraseUnlockKeyboardSizing.minimumHeightPx(density, scaledDensity, rowCount = 5)
+        assertEquals("one extra row adds row height plus row gap", rowHeight + rowGap, five - four)
+        assertEquals("row count growth must stay linear", 2 * (rowHeight + rowGap), five - three)
     }
 
     /** 空间充足时键盘恰好铺满剩余面板高度（消除底部空白）。 */
