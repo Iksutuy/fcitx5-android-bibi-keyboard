@@ -8,6 +8,15 @@ commits and stored under `docs/releases/`.
 
 ## [Unreleased]
 
+## [0.4.12] - 2026-12-26
+
+### Added / 新增
+
+- auto unlock when correct inline password length is reached ([54a84a6](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/commit/54a84a6816271fcc31387874d823b96a84b35883))
+  - 中文：面板内输入达到记录的密码长度后自动解锁，正确密码无需再点“解锁”；输入前缀不计失败；自动提交失败后解除自动提交，防止偏短元数据循环，错误/冷却/手动解锁兜底保留。
+  - 中文：保存/初始化/修改密码与旧密码成功解锁后记录非敏感长度元数据（4–64 码点，独立 prefs，不存密码；异常降级并清理旧值）；SETUP 第二轮长度匹配自动比较提交。
+  - 中文：旧密码首次仍需手动点一次解锁，成功后下次自动；长度元数据不参与真正 KDF/AES-GCM 校验，不能绕过密码；真机自动解锁/键盘输入未验证。
+
 ## [0.4.11] - 2026-12-26
 
 ### Added / 新增
