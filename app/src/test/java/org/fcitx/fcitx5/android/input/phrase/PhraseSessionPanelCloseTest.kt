@@ -4,6 +4,7 @@
  */
 package org.fcitx.fcitx5.android.input.phrase
 
+import org.fcitx.fcitx5.android.data.phrase.PhraseAutoLockTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -133,5 +134,38 @@ class PhraseSessionPanelCloseTest {
         assertEquals(0, fixture.uiState.clearSelectionCount)
         assertEquals(0, fixture.uiState.clearRestoreCount)
         assertTrue(fixture.reasons.isEmpty())
+    }
+
+    /** 直到熄屏模式禁用/忽略“关闭面板立即锁定”：其他超时模式保持原行为。 */
+    @Test
+    fun `until screen off disables panel close lock setting`() {
+        assertFalse(
+            PhraseInlineUnlockPolicy.shouldLockVaultOnPanelClose(
+                lockOnPanelClose = true,
+                internalFlowActive = false,
+                autoLockTimeout = PhraseAutoLockTimeout.UNTIL_SCREEN_OFF,
+            )
+        )
+        assertTrue(
+            PhraseInlineUnlockPolicy.shouldLockVaultOnPanelClose(
+                lockOnPanelClose = true,
+                internalFlowActive = false,
+                autoLockTimeout = PhraseAutoLockTimeout.ONE_MINUTE,
+            )
+        )
+        assertFalse(
+            PhraseInlineUnlockPolicy.shouldLockVaultOnPanelClose(
+                lockOnPanelClose = false,
+                internalFlowActive = false,
+                autoLockTimeout = PhraseAutoLockTimeout.ONE_MINUTE,
+            )
+        )
+        assertFalse(
+            PhraseInlineUnlockPolicy.shouldLockVaultOnPanelClose(
+                lockOnPanelClose = true,
+                internalFlowActive = true,
+                autoLockTimeout = PhraseAutoLockTimeout.ONE_MINUTE,
+            )
+        )
     }
 }

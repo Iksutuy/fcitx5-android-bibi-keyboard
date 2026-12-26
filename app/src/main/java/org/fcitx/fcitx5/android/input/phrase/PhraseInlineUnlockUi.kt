@@ -9,11 +9,14 @@ import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.annotation.StringRes
 import org.fcitx.fcitx5.android.R
@@ -25,8 +28,17 @@ import splitties.views.dsl.core.Ui
 import splitties.views.setPaddingDp
 
 /**
- * 面板内解锁页：标题/加密组名、掩码圆点、提示/错误、取消、可选指纹按钮、“完整解锁页”次要出口
- * 与自包含安全键盘（ASCII 主路径）。
+ * 面板内解锁页：紧凑标题栏（标题/加密组名/取消/“完整解锁页”次要出口）、可选指纹次要行、
+ * 掩码圆点、提示/错误与自包含安全键盘（ASCII 主路径）。
+ *
+ * 布局与高度策略（解决真机反馈的按键裁切/行高过小/底部大块空白）：
+ * - 根视图是 `ScrollView(fillViewport = true)`，内容竖直排列；不再把“完整解锁页”和指纹按钮
+ *   放在键盘下方，而是移入标题栏/紧凑次要行，避免挤压键盘和产生底部空白；
+ * - 键盘高度由 [PhraseInlineUnlockLayoutSizing.keyboardHeightPx] 按“面板可用高度 - 标题/提示等
+ *   占用”计算：空间充足时键盘恰好铺满剩余高度（无底部空白），空间不足时保持
+ *   [PhraseUnlockKeyboardSizing.minimumHeightPx] 的最小高度并允许页面滚动，保证字符不被裁切；
+ * - 键盘自身按可用高度自适应缩放字号/行高/内边距/圆角；面板高度变化（旋转、分屏、键盘高度
+ *   设置）通过布局监听重新分配高度。
  *
  * 只负责把 [PhraseInlineUnlockState] 渲染为主题化视图并转发点击；不访问 vault、不直接启动
  * Activity/不弹出对话框、不触碰输入连接（“完整解锁页”/指纹出口仅回调窗口，由窗口显式启动既有
@@ -44,37 +56,46 @@ class PhraseInlineUnlockUi(
 
     private companion object {
         /** 标题栏水平内边距（dp）。 */
-        const val HEADER_HORIZONTAL_PADDING_DP = 12
+        const val HEADER_HORIZONTAL_PADDING_DP = 10
 
         /** 标题栏顶部内边距（dp）。 */
-        const val HEADER_TOP_PADDING_DP = 6
+        const val HEADER_TOP_PADDING_DP = 4
 
         /** 标题栏底部内边距（dp）。 */
         const val HEADER_BOTTOM_PADDING_DP = 2
 
+        /** 标题与右侧次要按钮之间的间距（dp）。 */
+        const val HEADER_ITEM_GAP_DP = 8
+
         /** 掩码/提示/错误文本的水平内边距（dp）。 */
-        const val CONTENT_HORIZONTAL_PADDING_DP = 16
+        const val CONTENT_HORIZONTAL_PADDING_DP = 12
 
         /** 掩码与提示之间的间距（dp）。 */
-        const val TEXT_GAP_DP = 4
+        const val TEXT_GAP_DP = 2
 
         /** 提示与错误之间的间距（dp）。 */
         const val ERROR_GAP_DP = 2
 
         /** 掩码行的最小高度（dp），避免输入前后键盘跳动。 */
-        const val MASK_MIN_HEIGHT_DP = 24
+        const val MASK_MIN_HEIGHT_DP = 22
 
-        /** 键盘与错误/掩码之间的间距（dp）。 */
-        const val KEYBOARD_TOP_MARGIN_DP = 6
+        /** 键盘与提示/错误之间的间距（dp）。 */
+        const val KEYBOARD_TOP_MARGIN_DP = 4
 
-        /** 次要操作行（指纹/完整解锁页）顶部间距（dp）。 */
-        const val ACTIONS_TOP_MARGIN_DP = 6
+        /** 指纹次要行水平内边距（dp）。 */
+        const val ACTION_ROW_HORIZONTAL_PADDING_DP = 10
 
-        /** 次要操作按钮之间/边缘间距（dp）。 */
+        /** 指纹次要行底部内边距（dp）。 */
+        const val ACTION_ROW_BOTTOM_PADDING_DP = 2
+
+        /** 次要按钮之间/与标题栏边缘的间距（dp）。 */
         const val ACTION_BUTTON_GAP_DP = 4
 
-        /** 次要操作按钮水平内边距（dp）。 */
+        /** 次要按钮水平内边距（dp）。 */
         const val ACTION_BUTTON_HORIZONTAL_PADDING_DP = 8
+
+        /** 次要按钮垂直内边距（dp）。 */
+        const val ACTION_BUTTON_VERTICAL_PADDING_DP = 2
 
         /** 错误提示圆角（dp）。 */
         const val ERROR_CORNER_RADIUS_DP = 8
@@ -86,13 +107,13 @@ class PhraseInlineUnlockUi(
         const val ERROR_VERTICAL_PADDING_DP = 4
 
         /** 标题字号（sp）。 */
-        const val TITLE_TEXT_SIZE_SP = 16f
+        const val TITLE_TEXT_SIZE_SP = 15f
 
-        /** 正文/按钮字号（sp）。 */
-        const val BODY_TEXT_SIZE_SP = 13f
+        /** 正文/按钮/提示字号（sp）。 */
+        const val BODY_TEXT_SIZE_SP = 12f
 
         /** 掩码圆点字号（sp）。 */
-        const val MASK_TEXT_SIZE_SP = 22f
+        const val MASK_TEXT_SIZE_SP = 20f
 
         /** 掩码圆点字符（仅视觉占位，不含密码内容）。 */
         const val MASK_CHAR = "\u2022"
@@ -130,6 +151,8 @@ class PhraseInlineUnlockUi(
         setTextColor(theme.keyTextColor)
         textSize = TITLE_TEXT_SIZE_SP
         typeface = Typeface.DEFAULT_BOLD
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
         includeFontPadding = false
     }
 
@@ -141,19 +164,47 @@ class PhraseInlineUnlockUi(
         includeFontPadding = false
     }
 
-    private val cancelButton = Button(ctx).apply {
-        setText(R.string.phrase_cancel)
-        setTextColor(theme.keyTextColor)
-        textSize = BODY_TEXT_SIZE_SP
-        backgroundTintList = ColorStateList.valueOf(theme.clipboardEntryColor)
-        setPaddingDp(
-            HEADER_HORIZONTAL_PADDING_DP,
-            0,
-            HEADER_HORIZONTAL_PADDING_DP,
-            0,
-        )
-        setOnClickListener { onCancel?.invoke() }
-    }
+    /**
+     * 创建紧凑次要按钮（主题底色/文字色、最小高度 0、单行省略），用于取消/指纹/完整解锁页。
+     *
+     * @param labelRes 双语字符串资源。
+     * @param onClick 点击回调。
+     * @return 紧凑按钮。
+     */
+    private fun createCompactActionButton(@StringRes labelRes: Int, onClick: () -> Unit): Button =
+        Button(ctx).apply {
+            setText(labelRes)
+            setTextColor(theme.keyTextColor)
+            textSize = BODY_TEXT_SIZE_SP
+            backgroundTintList = ColorStateList.valueOf(theme.clipboardEntryColor)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            minimumWidth = 0
+            minimumHeight = 0
+            setPaddingDp(
+                ACTION_BUTTON_HORIZONTAL_PADDING_DP,
+                ACTION_BUTTON_VERTICAL_PADDING_DP,
+                ACTION_BUTTON_HORIZONTAL_PADDING_DP,
+                ACTION_BUTTON_VERTICAL_PADDING_DP,
+            )
+            setOnClickListener { onClick() }
+        }
+
+    private val cancelButton = createCompactActionButton(
+        R.string.phrase_cancel,
+        onClick = { onCancel?.invoke() },
+    )
+
+    /** “完整解锁页”出口放在标题栏内，始终可达且不占用键盘下方空间。 */
+    private val fullUnlockButton = createCompactActionButton(
+        R.string.phrase_inline_use_full_unlock,
+        onClick = { onFullUnlock?.invoke() },
+    ).apply { visibility = View.GONE }
+
+    private val fingerprintButton = createCompactActionButton(
+        R.string.phrase_inline_unlock_use_fingerprint,
+        onClick = { onFingerprint?.invoke() },
+    ).apply { visibility = View.GONE }
 
     private val maskView = TextView(ctx).apply {
         gravity = Gravity.CENTER
@@ -200,70 +251,16 @@ class PhraseInlineUnlockUi(
         onCancel = { onCancel?.invoke() },
     )
 
-    /** 次要操作按钮统一样式（主题底色/文字色、允许两行避免窄屏截断）。 */
-    private fun createActionButton(@StringRes labelRes: Int, onClick: () -> Unit): Button =
-        Button(ctx).apply {
-            setText(labelRes)
-            setTextColor(theme.keyTextColor)
-            textSize = BODY_TEXT_SIZE_SP
-            backgroundTintList = ColorStateList.valueOf(theme.clipboardEntryColor)
-            maxLines = 2
-            minimumWidth = 0
-            minimumHeight = 0
-            setPaddingDp(
-                ACTION_BUTTON_HORIZONTAL_PADDING_DP,
-                ERROR_VERTICAL_PADDING_DP,
-                ACTION_BUTTON_HORIZONTAL_PADDING_DP,
-                ERROR_VERTICAL_PADDING_DP,
-            )
-            visibility = View.GONE
-            setOnClickListener { onClick() }
-        }
-
-    private val fingerprintButton = createActionButton(
-        R.string.phrase_inline_unlock_use_fingerprint,
-        onClick = { onFingerprint?.invoke() },
-    )
-
-    private val fullUnlockButton = createActionButton(
-        R.string.phrase_inline_use_full_unlock,
-        onClick = { onFullUnlock?.invoke() },
-    )
-
-    /** 次要操作行：指纹（可选）+ 完整解锁页出口。 */
-    private val actionsRow = LinearLayout(ctx).apply {
+    /** 标题栏：标题/组名占满左侧，右侧为“完整解锁页”与取消（紧凑按钮）。 */
+    private val header = LinearLayout(ctx).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        visibility = View.GONE
-        addView(
-            fingerprintButton,
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                leftMargin = ctx.dp(ACTION_BUTTON_GAP_DP)
-                rightMargin = ctx.dp(ACTION_BUTTON_GAP_DP)
-            },
+        setPaddingDp(
+            HEADER_HORIZONTAL_PADDING_DP,
+            HEADER_TOP_PADDING_DP,
+            HEADER_HORIZONTAL_PADDING_DP,
+            HEADER_BOTTOM_PADDING_DP,
         )
-        addView(
-            fullUnlockButton,
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                leftMargin = ctx.dp(ACTION_BUTTON_GAP_DP)
-                rightMargin = ctx.dp(ACTION_BUTTON_GAP_DP)
-            },
-        )
-    }
-
-    override val root: View = LinearLayout(ctx).apply {
-        orientation = LinearLayout.VERTICAL
-
-        val header = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPaddingDp(
-                HEADER_HORIZONTAL_PADDING_DP,
-                HEADER_TOP_PADDING_DP,
-                HEADER_HORIZONTAL_PADDING_DP,
-                HEADER_BOTTOM_PADDING_DP,
-            )
-        }
         val titles = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             addView(
@@ -281,19 +278,67 @@ class PhraseInlineUnlockUi(
                 ),
             )
         }
-        header.addView(
+        addView(
             titles,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
-        header.addView(
+        addView(
+            fullUnlockButton,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                leftMargin = ctx.dp(HEADER_ITEM_GAP_DP)
+            },
+        )
+        addView(
             cancelButton,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                leftMargin = ctx.dp(ACTION_BUTTON_GAP_DP)
+            },
+        )
+    }
+
+    /** 指纹次要行（仅指纹可用时显示，位于标题栏下方、提示/键盘上方）。 */
+    private val fingerprintRow = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        setPaddingDp(
+            ACTION_ROW_HORIZONTAL_PADDING_DP,
+            0,
+            ACTION_ROW_HORIZONTAL_PADDING_DP,
+            ACTION_ROW_BOTTOM_PADDING_DP,
+        )
+        visibility = View.GONE
+        addView(
+            fingerprintButton,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ),
         )
+    }
+
+    /** 键盘隐藏时占位，避免指纹/错误页内容缩在顶部并保留面板高度的视觉完整。 */
+    private val bottomSpacer = View(ctx).apply {
+        visibility = View.GONE
+    }
+
+    /** 滚动内容容器：标题栏、指纹行、掩码/提示/错误、键盘与占位。 */
+    private val content = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
         addView(
             header,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+        addView(
+            fingerprintRow,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -336,21 +381,109 @@ class PhraseInlineUnlockUi(
             keyboard.root,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                0,
-                1f,
+                minimumKeyboardHeightPx(),
             ).apply {
                 topMargin = ctx.dp(KEYBOARD_TOP_MARGIN_DP)
             },
         )
         addView(
-            actionsRow,
+            bottomSpacer,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply {
-                topMargin = ctx.dp(ACTIONS_TOP_MARGIN_DP)
-            },
+                0,
+                1f,
+            ),
         )
+    }
+
+    /** 根视图：可滚动面板；内容不足一屏时填满，键盘高度不足时允许滚动查看。 */
+    override val root: View = ScrollView(ctx).apply {
+        isFillViewport = true
+        isVerticalScrollBarEnabled = false
+        overScrollMode = View.OVER_SCROLL_NEVER
+        addView(
+            content,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+    }
+
+    init {
+        // 布局完成后再分配键盘高度，避免在 layout 过程中直接修改 LayoutParams 触发重复布局告警。
+        root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            root.post { updateKeyboardHeight() }
+        }
+        content.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            root.post { updateKeyboardHeight() }
+        }
+    }
+
+    /**
+     * 读取缩放后的密度（1sp 对应像素），与 [PhraseUnlockKeyboard] 保持一致。
+     *
+     * @return sp -> px 的换算系数。
+     */
+    private fun scaledDensity(): Float {
+        val dm = ctx.resources.displayMetrics
+        return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 1f, dm)
+            .coerceAtLeast(dm.density)
+    }
+
+    /**
+     * 键盘不裁切字符所需的最小高度（像素）。
+     *
+     * @return 最小键盘高度。
+     */
+    private fun minimumKeyboardHeightPx(): Int {
+        val dm = ctx.resources.displayMetrics
+        return PhraseUnlockKeyboardSizing.minimumHeightPx(
+            density = dm.density,
+            scaledDensity = scaledDensity(),
+        )
+    }
+
+    /**
+     * 计算除键盘外当前可见内容（含外边距）占用的高度，用于把剩余高度全部分配给键盘。
+     *
+     * @return 标题/指纹行/掩码/提示/错误等占用高度（像素）。
+     */
+    private fun chromeHeightPx(): Int {
+        var total = 0
+        for (index in 0 until content.childCount) {
+            val child = content.getChildAt(index)
+            val params = child.layoutParams as? LinearLayout.LayoutParams ?: continue
+            if (child === keyboard.root) {
+                // 键盘上边距仍占用面板高度，必须计入；否则内容总高度会超出面板几个 dp。
+                total += params.topMargin + params.bottomMargin
+                continue
+            }
+            if (child.visibility != View.VISIBLE) continue
+            total += child.measuredHeight + params.topMargin + params.bottomMargin
+        }
+        return total
+    }
+
+    /**
+     * 按当前面板高度重新分配键盘高度。
+     *
+     * 空间充足时键盘铺满剩余高度（消除底部空白）；不足时保持最小可用高度，页面滚动兜底。
+     * 只在高度真正变化时更新布局参数，避免布局回调死循环。
+     */
+    private fun updateKeyboardHeight() {
+        if (keyboard.root.visibility != View.VISIBLE) return
+        val panelHeight = root.height
+        if (panelHeight <= 0) return
+        val target = PhraseInlineUnlockLayoutSizing.keyboardHeightPx(
+            panelHeightPx = panelHeight,
+            chromeHeightPx = chromeHeightPx(),
+            minimumKeyboardHeightPx = minimumKeyboardHeightPx(),
+        )
+        val params = keyboard.root.layoutParams as? LinearLayout.LayoutParams ?: return
+        if (params.height == target) return
+        params.height = target
+        keyboard.root.layoutParams = params
     }
 
     /**
@@ -475,18 +608,19 @@ class PhraseInlineUnlockUi(
             when (failure.error) {
                 PhrasePasswordError.TOO_SHORT -> R.string.phrase_unlock_error_password_too_short
                 PhrasePasswordError.TOO_LONG -> R.string.phrase_unlock_error_password_too_long
-                PhrasePasswordError.CONTAINS_WHITESPACE ->
+                PhrasePasswordError.WHITESPACE ->
                     R.string.phrase_unlock_error_password_contains_whitespace
+
                 PhrasePasswordError.INVALID_CHARACTER ->
                     R.string.phrase_unlock_error_password_invalid_character
             }
         )
 
-        PhraseInlineUnlockFailure.WrongPassword ->
+        is PhraseInlineUnlockFailure.WrongPassword ->
             ctx.getString(R.string.phrase_unlock_error_wrong_password)
 
-        is PhraseInlineUnlockFailure.WrongPasswordRemaining ->
-            ctx.getString(R.string.phrase_password_wrong_attempts, failure.remainingAttempts)
+        is PhraseInlineUnlockFailure.NotConfigured ->
+            ctx.getString(R.string.phrase_unlock_error_password_not_configured)
 
         is PhraseInlineUnlockFailure.Cooldown -> ctx.getString(
             R.string.phrase_password_cooldown,
@@ -554,27 +688,25 @@ class PhraseInlineUnlockUi(
         }
     }
 
-    /** 显示/隐藏安全键盘。 */
+    /**
+     * 显示/隐藏安全键盘，并在隐藏时用占位视图撑满剩余高度。
+     *
+     * 键盘显示时请求重新分配高度（首次显示/从 Opening 进入 Ready 时需要），隐藏时恢复占位。
+     */
     private fun showKeyboard(visible: Boolean) {
         keyboard.root.visibility = if (visible) View.VISIBLE else View.GONE
+        bottomSpacer.visibility = if (visible) View.GONE else View.VISIBLE
+        root.post { updateKeyboardHeight() }
     }
 
-    /** 显示/隐藏指纹次要按钮，并在按钮全部隐藏时收起操作行。 */
+    /** 显示/隐藏指纹次要按钮及所在紧凑行。 */
     private fun showFingerprint(visible: Boolean) {
         fingerprintButton.visibility = if (visible) View.VISIBLE else View.GONE
-        updateActionsRowVisibility()
+        fingerprintRow.visibility = if (visible) View.VISIBLE else View.GONE
     }
 
-    /** 显示/隐藏“完整解锁页”次要出口，并在按钮全部隐藏时收起操作行。 */
+    /** 显示/隐藏标题栏内的“完整解锁页”出口。 */
     private fun showFullUnlock(visible: Boolean) {
         fullUnlockButton.visibility = if (visible) View.VISIBLE else View.GONE
-        updateActionsRowVisibility()
-    }
-
-    /** 任一次要按钮可见时显示操作行，否则隐藏避免占用键盘高度。 */
-    private fun updateActionsRowVisibility() {
-        val anyVisible = fingerprintButton.visibility == View.VISIBLE ||
-            fullUnlockButton.visibility == View.VISIBLE
-        actionsRow.visibility = if (anyVisible) View.VISIBLE else View.GONE
     }
 }

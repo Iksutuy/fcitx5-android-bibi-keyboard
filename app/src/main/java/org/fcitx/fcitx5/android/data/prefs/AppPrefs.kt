@@ -408,22 +408,30 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
      * 常用语解锁设置：自动锁定时间与面板关闭立即锁定。
      *
      * 只保存非敏感配置；备用密码/DEK 等秘密不写入 SharedPreferences。值由 IME 同进程通过
-     * `PhraseVaultManager` / `PhraseWindow` 动态读取，改动即时影响当前会话 TTL 与下次面板关闭。
+     * `PhraseVaultManager` / `PhraseSessionController` / `PhraseWindow` 动态读取，改动即时影响
+     * 当前会话 TTL、生命周期事件锁定策略与下次面板关闭。默认自动锁定为“直到熄屏”：
+     * 不按时间过期，关闭面板/切换应用不锁定，仅熄屏/锁屏、服务销毁、显式锁定与安全事件锁定。
      */
     inner class Phrase : ManagedPreferenceCategory(R.string.phrase_unlock_settings_title, sharedPreferences) {
-        /** 解锁后自动锁定时间，默认 1 分钟。 */
+        /** 解锁后自动锁定时间，默认“直到熄屏”。 */
         val autoLockTimeout = enumList(
             R.string.phrase_auto_lock_timeout_title,
             PhraseUnlockPrefsKeys.AUTO_LOCK_TIMEOUT,
             PhraseAutoLockTimeout.DEFAULT,
         )
 
-        /** 关闭常用语面板后是否立即锁定加密会话，默认开启。 */
+        /**
+         * 关闭常用语面板后是否立即锁定加密会话，默认开启。
+         *
+         * “直到熄屏”模式下该开关被禁用/忽略（`enableUiOn` 返回 false，控制器策略同样不锁定），
+         * 因此不会因面板关闭丢弃解锁会话；其他超时模式保持原行为。
+         */
         val lockOnPanelClose = switch(
             R.string.phrase_lock_on_panel_close_title,
             PhraseUnlockPrefsKeys.LOCK_ON_PANEL_CLOSE,
             true,
             R.string.phrase_lock_on_panel_close_summary,
+            enableUiOn = { autoLockTimeout.getValue() != PhraseAutoLockTimeout.UNTIL_SCREEN_OFF },
         )
     }
 

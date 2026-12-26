@@ -12,7 +12,8 @@ import kotlin.concurrent.withLock
 /**
  * 常用语加密分组的进程内解锁会话表。
  *
- * 只保存 `groupId -> DEK` 与最近活动时间；默认 60 秒无操作超时（可由设置动态调整）、
+ * 只保存 `groupId -> DEK` 与最近活动时间；超时由设置动态调整，默认设置“直到熄屏”对应
+ * [PhraseVaultPolicy.NO_TIMEOUT_MS]（不按时间过期，仅事件锁定），未注入设置时兜底为 60 秒；
  * `lock`/`lockAll` 之后立即去除引用。
  * DEK 永不写入数据库、文件、日志或备份，进程死亡后随内存消失。
  *
@@ -22,7 +23,8 @@ import kotlin.concurrent.withLock
  *
  * @param clock 单调毫秒时钟；默认 `SystemClock.elapsedRealtime`。
  * @param timeoutMsProvider 会话无操作超时毫秒的提供者，每次过期判断/`remainingTtlMs`/`sweepExpired`
- *   时动态读取，必须 > 0；生产环境读取设置页的“解锁后自动锁定”选项，默认
+ *   时动态读取，必须 > 0；生产环境读取设置页的“解锁后自动锁定”选项（默认“直到熄屏”，返回
+ *   [PhraseVaultPolicy.NO_TIMEOUT_MS] 表示不按时间过期），未注入设置时兜底
  *   [PhraseVaultPolicy.SESSION_TIMEOUT_MS]（60 秒）。设置变更会对当前会话按 lastActivity 立即
  *   重新计算，并影响新会话。
  * @throws IllegalArgumentException 构造时提供者返回值 <= 0 时抛出；运行期每次读取也会校验。
@@ -113,8 +115,8 @@ class PhraseVault(
      * 查询指定分组当前剩余的会话 TTL。
      *
      * 只读、不续期；会话不存在或已过期时返回 0，并移除过期会话（丢弃 DEK 引用）。控制器可据此
-     * 统一判断超时（TTL 由设置动态决定，默认 60 秒）并在剩余为 0 时清空界面明文；`touch` 才会
-     * 刷新活动时间。
+     * 统一判断超时（TTL 由设置动态决定，默认“直到熄屏”即 [PhraseVaultPolicy.NO_TIMEOUT_MS]，
+     * 此时恒大于 0，不会因到期而锁定）并在剩余为 0 时清空界面明文；`touch` 才会刷新活动时间。
      *
      * @param groupId 加密分组 id。
      * @return 剩余毫秒，范围 `[0, timeoutMs]`；0 表示未解锁/已过期。

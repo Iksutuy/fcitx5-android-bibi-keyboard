@@ -21,19 +21,19 @@ enum class PhraseVaultEvent {
     /** 用户点击/查看条目等活动（由控制器按需 `touch` 续期，本身不触发锁定）。 */
     ENTRY_ACCESSED,
 
-    /** 常用语面板关闭：必须立即锁定。 */
+    /** 常用语面板关闭：其他超时模式立即锁定；[PhraseVaultPolicy.NO_TIMEOUT_MS] 模式不锁定。 */
     PANEL_CLOSED,
 
-    /** 输入法键盘隐藏：必须立即锁定。 */
+    /** 输入法键盘隐藏：其他超时模式立即锁定；[PhraseVaultPolicy.NO_TIMEOUT_MS] 模式不锁定。 */
     IME_HIDDEN,
 
-    /** 屏幕关闭（`ACTION_SCREEN_OFF`）：必须立即锁定。 */
+    /** 屏幕关闭（`ACTION_SCREEN_OFF`）：任何模式都必须立即锁定。 */
     SCREEN_OFF,
 
-    /** 设备进入锁屏（`KeyguardManager.isDeviceLocked` 等）：必须立即锁定。 */
+    /** 设备进入锁屏（`KeyguardManager.isDeviceLocked` 等）：任何模式都必须立即锁定。 */
     DEVICE_LOCKED,
 
-    /** 用户显式请求锁定（例如“锁定加密分组”操作）：必须立即锁定。 */
+    /** 用户显式请求锁定（例如“锁定加密分组”操作）：任何模式都必须立即锁定。 */
     USER_LOCK_REQUESTED,
 }
 
@@ -143,7 +143,7 @@ enum class PhraseVaultError {
     /** prepare 与 complete 之间数据库状态/密钥版本发生变化，或解锁期间发生锁定。 */
     STATE_CHANGED,
 
-    /** 加密分组当前未解锁（或解锁会话已过期；TTL 默认 60 秒，实际由设置动态决定），拒绝访问/写入加密条目。 */
+    /** 加密分组当前未解锁（或解锁会话已过期；TTL 由设置动态决定，默认“直到熄屏”即无限 TTL），拒绝访问/写入加密条目。 */
     NOT_UNLOCKED,
 
     /** 目标分组不存在。 */
@@ -202,10 +202,28 @@ class PhraseVaultException(
  */
 object PhraseVaultPolicy {
     /**
-     * 解锁会话无操作超时的默认值（60 秒）；实际 TTL 由设置页“解锁后自动锁定”动态决定，
-     * 见 `PhraseVault.timeoutMsProvider`。`touch` 可续期。
+     * 解锁会话无操作超时的兜底默认值（60 秒）；实际 TTL 由设置页“解锁后自动锁定”动态决定，
+     * 见 `PhraseVault.timeoutMsProvider`。设置页默认选项为“直到熄屏”（[NO_TIMEOUT_MS]），
+     * 该常量只作为未注入设置时（测试/旧调用方）的有限超时兜底。`touch` 可续期。
      */
     const val SESSION_TIMEOUT_MS: Long = 60_000L
+
+    /**
+     * 无限超时哨兵：表示解锁会话不按时间过期，只由熄屏/锁屏、服务销毁、显式锁定与安全事件锁定。
+     *
+     * 作为 [remainingTtlMs] 的 `timeoutMs` 时结果恒为正值（`NO_TIMEOUT_MS - elapsed` 不会为 0），
+     * 因此 `PhraseVault` 的过期判断、`sweepExpired` 与 `PhraseSessionController.onTimeoutTick`
+     * 都不会因时间到期而锁定。
+     */
+    const val NO_TIMEOUT_MS: Long = Long.MAX_VALUE
+
+    /**
+     * 判断超时值是否为无限（不按时间过期）。
+     *
+     * @param timeoutMs 超时毫秒。
+     * @return 大于等于 [NO_TIMEOUT_MS] 时返回 true。
+     */
+    fun isUnlimitedTimeout(timeoutMs: Long): Boolean = timeoutMs >= NO_TIMEOUT_MS
 
     /** pending 解锁 handle 的有效期（60 秒）；超时后必须重新 prepare 并认证。 */
     const val PENDING_UNLOCK_TIMEOUT_MS: Long = 60_000L
@@ -227,8 +245,8 @@ object PhraseVaultPolicy {
      *
      * @param nowMs 当前单调毫秒。
      * @param lastActivityMs 最近一次解锁或 `touch` 的单调毫秒。
-     * @param timeoutMs 超时毫秒，必须 > 0。
-     * @return 剩余毫秒；0 表示已过期。
+     * @param timeoutMs 超时毫秒，必须 > 0；[NO_TIMEOUT_MS] 表示无限（不按时间过期）。
+     * @return 剩余毫秒；0 表示已过期；无限超时下恒大于 0。
      * @throws IllegalArgumentException [timeoutMs] <= 0 时抛出。
      */
     fun remainingTtlMs(
@@ -261,18 +279,42 @@ object PhraseVaultPolicy {
     /**
      * 判断生命周期事件是否强制锁定加密会话。
      *
+     * 默认按有限超时模式判断：面板关闭、键盘隐藏、屏幕关闭、设备锁定、用户请求锁定都锁定。
+     * 当 [timeoutMs] 为 [NO_TIMEOUT_MS]（“直到熄屏”模式）时，仅屏幕关闭、设备锁定与用户显式
+     * 请求锁定返回 true；面板关闭/键盘隐藏不锁定，与 `PhraseSessionController` 的会话锁定策略
+     * 保持一致。
+     *
      * @param event 面板/IME/设备生命周期事件。
-     * @return 面板关闭、键盘隐藏、屏幕关闭、设备锁定、用户请求锁定时返回 true；仅打开面板或
-     * 查看条目活动返回 false。
+     * @param timeoutMs 当前自动锁定超时（毫秒，必须 > 0）。
+     * @return 是否应锁定加密会话。
+     * @throws IllegalArgumentException [timeoutMs] <= 0 时抛出。
      */
-    fun shouldLockOnEvent(event: PhraseVaultEvent): Boolean = when (event) {
-        PhraseVaultEvent.PANEL_OPENED,
-        PhraseVaultEvent.ENTRY_ACCESSED -> false
-        PhraseVaultEvent.PANEL_CLOSED,
-        PhraseVaultEvent.IME_HIDDEN,
-        PhraseVaultEvent.SCREEN_OFF,
-        PhraseVaultEvent.DEVICE_LOCKED,
-        PhraseVaultEvent.USER_LOCK_REQUESTED -> true
+    fun shouldLockOnEvent(
+        event: PhraseVaultEvent,
+        timeoutMs: Long = SESSION_TIMEOUT_MS,
+    ): Boolean {
+        require(timeoutMs > 0L) { "timeoutMs must be positive" }
+        if (isUnlimitedTimeout(timeoutMs)) {
+            return when (event) {
+                PhraseVaultEvent.SCREEN_OFF,
+                PhraseVaultEvent.DEVICE_LOCKED,
+                PhraseVaultEvent.USER_LOCK_REQUESTED -> true
+
+                PhraseVaultEvent.PANEL_OPENED,
+                PhraseVaultEvent.ENTRY_ACCESSED,
+                PhraseVaultEvent.PANEL_CLOSED,
+                PhraseVaultEvent.IME_HIDDEN -> false
+            }
+        }
+        return when (event) {
+            PhraseVaultEvent.PANEL_OPENED,
+            PhraseVaultEvent.ENTRY_ACCESSED -> false
+            PhraseVaultEvent.PANEL_CLOSED,
+            PhraseVaultEvent.IME_HIDDEN,
+            PhraseVaultEvent.SCREEN_OFF,
+            PhraseVaultEvent.DEVICE_LOCKED,
+            PhraseVaultEvent.USER_LOCK_REQUESTED -> true
+        }
     }
 
     /**

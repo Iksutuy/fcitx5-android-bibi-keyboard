@@ -64,6 +64,22 @@ class AutoScaleTextView @JvmOverloads constructor(
         }
     }
 
+    /**
+     * 更新字号并标记文字测量/缩放变换需要重算。
+     *
+     * 自适应键盘会在可用高度变化时动态调整字号；若沿用 TextView 默认实现，缓存的
+     * [textBounds]/[fontMetrics] 不会刷新，AutoScaleTextView 会按旧字号计算缩放比例。
+     *
+     * @param unit 字号单位（如 [android.util.TypedValue.COMPLEX_UNIT_SP]）。
+     * @param size 字号值。
+     */
+    override fun setTextSize(unit: Int, size: Float) {
+        super.setTextSize(unit, size)
+        needsMeasureText = true
+        needsCalculateTransform = true
+        requestLayout()
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val widthMode = MeasureSpec.getMode(widthMeasureSpec)
         val widthSize = MeasureSpec.getSize(widthMeasureSpec)

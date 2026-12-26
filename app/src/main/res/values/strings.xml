@@ -528,17 +528,19 @@
     <!-- In-panel unlock and phrase unlock settings -->
     <string name="phrase_unlock_settings_title">Phrase unlock</string>
     <string name="phrase_auto_lock_timeout_title">Auto-lock after unlock</string>
+    <string name="phrase_auto_lock_until_screen_off">Until screen off</string>
     <string name="phrase_auto_lock_30s">30 seconds</string>
     <string name="phrase_auto_lock_1m">1 minute</string>
     <string name="phrase_auto_lock_5m">5 minutes</string>
     <string name="phrase_auto_lock_15m">15 minutes</string>
     <string name="phrase_lock_on_panel_close_title">Lock immediately when closing the phrases panel</string>
-    <string name="phrase_lock_on_panel_close_summary">When off, unlocked groups stay unlocked until the auto-lock time is reached.</string>
+    <string name="phrase_lock_on_panel_close_summary">When off, unlocked groups stay unlocked until the auto-lock time is reached. This switch is disabled and ignored in “Until screen off” mode.</string>
     <string name="phrase_unlock_security_section">Security</string>
     <string name="phrase_manage_password_title">Manage backup password</string>
     <string name="phrase_manage_password_summary">Open phrase management to set or change the backup password of an encrypted group.</string>
-    <string name="phrase_fixed_lock_title">Lock on screen off or app switch</string>
-    <string name="phrase_fixed_lock_summary">Always on. For safety this cannot be turned off.</string>
+    <string name="phrase_fixed_lock_title">Lock on screen off or device lock</string>
+    <string name="phrase_fixed_lock_summary">Always on and cannot be disabled. In “Until screen off” mode only screen off/device lock, service shutdown, explicit lock, or security events lock the vault; closing the panel, switching apps, and timeouts do not.</string>
+    <string name="phrase_fixed_lock_summary_timed">Always on and cannot be disabled. In timed modes, screen off/device lock, app switching, panel close (when enabled), and auto-lock expiry all lock immediately.</string>
     <string name="phrase_inline_unlock_opening">Checking unlock options…</string>
     <string name="phrase_inline_unlock_use_fingerprint">Use fingerprint to unlock</string>
     <string name="phrase_inline_setup_ascii_hint">This encrypted group is empty. Set a 4–64 character backup password without spaces; the panel keyboard supports ASCII characters only (use the full unlock page for other characters).</string>

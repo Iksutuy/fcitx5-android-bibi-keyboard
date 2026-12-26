@@ -5,6 +5,7 @@
 package org.fcitx.fcitx5.android.input.phrase
 
 import android.text.InputType
+import org.fcitx.fcitx5.android.data.phrase.crypto.PhraseVaultPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -102,6 +103,23 @@ class PhraseSessionRestoreTtlTest {
         assertEquals(900_000L, PhraseSessionController.restoreTtlMsFor(900_000L))
         assertEquals(60_000L, PhraseSessionController.restoreTtlMsFor(0L))
         assertEquals(60_000L, PhraseSessionController.restoreTtlMsFor(-1L))
+    }
+
+    /** “直到熄屏”的无限 TTL 不能把恢复保护变成永不过期，必须收敛回基础 60 秒。 */
+    @Test
+    fun `unlimited auto lock keeps restore ttl at base sixty seconds`() {
+        assertEquals(60_000L, PhraseSessionController.restoreTtlMsFor(PhraseVaultPolicy.NO_TIMEOUT_MS))
+        assertEquals(60_000L, PhraseSessionController.restoreTtlMsFor(Long.MAX_VALUE))
+
+        val fixture = Fixture(autoLockTimeoutMs = PhraseVaultPolicy.NO_TIMEOUT_MS)
+        assertTrue(fixture.controller.isRestoreProtectionActive())
+        fixture.clock.advance(59_999L)
+        assertTrue(fixture.controller.isRestoreProtectionActive())
+        fixture.clock.advance(1L)
+        assertFalse(
+            "unlimited auto lock must not keep restore protection past 60s",
+            fixture.controller.isRestoreProtectionActive(),
+        )
     }
 
     /** 默认 60 秒设置：边界前有效，到达 60 秒过期并清理目标。 */

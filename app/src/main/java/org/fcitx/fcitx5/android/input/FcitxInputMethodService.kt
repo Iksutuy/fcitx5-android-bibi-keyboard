@@ -190,8 +190,9 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
      *
      * 首次访问时创建（不在 `Application.onCreate`/direct-boot 提前初始化）；时钟使用单调
      * `SystemClock.elapsedRealtime`，与 `PhraseVault` 的动态 TTL（设置页“解锁后自动锁定”，
-     * 默认 60 秒）及 `max(60s, auto-lock TTL)` 的恢复保护 TTL 对齐。Activity、面板与服务
-     * 共享同一实例，不持有明文/DEK。
+     * 默认“直到熄屏”即无限 TTL）及 `max(60s, auto-lock TTL)` 的恢复保护 TTL（无限 TTL 时
+     * 收敛回 60 秒）对齐；同时注入自动锁定模式 provider，使“直到熄屏”下仅熄屏/锁屏、服务销毁
+     * 等安全事件丢弃会话。Activity、面板与服务共享同一实例，不持有明文/DEK。
      */
     internal val phraseSessionController: PhraseSessionController by lazy {
         PhraseSessionController(
@@ -213,11 +214,17 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
                 }
             },
             shouldPreserveRestoreTarget = { MonicaBridgeSession.isExternalAuthorizationActive() },
-            // 恢复保护 TTL 跟随设置页“解锁后自动锁定”：至少 60 秒，5/15 分钟设置下同步延长。
+            // 恢复保护 TTL 跟随设置页“解锁后自动锁定”：至少 60 秒，5/15 分钟设置下同步延长；
+            // “直到熄屏”的无限 TTL 由 restoreTtlMsFor 收敛回 60 秒，避免恢复保护永不过期。
             restoreTtlMsProvider = {
                 PhraseSessionController.restoreTtlMsFor(
                     AppPrefs.getInstance().phrase.autoLockTimeout.getValue().timeoutMs
                 )
+            },
+            // 生命周期事件是否丢弃 vault 会话由自动锁定模式决定：
+            // 默认“直到熄屏”仅熄屏/锁屏/服务销毁锁定，其他超时模式保持原行为。
+            autoLockTimeoutProvider = {
+                AppPrefs.getInstance().phrase.autoLockTimeout.getValue()
             },
         )
     }
@@ -1562,7 +1569,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         const val DefaultHighlightColor = 0x008577  // material_deep_teal_500
         const val DeleteSurroundingFlag = "org.fcitx.fcitx5.android.DELETE_SURROUNDING"
 
-        /** 常用语加密会话超时检查间隔（毫秒）；用于动态 TTL（默认 60 秒）过期与过期 pending 清理。 */
+        /** 常用语加密会话超时检查间隔（毫秒）；用于动态 TTL（默认“直到熄屏”即无限 TTL，未注入设置时兜底 60 秒）过期与过期 pending 清理。 */
         private const val PHRASE_TIMEOUT_TICK_MS = 1_000L
     }
 }

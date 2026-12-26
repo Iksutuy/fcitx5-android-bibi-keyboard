@@ -34,7 +34,7 @@
 
 - **路由/入口**：`SettingsRoute.PhraseUnlock` + `fragment<PhraseUnlockSettingsFragment, PhraseUnlock>`；`MainFragment` 的 Android 分类新增“常用语解锁”入口（图标 `ic_phrase_24`）。
 - **页面**：`PhraseUnlockSettingsFragment : ManagedPreferenceFragment(AppPrefs.getInstance().phrase)`，沿用 ManagedPreference 架构自动渲染：
-  - `解锁后自动锁定`：`PhraseAutoLockTimeout` 下拉（30 秒 / 1 分钟 / 5 分钟 / 15 分钟，默认 1 分钟），键 `phrase_auto_lock_timeout`；
+  - `解锁后自动锁定`：`PhraseAutoLockTimeout` 下拉（30 秒 / 1 分钟 / 5 分钟 / 15 分钟，默认 1 分钟；**后续整改见第八节：默认改为“直到熄屏”**），键 `phrase_auto_lock_timeout`；
   - `关闭常用语面板后立即锁定`：开关，默认开启，键 `phrase_lock_on_panel_close`，附关闭后的影响说明；
   - 安全分类：“管理备用密码”真实启动 `PhraseManageActivity`（在管理页选择加密分组设置/修改备用密码）；“锁屏或切换应用时立即锁定”为不可点击的固定展示项（会话控制器始终强制锁定，不可绕过）。
 - **持久化与读取**：仅将枚举名与布尔值写入既有默认 `SharedPreferences`；`AppPrefs.Phrase` 注册为 provider 并加入 `syncToDeviceEncryptedStorage`。不保存密码/密钥/DEK/盐。IME 与设置页同进程，`PhraseVaultManager.getInstance` 通过 `timeoutMsProvider` 动态读取 `AppPrefs.getInstance().phrase.autoLockTimeout.getValue().timeoutMs`。
@@ -131,3 +131,39 @@
 ## 七、回退
 
 - 本分支改动集中在常用语模块与设置页；可通过 revert 本次提交回退到 v0.4.9 行为（面板恢复为启动 `PhraseUnlockActivity`，TTL 固定 60 秒，移除设置页入口与偏好项；无数据库/Room 迁移需要回滚）。
+
+## 八、2026-12-26 后续整改：自适应键盘与“直到熄屏”（分支 `fix/unlock-adaptive-screen-off`）
+
+用户真机截图反馈：面板内解锁键盘按键被上下裁切、行高太小、底部大块空白、“使用完整解锁页”按钮布局不合理；并要求按键随 IME 键盘高度自适应缩放、发布说明排版改进、解锁一次直到熄屏才锁定。
+
+### 1. 自适应安全键盘
+
+- **纯 JVM 尺寸计算**：新增 `input/phrase/PhraseUnlockKeyboardMetrics.kt`：
+  - `PhraseUnlockKeyboardSizing.compute` 按当前可用高度计算行高、普通/功能键字号（sp，按 `scaledDensity` 换算）、按键圆角、边框、键盘内边距、行间距、按键外边距与文字内边距；字号/行高/圆角均有可读/可见最小值，高度不足时返回 `degraded = true` 的最小尺寸；
+  - 主题按键配置（`ThemeManager.prefs` 的 `keyRadius`、`keyHorizontalMargin*`、`keyVerticalMargin*`）作为圆角/间距上限，与现有键盘视觉一致；
+  - `PhraseInlineUnlockLayoutSizing.keyboardHeightPx` 按 `max(面板高度 - 标题/提示等占用, 键盘最小高度)` 分配键盘高度。
+- **键盘视图**（`PhraseUnlockKeyboard`）：根视图在 `onSizeChanged`（IME 键盘高度设置、旋转、分屏）重新计算并应用自适应尺寸；按键改用项目 `AutoScaleTextView`（`Mode.Proportional`）等比缩放，长功能键文案（如“设置并解锁”/“Set and unlock”）不裁切；去除固定 18sp/13sp、固定圆角/固定间距硬编码。
+- **解锁页布局**（`PhraseInlineUnlockUi`）：
+  - 根视图改为 `ScrollView(fillViewport = true)`，内容竖直排列；
+  - “使用完整解锁页”移入标题栏紧凑按钮，指纹按钮改为标题栏下方紧凑次要行（仅可用时显示）；不再有键盘下方按钮行与底部大块空白；
+  - 键盘显示时由布局监听按面板剩余高度铺满；面板高度不足时键盘保持最小可用高度、页面可滚动查看，不重叠不裁字；键盘隐藏时用占位视图撑满面板。
+- **纯 JVM 测试**：`input/phrase/PhraseUnlockKeyboardMetricsTest.kt`（最小高度/最小尺寸、高度充足比例缩放、略小高度不裁切、不足降级、字体缩放、圆角主题上限、单调性、行数、键盘高度分配）；wiring 测试补充自适应组件/主题配置/滚动兜底/完整解锁页位置静态断言。
+- **未验证（真机）**：典型/极小屏幕与横屏/分屏/大字体下键盘实际观感与触控、`ScrollView` 与 IME 面板手势是否冲突、滚动后按键可达性、键盘高度设置变更/旋转时重新布局时序；需真机手工验收。
+
+### 2. 解锁直到熄屏
+
+- **设置模型**（`PhraseAutoLockTimeout`）：新增 `UNTIL_SCREEN_OFF`（`timeoutMs = PhraseVaultPolicy.NO_TIMEOUT_MS = Long.MAX_VALUE`）并设为默认；保留 30 秒/1 分钟/5 分钟/15 分钟。`PhraseVaultPolicy.remainingTtlMs` 对无限值恒返回正值，`sweepExpired`/`onTimeoutTick` 不会因时间到期锁定；`shouldLockOnEvent(event, timeoutMs)` 在无限模式仅熄屏/设备锁屏/用户主动锁定为 true（面板关闭/IME 隐藏为 false）。
+- **控制器策略**（`PhraseSessionLockPolicy`）：`shouldLockVault` 在“直到熄屏”下仅 `SCREEN_OFF`/`DEVICE_LOCKED`/`SERVICE_DESTROYED` 丢弃 vault 会话；`PANEL_CLOSED`/`KEYBOARD_HIDDEN`/`APP_BACKGROUNDED`/`FOCUS_LOST`/`INPUT_UNBOUND`/`TIMEOUT`/`ACTIVITY_TARGET_MISMATCH`/`RESTORE_EXPIRED`/`APP_SWITCHED`/`SELF_APP_INPUT`/`UNSUPPORTED_INPUT_TARGET` 只走 `lockUiStateOnly`（清理 pending/恢复/选择、通知界面清空明文、不调用 `vault.lockAll()`）。其他超时模式保持所有事件锁定。
+- **面板关闭**：`PhraseInlineUnlockPolicy.shouldLockVaultOnPanelClose` 增加 `autoLockTimeout` 参数；`PhraseWindow.onDetached` 传入设置实时值，“直到熄屏”下不调用 `lockAll()`（仅 `cancelUnlock()` + UI 状态清理）。
+- **恢复保护 TTL**：`PhraseSessionController.restoreTtlMsFor` 对无限 TTL 收敛回基础 60 秒，避免内部 Activity 恢复保护永不过期。
+- **设置页**：`AppPrefs.Phrase` 的自动锁定默认改为 `UNTIL_SCREEN_OFF`；“关闭常用语面板后立即锁定”通过 `enableUiOn` 在“直到熄屏”下禁用并在摘要中说明被忽略；`PhraseUnlockSettingsFragment` 的固定安全提示标题/摘要按当前模式动态切换（直到熄屏仅熄屏/锁屏等锁定；其他模式含切换应用/面板关闭/TTL 到期）。
+- **服务接线**：`FcitxInputMethodService` 向 `PhraseSessionController` 注入 `autoLockTimeoutProvider`（读取 `AppPrefs.phrase.autoLockTimeout`）。
+- **测试**：`PhraseUnlockSettingsTest`（新选项/默认/无限/有限回归/文案资源）、`PhraseVaultDynamicTimeoutTest`（无限 TTL 不因时间过期、默认设置经 provider、有限与无限切换）、`PhraseVaultPolicyTest`（无限事件策略/剩余 TTL）、`PhraseSessionControllerTest`（直到熄屏下仅安全事件锁定、切应用/后台不锁、timeout tick 不锁、有限模式回归、策略映射）、`PhraseSessionPanelCloseTest`（直到熄屏禁用面板关闭锁定）、`PhraseSessionRestoreTtlTest`（无限 TTL 收敛回 60 秒）、wiring 测试（AppPrefs/设置页/服务注入/策略静态接线）。
+- **安全残余（用户显式选择或默认接受）**：选择“直到熄屏”后，设备未熄屏期间解锁会话（DEK）一直保留在进程内存中；他人在设备已解锁状态下可直接访问加密分组内容，应用进后台/切应用也不会清掉会话（仅清理界面明文与待填充状态）。该模式不改变其他超时选项的原有安全行为；如设备借出/共享场景需更短锁定，请手动选择 30 秒/1/5/15 分钟。显式调用 `PhraseVaultManager.lockAll()`/`cancelUnlock()` 仍立即锁定。
+- **未验证（真机）**：熄屏广播、Keyguard 锁定、切应用/后台、面板关闭、服务销毁在真实系统上的时序与设置切换即时生效；默认“直到熄屏”下的长期会话与界面重载；大字体/极小高度下的真实布局。
+
+### 3. 发布说明排版（`scripts/auto_release.py`）
+
+- 每个提交的中文 `ZH:` 行不再合并成一整行：单条 ZH 行保持 `中文：...` 嵌套 bullet，多条 ZH 行拆成多个独立 bullet；发布说明与 CHANGELOG 均按 新增/变更/修复 等分节；标题与列表间补空行。
+- `scripts/test_auto_release.py` 增加多条 ZH 行拆分与渲染断言，并通过 `python3 scripts/test_auto_release.py` 验证。
+- README 增加 Release notes 格式模板说明；不修改已发布 tag、`VERSION` 或自动发布策略。
