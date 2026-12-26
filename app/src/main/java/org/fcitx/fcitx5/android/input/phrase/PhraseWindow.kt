@@ -24,6 +24,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.monica.MonicaBridgeSession
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
+import org.fcitx.fcitx5.android.data.phrase.PhraseAutoLockTimeout
 import org.fcitx.fcitx5.android.data.phrase.PhraseEntry
 import org.fcitx.fcitx5.android.data.phrase.PhraseGroup
 import org.fcitx.fcitx5.android.data.phrase.PhraseRepository
@@ -55,9 +56,11 @@ import timber.log.Timber
  *   再由 [FcitxInputMethodService.commitPhrase] 校验目标/消费 handle 后提交；weak secret 弹出显式
  *   确认（显示目标应用与条目标题）；返回 false 时提示“请先聚焦输入框”；不写剪贴板；
  * - 加密组条目点击前重新校验解锁会话并 `touch` 续期，过期则回到锁定态，绝不提交残留明文；
- * - 面板关闭（[onDetached]）时取消所有在途解锁/校验协程并清零密码缓冲，再按设置
- *   `lockOnPanelClose`（默认开启）决定是否调用 `cancelUnlock()`/`lockAll()` 立即锁定；关闭该开关
- *   时仅清理 UI/待填充状态，会话交给自动锁定 TTL、锁屏/后台/服务销毁强制锁定；
+ * - 面板关闭（[onDetached]）时取消所有在途解锁/校验协程并清零密码缓冲，调用
+ *   `cancelUnlock()` 丢弃 pending 解锁上下文（不锁定已解锁会话），再按设置 `lockOnPanelClose`
+ *   （默认开启）与自动锁定模式决定是否 `lockAll()`：选择“直到熄屏”（默认）或关闭该开关时仅
+ *   清理 UI/待填充状态，不锁定 vault 会话；只有其他超时模式且开关开启时才立即 `lockAll()`；
+ *   锁屏/熄屏/服务销毁仍无条件锁定；
  * - Task 4 接线：标题栏扩展提供管理/搜索/新增入口（`PhraseManageActivity`/`PhraseSearchActivity`/
  *   `PhraseEditActivity`），条目长按提供编辑/删除（删除需确认）；所有 Activity 启动前登记
  *   `PhraseUiController` 待恢复分组并调用 [PhraseSessionController.onInternalActivityLaunched] 记录
@@ -71,9 +74,11 @@ import timber.log.Timber
  *   Activity。内联解锁期间 IME 服务消费全部物理按键（ASCII/退格/Enter 路由到本状态机，绝不
  *   转发宿主应用），IME 窗口开启 `FLAG_SECURE`，退出/卸载时清零密码缓冲；
  * - 旧窗口 detach 与 Activity 流程协调：Activity 运行中或仍有待恢复请求时跳过面板 detach 的
- *   `cancelUnlock()/lockAll()`，避免取消进行中的 pending handle 或清掉刚解锁的会话；返回后面板
- *   消费待恢复分组与搜索选中条目；正常关闭面板仍会锁定。键盘隐藏/锁屏/后台/超时的全局锁定由
- *   [PhraseSessionController] 与 IME Service 生命周期接线补齐。
+ *   `cancelUnlock()`（仅清 pending）与 `lockAll()`，避免取消进行中的 pending handle 或清掉刚
+ *   解锁的会话；返回后面板
+ *   消费待恢复分组与搜索选中条目；正常关闭面板仅在有限超时模式且开关开启时锁定，“直到熄屏”
+ *   模式只清理 UI 状态。键盘隐藏/锁屏/后台/超时的全局策略由 [PhraseSessionController] 与 IME
+ *   Service 生命周期接线补齐。
  *
  * 线程：UI 与状态字段只在主线程读写；仓库/解密在 IO 调度器执行，结果回到主线程渲染。
  * 安全：不记录条目内容/标题/密文/密钥；不把标题/内容放入 Intent；窗口销毁时取消协程并清空条目引用。
@@ -191,7 +196,9 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         service.cleanupPhraseInlineUnlockForViewLifecycle()
         adapter.submitEntries(emptyList())
         // 会话控制器锁定事件：同步清空适配器/条目/对话框明文，不在这里调用 lockAll。
-        sessionController.addLockListener(this) { onSessionLocked() }
+        sessionController.addLockListener(this) { reason, vaultWasLocked ->
+            onSessionLocked(reason, vaultWasLocked)
+        }
         // 物理键盘路由：内联解锁激活时由 IME 服务拦截并消费所有硬件按键，绝不转发给宿主应用；
         // 注册生命周期释放回调，供 InputView/Service 清理不经过 onDetached 的路径。
         PhraseInlineUnlockHardwareInput.register(
@@ -242,10 +249,12 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
      *
      * 先取消协程（含面板内解锁的读取/提交/冷却/超时协程）并清零密码缓冲，再清空适配器/状态，
      * 避免锁定后仍有在途解密结果渲染；随后调用 [PhraseVaultManager.cancelUnlock] 丢弃进行中的
-     * 解锁 Cipher 与 pending handle。设置页“关闭常用语面板后立即锁定”开启（默认）时调用
-     * [PhraseVaultManager.lockAll] 丢弃全部 DEK 会话；关闭时只清理 UI/待填充状态，会话交给
-     * 自动锁定 TTL 与锁屏/后台/服务销毁强制锁定。键盘隐藏、锁屏、屏幕关闭、切换应用等全局生命
-     * 周期事件以及进程内 `PendingPhraseFill` 等待填充状态仍由 Task 5 的会话控制器补充。
+     * 解锁 Cipher 与 pending handle。设置页“关闭常用语面板后立即锁定”开启且自动锁定模式不是
+     * “直到熄屏”时调用 [PhraseVaultManager.lockAll] 丢弃全部 DEK 会话；关闭开关或选择“直到熄屏”
+     * 时只清理 UI/待填充状态，会话交给自动锁定 TTL/事件策略、锁屏/熄屏/服务销毁强制锁定。
+     * 键盘隐藏、锁屏、屏幕关闭、切换应用等全局生命周期事件以及进程内 `PendingPhraseFill` 等待
+     * 填充状态仍由 Task 5 的会话控制器补充；控制器按 [PhraseAutoLockTimeout] 统一决定是否丢弃
+     * vault 会话（“直到熄屏”模式下仅熄屏/设备锁屏/服务销毁/显式锁定会丢弃）。
      *
      * Activity 流程保护：Task 4 从面板启动 Activity 时，旧窗口会在 IME 隐藏时 detach；若此时
      * 直接 `cancelUnlock()/lockAll()`，会取消 `PhraseUnlockActivity` 刚准备的 pending handle，或
@@ -280,10 +289,14 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         val internalFlowActive = PhraseUiController.isActivityFlowActive() ||
             (PhraseUiController.peekRestore() != null &&
                 service.phraseSessionController.isRestoreProtectionActive())
-        // 关闭面板立即锁定遵循设置页开关（默认开启）；内部 Activity 流程始终保护。
+        // 关闭面板立即锁定遵循设置页开关（默认开启），但“直到熄屏”模式禁用/忽略该开关；
+        // 内部 Activity 流程始终保护。
+        val lockOnPanelCloseSetting = AppPrefs.getInstance().phrase.lockOnPanelClose.getValue()
+        val autoLockTimeout = AppPrefs.getInstance().phrase.autoLockTimeout.getValue()
         val lockVaultOnClose = PhraseInlineUnlockPolicy.shouldLockVaultOnPanelClose(
-            lockOnPanelClose = AppPrefs.getInstance().phrase.lockOnPanelClose.getValue(),
+            lockOnPanelClose = lockOnPanelCloseSetting,
             internalFlowActive = internalFlowActive,
+            autoLockTimeout = autoLockTimeout,
         )
         if (!internalFlowActive) {
             val manager = vaultManager
@@ -695,14 +708,23 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
     }
 
     /**
-     * 会话控制器锁定监听：同步清空面板内全部明文引用、适配器、对话框与在途加载。
+     * 会话控制器锁定/清理监听：同步清空面板内全部明文引用、适配器、对话框与在途加载。
      *
-     * 由 [PhraseSessionController] 在锁屏/超时/后台/焦点丢失等事件触发；不在这里调用 `lockAll`
-     * （控制器已锁定 vault）。加密分组进入锁定态；普通分组清空后重新加载（明文不敏感但保持
-     * 视图一致）。监听器在主线程回调，窗口已 detach 时会先移除监听器，不会触碰已销毁视图。
+     * 控制器同时处理两类通知：`vaultWasLocked = true` 表示 vault 会话已被丢弃；`false` 表示
+     * 仅清理界面明文/pending（“直到熄屏”模式的键盘隐藏/切应用/后台，或关闭面板锁定开关关闭），
+     * 已解锁会话仍保留。本方法不假设 vault 已锁：始终清空界面明文，但仅当
+     * [PhraseVaultManager.isUnlocked] 为 false 或控制器确认已锁时才把加密分组显示为锁定态，并在
+     * 会话仍解锁时重新加载条目，避免再次显示面板被错误锁页。
+     *
+     * 外部 Monica 桥会话只在真正需要强制清理的原因（熄屏/设备锁屏/服务销毁）调用 `clearAll()`；
+     * 其他原因保留控制器已设置的外部授权握手与一次性 token，避免后台/切应用误清外部授权流程。
+     * 监听器在主线程回调，窗口已 detach 时会先移除监听器，不会触碰已销毁视图。
+     *
+     * @param reason 触发清理的原因。
+     * @param vaultWasLocked 控制器是否真正丢弃了 vault 会话。
      */
-    private fun onSessionLocked() {
-        // 全局/外部锁定事件：清空面板内未提交的密码字符并退出解锁态。
+    private fun onSessionLocked(reason: PhraseLockReason, vaultWasLocked: Boolean) {
+        // 全局/外部锁定或 UI 清理事件：清空面板内未提交的密码字符并退出解锁态。
         abandonInlineUnlock(lockGroup = false)
         entriesJob?.cancel()
         entriesJob = null
@@ -710,15 +732,24 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         lockWatchJob = null
         selectionJob?.cancel()
         selectionJob = null
-        MonicaBridgeSession.clearAll()
+        if (PhraseSessionLockPolicy.shouldForceClearSecrets(reason)) {
+            MonicaBridgeSession.clearAll()
+        }
         entries = emptyList()
         panelError = null
         dismissActiveDialog()
         adapter.submitEntries(emptyList())
         val selected = currentSnapshot().selectedGroup
-        vaultLocked = selected?.encrypted == true
+        val sessionUnlocked = selected?.encrypted == true &&
+            vaultManager?.isUnlocked(selected.id) == true
+        vaultLocked = PhraseSessionLockPolicy.shouldMarkEncryptedGroupLocked(
+            encrypted = selected?.encrypted == true,
+            sessionUnlocked = sessionUnlocked,
+            vaultWasLocked = vaultWasLocked,
+        )
         render()
-        if (selected != null && !selected.encrypted) {
+        if (selected != null && (!selected.encrypted || !vaultLocked)) {
+            // 普通分组或仍解锁的加密分组：重新收集条目，避免重新显示时停留在旧/空/锁定页。
             refresh()
         }
     }

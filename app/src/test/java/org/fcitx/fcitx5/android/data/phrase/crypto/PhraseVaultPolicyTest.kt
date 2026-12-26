@@ -25,6 +25,17 @@ class PhraseVaultPolicyTest {
         assertEquals(PhraseAuthDecision.Authenticate(expected), decision)
     }
 
+    /** 断言 [block] 抛出 [IllegalArgumentException]。 */
+    private fun expectIllegalArgument(block: () -> Unit) {
+        val thrown = try {
+            block()
+            false
+        } catch (e: IllegalArgumentException) {
+            true
+        }
+        assertTrue("expected IllegalArgumentException", thrown)
+    }
+
     /** 断言认证策略为因指定原因不可用。 */
     private fun assertUnavailable(expected: PhraseVaultError, decision: PhraseAuthDecision) {
         assertEquals(PhraseAuthDecision.Unavailable(expected), decision)
@@ -96,6 +107,58 @@ class PhraseVaultPolicyTest {
         ).forEach { event ->
             assertFalse("expected no lock for $event", PhraseVaultPolicy.shouldLockOnEvent(event))
         }
+    }
+
+    /** 无限超时（直到熄屏）：仅熄屏/设备锁定/用户主动锁定触发锁定；面板关闭/键盘隐藏不锁定。 */
+    @Test
+    fun shouldLockOnLifecycleEventsInUntilScreenOffMode() {
+        listOf(
+            PhraseVaultEvent.SCREEN_OFF,
+            PhraseVaultEvent.DEVICE_LOCKED,
+            PhraseVaultEvent.USER_LOCK_REQUESTED,
+        ).forEach { event ->
+            assertTrue(
+                "expected lock for $event in until-screen-off mode",
+                PhraseVaultPolicy.shouldLockOnEvent(event, PhraseVaultPolicy.NO_TIMEOUT_MS),
+            )
+        }
+        listOf(
+            PhraseVaultEvent.PANEL_OPENED,
+            PhraseVaultEvent.ENTRY_ACCESSED,
+            PhraseVaultEvent.PANEL_CLOSED,
+            PhraseVaultEvent.IME_HIDDEN,
+        ).forEach { event ->
+            assertFalse(
+                "expected no lock for $event in until-screen-off mode",
+                PhraseVaultPolicy.shouldLockOnEvent(event, PhraseVaultPolicy.NO_TIMEOUT_MS),
+            )
+        }
+        expectIllegalArgument {
+            PhraseVaultPolicy.shouldLockOnEvent(PhraseVaultEvent.SCREEN_OFF, 0L)
+        }
+    }
+
+    /** 无限超时的剩余 TTL 恒大于 0，不会因时间推进而过期；有限模式保持原语义。 */
+    @Test
+    fun unlimitedTimeoutNeverExpiresByTime() {
+        assertTrue(PhraseVaultPolicy.isUnlimitedTimeout(PhraseVaultPolicy.NO_TIMEOUT_MS))
+        assertFalse(PhraseVaultPolicy.isUnlimitedTimeout(PhraseVaultPolicy.SESSION_TIMEOUT_MS))
+        assertEquals(
+            PhraseVaultPolicy.NO_TIMEOUT_MS - 1_000L,
+            PhraseVaultPolicy.remainingTtlMs(
+                nowMs = 1_000L,
+                lastActivityMs = 0L,
+                timeoutMs = PhraseVaultPolicy.NO_TIMEOUT_MS,
+            ),
+        )
+        assertFalse(
+            PhraseVaultPolicy.shouldUnlock(
+                isUnlocked = true,
+                nowMs = 365L * 24 * 60 * 60 * 1000,
+                lastActivityMs = 0L,
+                timeoutMs = PhraseVaultPolicy.NO_TIMEOUT_MS,
+            )
+        )
     }
 
     /** 设备凭据降级仅在 API 30+ 且存在安全锁屏时允许；低版本/无安全锁屏一律拒绝。 */

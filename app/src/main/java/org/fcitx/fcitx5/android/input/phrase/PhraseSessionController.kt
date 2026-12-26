@@ -4,6 +4,9 @@
  */
 package org.fcitx.fcitx5.android.input.phrase
 
+import org.fcitx.fcitx5.android.data.phrase.PhraseAutoLockTimeout
+import org.fcitx.fcitx5.android.data.phrase.crypto.PhraseVaultPolicy
+
 /**
  * 触发常用语加密会话锁定的原因。
  *
@@ -54,6 +57,100 @@ enum class PhraseLockReason {
 }
 
 /**
+ * 自动锁定模式与会话锁定原因的纯策略（纯 JVM，可单测）。
+ *
+ * “直到熄屏”模式（[PhraseAutoLockTimeout.UNTIL_SCREEN_OFF]）下只有熄屏/设备锁屏、服务销毁等
+ * 安全事件会丢弃 vault 会话；面板关闭、键盘隐藏、焦点丢失、切换应用、应用进后台与时间到期只
+ * 走 UI 状态清理（[PhraseSessionController] 的 `lockUiStateOnly` 路径），不调用 `vault.lockAll()`。
+ * 其余超时模式保持原有行为：任何锁定事件都丢弃会话。
+ *
+ * 显式锁定（直接调用 `PhraseVaultManager.lockAll()`）不经过本策略，任何模式都会立即锁定；
+ * `PhraseVaultManager.cancelUnlock()` 只丢弃 pending 解锁上下文、不会锁定已解锁会话，不视为
+ * 锁定事件。本策略只决定生命周期事件是否升级为 vault 锁定。
+ */
+object PhraseSessionLockPolicy {
+
+    /**
+     * 判断指定锁定原因在当前自动锁定模式下是否应丢弃 vault 会话。
+     *
+     * @param autoLockTimeout 当前设置页“解锁后自动锁定”选项。
+     * @param reason 生命周期锁定原因。
+     * @return true 表示调用 `vault.lockAll()` 并完整清理；false 表示仅清理界面/待填充状态。
+     */
+    fun shouldLockVault(
+        autoLockTimeout: PhraseAutoLockTimeout,
+        reason: PhraseLockReason,
+    ): Boolean {
+        if (!autoLockTimeout.isUntilScreenOff) return true
+        return when (reason) {
+            PhraseLockReason.SCREEN_OFF,
+            PhraseLockReason.DEVICE_LOCKED,
+            PhraseLockReason.SERVICE_DESTROYED -> true
+
+            PhraseLockReason.PANEL_CLOSED,
+            PhraseLockReason.KEYBOARD_HIDDEN,
+            PhraseLockReason.APP_BACKGROUNDED,
+            PhraseLockReason.FOCUS_LOST,
+            PhraseLockReason.INPUT_UNBOUND,
+            PhraseLockReason.TIMEOUT,
+            PhraseLockReason.ACTIVITY_TARGET_MISMATCH,
+            PhraseLockReason.RESTORE_EXPIRED,
+            PhraseLockReason.APP_SWITCHED,
+            PhraseLockReason.SELF_APP_INPUT,
+            PhraseLockReason.UNSUPPORTED_INPUT_TARGET -> false
+        }
+    }
+
+    /**
+     * 计算“关闭常用语面板立即锁定”是否生效。
+     *
+     * “直到熄屏”模式禁用/忽略该开关（面板关闭只清理 UI 状态，保留解锁会话）；其余模式保持
+     * 原有设置值。内部 Activity 流程保护由调用方另行判断。
+     *
+     * @param lockOnPanelClose 设置页开关值。
+     * @param autoLockTimeout 当前自动锁定模式。
+     * @return true 表示面板关闭时应锁定 vault。
+     */
+    fun effectiveLockOnPanelClose(
+        lockOnPanelClose: Boolean,
+        autoLockTimeout: PhraseAutoLockTimeout,
+    ): Boolean = lockOnPanelClose && !autoLockTimeout.isUntilScreenOff
+
+    /**
+     * 判断该原因是否必须强制清空外部 Monica 桥会话/待交接秘密。
+     *
+     * 仅熄屏、设备锁屏与服务销毁会调用 `MonicaBridgeSession.clearAll()`；其他原因（包括
+     * 后台/切应用等真正锁定 vault 的有限模式事件）保留外部授权握手与一次性 token，由控制器
+     * 通过 `clearForExternalActivityLock()` 清理非授权状态。服务与面板窗口共用本判断，避免重复策略。
+     *
+     * @param reason 锁定/清理原因；null 表示非生命周期事件（如启动内部 Activity 前），返回 false。
+     * @return true 表示应强制清空全部外部桥会话。
+     */
+    fun shouldForceClearSecrets(reason: PhraseLockReason?): Boolean =
+        reason == PhraseLockReason.SCREEN_OFF ||
+            reason == PhraseLockReason.DEVICE_LOCKED ||
+            reason == PhraseLockReason.SERVICE_DESTROYED
+
+    /**
+     * 面板收到锁定/清理通知后，是否应把当前加密分组显示为锁定态。
+     *
+     * 仅当分组加密且（会话已不在解锁态，或控制器明确告知 vault 已被丢弃）时为 true。`vaultLocked =
+     * false` 的 UI 清理通知（直到熄屏模式的键盘隐藏/切应用/后台等）若 `PhraseVaultManager.isUnlocked`
+     * 仍为 true，则不得显示锁定页。
+     *
+     * @param encrypted 当前分组是否为加密分组。
+     * @param sessionUnlocked vault 管理器确认的当前分组会话是否仍解锁。
+     * @param vaultWasLocked 控制器通知中是否真正丢弃了 vault 会话。
+     * @return true 表示渲染为锁定态。
+     */
+    fun shouldMarkEncryptedGroupLocked(
+        encrypted: Boolean,
+        sessionUnlocked: Boolean,
+        vaultWasLocked: Boolean,
+    ): Boolean = encrypted && (!sessionUnlocked || vaultWasLocked)
+}
+
+/**
  * 会话控制器需要的加密仓库最小接口（生产由 `PhraseVaultManager` 适配，测试用 fake）。
  *
  * 只暴露锁定时需要的操作，避免控制器直接持有 DEK/Cipher/明文。实现必须线程安全；[lockAll]
@@ -62,6 +159,15 @@ enum class PhraseLockReason {
 interface PhraseVaultSession {
     /** 立即锁定全部加密分组并清空 pending 解锁上下文。 */
     fun lockAll()
+
+    /**
+     * 丢弃未完成的 pending 解锁上下文（Cipher/handle），不锁定已解锁会话。
+     *
+     * 用于保留 vault 会话的 UI 清理路径（面板关闭、键盘隐藏、切应用等），避免半途的
+     * 生物识别/密码解锁上下文在 UI 离开后继续存活至 60 秒 TTL。内部 Activity 流程/外部授权
+     * 进行中时控制器不得调用，以免取消正在使用的 pending handle。
+     */
+    fun cancelPendingUnlocks()
 
     /** 清理已过期的解锁会话与 pending 解锁上下文。 */
     fun sweepExpired()
@@ -108,11 +214,14 @@ interface PhraseUiStateHooks {
  * - `InputView` 自动恢复面板受 [PhraseInputViewRestorePolicy.PHRASE_INPUT_VIEW_RESTORE_ENABLED]
  *   控制；Task 0 真机 spike 通过前该开关为 false，回退为仅键盘窗口并保留目标绑定提交；
  * - 汇总键盘隐藏、屏幕关闭、设备锁定、应用后台、焦点丢失、输入解绑、IME 服务销毁、面板关闭、
- *   超时等事件并调用 `lockAll`，同时清理 pending、恢复/选择与界面明文；`vault.lockAll` 幂等，
- *   调用方已锁定时可通过 `vaultLocked = true` 跳过重复调用（面板关闭路径已收敛为单次）；
+ *   超时等事件并按当前“解锁后自动锁定”模式决定是否丢弃 vault 会话（[PhraseSessionLockPolicy]）：
+ *   “直到熄屏”模式仅熄屏/设备锁屏、服务销毁升级为 `lockAll`，其余事件只清理 pending、恢复/选择
+ *   与界面明文；其他超时模式保持全部事件锁定。`vault.lockAll` 幂等，调用方已锁定时可通过
+ *   `vaultLocked = true` 跳过重复调用（面板关闭路径已收敛为单次）；
  * - 内部常用语 Activity 流程/有效恢复目标（未返回、未过期）期间跳过“预期”的键盘隐藏与焦点丢失
  *   事件，避免启动解锁/编辑/搜索 Activity 时误锁刚建立的会话或取消 pending handle；后台/切应用/
- *   锁屏/恢复目标过期/返回后仍无条件锁定；
+ *   恢复目标过期/返回后按自动锁定模式处理（有限模式无条件锁定；“直到熄屏”仅清理 UI 状态，
+ *   锁屏/熄屏与服务销毁仍无条件锁定）；
  * - 维护当前可见的加密分组集合，定时 tick 时调用 `sweepExpired` 并检测过期会话；用户访问条目时
  *   `touch` 续期。
  *
@@ -135,7 +244,11 @@ interface PhraseUiStateHooks {
  * 授权前记录的宿主目标，返回后仍只按该原始目标匹配。默认 true 关闭以保持既有行为。
  * @param restoreTtlMsProvider 恢复目标保护 TTL 提供者（毫秒）。默认 [RESTORE_TTL_MS]；生产环境
  * 注入 `max(RESTORE_TTL_MS, AppPrefs.phrase.autoLockTimeout.timeoutMs)`，使 5/15 分钟自动锁定
- * 设置下恢复保护不会在 60 秒提前过期；每次过期判断动态读取。
+ * 设置下恢复保护不会在 60 秒提前过期；每次过期判断动态读取。“直到熄屏”的无限 TTL 在
+ * [restoreTtlMsFor] 中收敛回 [RESTORE_TTL_MS]，避免恢复保护永不过期。
+ * @param autoLockTimeoutProvider 当前“解锁后自动锁定”模式提供者，决定生命周期事件是否丢弃
+ * vault 会话。默认 [PhraseAutoLockTimeout.ONE_MINUTE] 以保持未注入设置的旧测试/调用方行为；
+ * 生产服务注入 `AppPrefs.phrase.autoLockTimeout`（其默认值为“直到熄屏”）。
  */
 class PhraseSessionController(
     private val clock: () -> Long,
@@ -148,6 +261,9 @@ class PhraseSessionController(
     private val onSecretsInvalidated: (PhraseLockReason?) -> Unit = { _ -> },
     private val shouldPreserveRestoreTarget: () -> Boolean = { false },
     private val restoreTtlMsProvider: () -> Long = { RESTORE_TTL_MS },
+    private val autoLockTimeoutProvider: () -> PhraseAutoLockTimeout = {
+        PhraseAutoLockTimeout.ONE_MINUTE
+    },
 ) {
     companion object {
         /**
@@ -156,18 +272,25 @@ class PhraseSessionController(
          * 目标只用于返回后的恢复校验/搜索选中条目绑定；超时后视为陈旧：清 restore/pendingHostTarget，
          * 不再让键盘隐藏/焦点丢失/解绑被无限期跳过（随后事件会走锁定路径）。生产环境实际 TTL 通过
          * [restoreTtlMsProvider] 取 `max(RESTORE_TTL_MS, 当前解锁自动锁定 TTL)`，因此选择 5/15 分钟
-         * 自动锁定时恢复保护同样延长；真机 spike/验收需记录该 TTL 与未跟踪组超时通知的边界。
+         * 自动锁定时恢复保护同样延长；选择“直到熄屏”（无限 TTL）时恢复保护仍固定为 60 秒，避免
+         * 永久跳过生命周期清理。真机 spike/验收需记录该 TTL 与未跟踪组超时通知的边界。
          */
         const val RESTORE_TTL_MS: Long = 60_000L
 
         /**
          * 计算恢复保护实际 TTL：至少为 [RESTORE_TTL_MS]（60 秒），并跟随自动锁定设置延长。
          *
-         * @param autoLockTimeoutMs 设置页“解锁后自动锁定”的毫秒值（可能为 30s/60s/300s/900s）。
-         * @return `max(RESTORE_TTL_MS, autoLockTimeoutMs)`；非正值回退 60 秒。
+         * “直到熄屏”的无限超时（[PhraseVaultPolicy.NO_TIMEOUT_MS]）不能让恢复保护永不过期：
+         * 此时固定返回基础 [RESTORE_TTL_MS]，否则内部 Activity 返回/目标过期保护会无限期跳过
+         * 键盘隐藏、焦点丢失、面板关闭等清理路径。
+         *
+         * @param autoLockTimeoutMs 设置页“解锁后自动锁定”的毫秒值（30s/60s/300s/900s 或无限）。
+         * @return `max(RESTORE_TTL_MS, autoLockTimeoutMs)`；无限/非正值回退 60 秒。
          */
-        fun restoreTtlMsFor(autoLockTimeoutMs: Long): Long =
-            maxOf(RESTORE_TTL_MS, autoLockTimeoutMs.coerceAtLeast(0L))
+        fun restoreTtlMsFor(autoLockTimeoutMs: Long): Long {
+            if (PhraseVaultPolicy.isUnlimitedTimeout(autoLockTimeoutMs)) return RESTORE_TTL_MS
+            return maxOf(RESTORE_TTL_MS, autoLockTimeoutMs.coerceAtLeast(0L))
+        }
     }
 
     /** 保护本类状态字段的短锁；不在持锁期间调用 vault/UI/监听器。 */
@@ -188,8 +311,14 @@ class PhraseSessionController(
     /** 当前已知处于解锁/查看状态的加密分组；用于超时 tick 检测。 */
     private val trackedEncryptedGroups = mutableSetOf<Long>()
 
-    /** 界面锁监听器（例如 `PhraseWindow`）；锁定时清理已展示明文。 */
-    private val lockListeners = mutableMapOf<Any, (PhraseLockReason) -> Unit>()
+    /**
+     * 界面锁定/清理监听器（例如 `PhraseWindow`）。
+     *
+     * 回调参数为 `(reason, vaultLocked)`：`vaultLocked = true` 表示 vault 会话已被丢弃；
+     * `false` 表示仅清理界面明文/pending，已解锁会话仍保留（“直到熄屏”模式的非熄屏事件、
+     * 关闭面板立即锁定开关关闭等）。监听器不得把 `false` 当成已锁 vault。
+     */
+    private val lockListeners = mutableMapOf<Any, (PhraseLockReason, Boolean) -> Unit>()
 
     // ---- 填充请求 ----
 
@@ -440,17 +569,20 @@ class PhraseSessionController(
      * 面板正常关闭：无内部 Activity 流程/有效恢复保护时锁定并清理。
      *
      * 内部流程进行中调用会被忽略，避免旧窗口 detach 误锁（Task 4 `PhraseWindow.onDetached` 也会
-     * 先做同样的守卫）。`lockVault = true` 时，`PhraseWindow.onDetached` 已调用
-     * `PhraseVaultManager.cancelUnlock()`/`lockAll()` 会传 `vaultLocked = true`，避免重复调用
-     * `vault.lockAll()`；`lockAll` 本身幂等，状态/监听器清理仍执行一次。
+     * 先做同样的守卫）。`lockVault = true` 且 `PhraseWindow.onDetached` 已调用
+     * `PhraseVaultManager.lockAll()` 时会传 `vaultLocked = true`，避免重复调用 `vault.lockAll()`；
+     * `lockAll` 本身幂等，状态/监听器清理仍执行一次。`PhraseVaultManager.cancelUnlock()` 只丢弃
+     * pending 解锁上下文、不锁定已解锁会话，不参与这里的 `lockVault` 判定。
      *
      * 当设置页关闭“关闭常用语面板后立即锁定”时，[lockVault] 为 false：只清理进程内 UI 状态
      * （待填充请求、选中/恢复请求、Monica 待交接秘密）并通知监听器清空界面明文，不丢弃已解锁
      * 的 vault 会话；会话仍由“解锁后自动锁定”TTL、锁屏、切应用、后台、服务销毁强制锁定。
+     * 选择“直到熄屏”模式时即使传入 [lockVault] = true 也降级为仅清理 UI 状态（由
+     * [PhraseSessionLockPolicy] 统一判断），不再因面板关闭丢弃会话。
      * [trackedEncryptedGroups] 保留，确保关闭面板后 TTL 到期时 `onTimeoutTick` 仍能触发锁定。
      *
      * @param vaultLocked 调用方是否已锁定 vault；true 时不再重复调用 `vault.lockAll()`。
-     * @param lockVault 是否在面板关闭时立即丢弃 vault 会话（默认 true，安全默认）。
+     * @param lockVault 是否在面板关闭时立即丢弃 vault 会话（默认 true，安全默认；“直到熄屏”模式忽略）。
      */
     fun onPanelClosed(vaultLocked: Boolean = false, lockVault: Boolean = true) {
         if (isInternalFlowProtected()) return
@@ -462,10 +594,11 @@ class PhraseSessionController(
     }
 
     /**
-     * 键盘/IME 窗口隐藏：内部 Activity 流程或待恢复请求期间跳过，否则锁定并清理。
+     * 键盘/IME 窗口隐藏：内部 Activity 流程或待恢复请求期间跳过，否则按自动锁定模式锁定并清理。
      *
      * 启动解锁/编辑/搜索 Activity 会让键盘隐藏，这是预期事件；不能据此取消 pending handle 或
      * 清掉刚解锁的会话。真正的后台/切应用由应用后台观察者、屏幕关闭接收器与输入会话变化处理。
+     * “直到熄屏”模式下只清理 UI/待填充状态，不丢弃已解锁会话（[PhraseSessionLockPolicy]）。
      */
     fun onKeyboardHidden() {
         if (isInternalFlowProtected()) return
@@ -473,7 +606,9 @@ class PhraseSessionController(
     }
 
     /**
-     * 输入焦点丢失（`onFinishInput`）：内部流程/待恢复期间跳过，否则锁定。
+     * 输入焦点丢失（`onFinishInput`）：内部流程/待恢复期间跳过，否则按自动锁定模式锁定/清理。
+     *
+     * “直到熄屏”模式下切换应用/收起键盘导致的失焦不丢弃解锁会话，只清理 UI 状态。
      */
     fun onFocusLost() {
         if (isInternalFlowProtected()) return
@@ -481,32 +616,37 @@ class PhraseSessionController(
     }
 
     /**
-     * 输入连接解绑（IME 切换/客户端解绑）：内部流程/待恢复期间跳过，否则锁定。
+     * 输入连接解绑（IME 切换/客户端解绑）：内部流程/待恢复期间跳过，否则按自动锁定模式锁定/清理。
      *
      * 跳过保护是为了避免解锁 Activity 进行中因宿主解绑取消 pending handle；Activity 退到后台时
-     * 应用后台观察者会锁定会话。
+     * 应用后台观察者会按模式清理/锁定会话。“直到熄屏”模式下解绑不丢弃解锁会话。
      */
     fun onInputUnbound() {
         if (isInternalFlowProtected()) return
         lockInternal(PhraseLockReason.INPUT_UNBOUND)
     }
 
-    /** 屏幕关闭（`ACTION_SCREEN_OFF`）：无条件锁定并清理。 */
+    /** 屏幕关闭（`ACTION_SCREEN_OFF`）：任何自动锁定模式都无条件锁定并清理。 */
     fun onScreenOff() {
         lockInternal(PhraseLockReason.SCREEN_OFF)
     }
 
-    /** 设备进入锁屏（Keyguard 检测）：无条件锁定并清理。 */
+    /** 设备进入锁屏（Keyguard 检测）：任何自动锁定模式都无条件锁定并清理。 */
     fun onDeviceLocked() {
         lockInternal(PhraseLockReason.DEVICE_LOCKED)
     }
 
-    /** 本应用进入后台（所有 Activity 停止且未 finish）：无条件锁定并清理。 */
+    /**
+     * 本应用进入后台（所有 Activity 停止且未 finish）：按自动锁定模式锁定/清理。
+     *
+     * “直到熄屏”模式下只清理 UI/待填充状态并通知监听器清空界面明文，不丢弃 vault 会话；
+     * 其他超时模式保持无条件锁定。
+     */
     fun onAppBackgrounded() {
         lockInternal(PhraseLockReason.APP_BACKGROUNDED)
     }
 
-    /** IME 服务销毁：无条件锁定并清理（不保留 DEK/pending/明文引用）。 */
+    /** IME 服务销毁：任何自动锁定模式都无条件锁定并清理（不保留 DEK/pending/明文引用）。 */
     fun onServiceDestroyed() {
         lockInternal(PhraseLockReason.SERVICE_DESTROYED)
     }
@@ -537,14 +677,25 @@ class PhraseSessionController(
      *
      * 即使未跟踪任何分组，也会调用 `sweepExpired()` 清理过期 DEK/pending；未跟踪分组的 UI 清理由
      * 面板自身锁定监视/Activity 清理逻辑完成，密码学会话仍由 vault 的 TTL 保证过期。
+     * “直到熄屏”模式下 vault TTL 为无限，正常不会出现过期；若会话已被显式锁定/清除，则只走
+     * 界面状态清理，不重复丢弃会话。
      *
-     * @return 本次是否触发了锁定；触发返回 true。
+     * @return 本次是否触发了锁定/清理路径；触发返回 true。
      */
     fun onTimeoutTick(): Boolean {
         vault.sweepExpired()
         val trackedGroups = synchronized(stateLock) { trackedEncryptedGroups.toList() }
         val expired = trackedGroups.any { vault.remainingTtlMs(it) <= 0L }
         if (expired) {
+            val lockVault = PhraseSessionLockPolicy.shouldLockVault(
+                autoLockTimeoutProvider(),
+                PhraseLockReason.TIMEOUT,
+            )
+            if (!lockVault) {
+                // 直到熄屏模式下 TTL 不会自然到期；能走到这里说明会话已被显式锁定/清除。
+                // 清理跟踪集，避免每秒重复通知界面清理。
+                synchronized(stateLock) { trackedEncryptedGroups.clear() }
+            }
             lockInternal(PhraseLockReason.TIMEOUT)
             return true
         }
@@ -557,9 +708,9 @@ class PhraseSessionController(
      * 注册界面锁监听器（`PhraseWindow` 用于同步清空适配器/对话框明文）。
      *
      * @param owner 监听器所有者；同一 owner 后注册覆盖先注册。
-     * @param listener 锁定时回调（参数为锁定原因）；在触发锁定的线程执行，必须快速。
+     * @param listener 锁定/清理回调（参数为原因与 vault 是否真正锁定）；在触发线程执行，必须快速。
      */
-    fun addLockListener(owner: Any, listener: (PhraseLockReason) -> Unit) {
+    fun addLockListener(owner: Any, listener: (PhraseLockReason, Boolean) -> Unit) {
         synchronized(stateLock) {
             lockListeners[owner] = listener
         }
@@ -616,38 +767,55 @@ class PhraseSessionController(
     }
 
     /**
-     * 面板关闭但保留 vault 会话时的轻量清理路径（“关闭常用语面板后立即锁定”关闭）。
+     * 保留 vault 会话时的轻量清理路径：面板关闭但关闭锁定开关关闭/“直到熄屏”模式，以及
+     * “直到熄屏”模式下非熄屏的锁定事件（键盘隐藏、失焦、解绑、切应用、应用进后台等）。
      *
      * 只清空待填充请求、选择/恢复请求、外部待交接秘密并通知监听器清空界面明文；不调用
      * `vault.lockAll()`，也不清空 [trackedEncryptedGroups]，使 TTL 到期时 `onTimeoutTick` 仍能
      * 触发 [lockInternal]。不持有 [stateLock] 调用外部依赖。
      *
-     * @param reason 通知监听器的锁定/清理原因（固定为 PANEL_CLOSED）。
+     * 同时丢弃未完成的 pending 解锁上下文（不锁定已解锁会话），但内部 Activity 流程或外部
+     * Monica 授权进行中时跳过，避免取消正在使用的 pending handle/授权链路。监听器收到的
+     * `vaultLocked` 为 false，表示 vault 会话仍保留。
+     *
+     * @param reason 通知监听器的锁定/清理原因（如 PANEL_CLOSED/APP_SWITCHED/KEYBOARD_HIDDEN）。
      */
     private fun lockUiStateOnly(reason: PhraseLockReason) {
         pendingFill.clear()
+        val preserveRestoreTarget = shouldPreserveRestoreTarget()
+        val preservePendingUnlocks = preserveRestoreTarget || isInternalFlowProtected()
         synchronized(stateLock) {
             // 与 lockInternal 对齐：外部 Monica 授权期间保留原宿主目标，其余情况清理待恢复目标。
-            if (!shouldPreserveRestoreTarget()) {
+            if (!preserveRestoreTarget) {
                 clearRestoreTargetLocked()
             }
+        }
+        if (!preservePendingUnlocks) {
+            vault.cancelPendingUnlocks()
         }
         uiState.clearSelection()
         uiState.clearRestore()
         onSecretsInvalidated(reason)
         val listeners = synchronized(stateLock) { lockListeners.values.toList() }
-        listeners.forEach { it(reason) }
+        listeners.forEach { it(reason, false) }
     }
 
     /**
-     * 统一的锁定清理路径：清空 pending/待恢复目标/跟踪组/选择与恢复请求，调用 `lockAll`，
-     * 然后通知界面监听器。不持有 [stateLock] 调用外部依赖。
+     * 统一的锁定清理路径：按当前自动锁定模式决定是否丢弃 vault 会话。
+     *
+     * “直到熄屏”模式下非熄屏原因降级为 [lockUiStateOnly]（只清理 UI/待填充状态与界面明文），
+     * 其余模式清空 pending/待恢复目标/跟踪组/选择与恢复请求，调用 `lockAll`，然后通知界面监听器。
+     * 不持有 [stateLock] 调用外部依赖。
      *
      * @param reason 锁定原因。
      * @param vaultLocked 调用方是否已调用 `vault.lockAll()`；true 时跳过重复锁定（`lockAll` 幂等，
      * 但避免面板关闭路径重复调用）；状态清理与监听器通知始终执行一次。
      */
     private fun lockInternal(reason: PhraseLockReason, vaultLocked: Boolean = false) {
+        if (!PhraseSessionLockPolicy.shouldLockVault(autoLockTimeoutProvider(), reason)) {
+            lockUiStateOnly(reason)
+            return
+        }
         // 外部 Monica 授权页会让本应用短暂进入后台/发生 IME 会话变化；此时保留启动前记录的
         // 原始宿主目标，返回后 offerRestoredSelection 仍只按该目标匹配（跨应用/新连接走既有
         // REJECTED/CONFIRMATION_REQUIRED 校验）。锁屏/设备锁定/服务销毁必须清掉目标。
@@ -669,6 +837,6 @@ class PhraseSessionController(
         }
         onSecretsInvalidated(reason)
         val listeners = synchronized(stateLock) { lockListeners.values.toList() }
-        listeners.forEach { it(reason) }
+        listeners.forEach { it(reason, true) }
     }
 }

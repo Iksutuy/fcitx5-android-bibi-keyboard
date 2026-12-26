@@ -4,6 +4,7 @@
  */
 package org.fcitx.fcitx5.android.input.phrase
 
+import org.fcitx.fcitx5.android.data.phrase.PhraseAutoLockTimeout
 import org.fcitx.fcitx5.android.data.phrase.PhraseLimits
 import org.fcitx.fcitx5.android.data.phrase.crypto.PhrasePasswordError
 import org.fcitx.fcitx5.android.data.phrase.crypto.PhrasePasswordFallbackState
@@ -212,16 +213,21 @@ object PhraseInlineUnlockPolicy {
      * 面板关闭时是否立即锁定加密会话。
      *
      * Activity 流程进行中（如指纹/管理页）必须跳过面板关闭锁定，避免取消刚准备的 pending
-     * handle 或清掉解锁结果；其余情况严格跟随设置（默认 true）。
+     * handle 或清掉解锁结果；其余情况严格跟随设置（默认 true），但“直到熄屏”模式禁用/忽略
+     * 面板关闭锁定（只清理 UI 状态，保留解锁会话，与 [PhraseSessionLockPolicy] 一致）。
      *
      * @param lockOnPanelClose “关闭常用语面板后立即锁定”设置值。
      * @param internalFlowActive 是否有内部 Activity 流程/待恢复请求。
+     * @param autoLockTimeout 当前“解锁后自动锁定”模式；默认 1 分钟以保持旧调用方行为，生产由
+     * `PhraseWindow.onDetached` 传入设置页实时值。
      * @return true 表示需要 `lockAll()`。
      */
     fun shouldLockVaultOnPanelClose(
         lockOnPanelClose: Boolean,
         internalFlowActive: Boolean,
-    ): Boolean = lockOnPanelClose && !internalFlowActive
+        autoLockTimeout: PhraseAutoLockTimeout = PhraseAutoLockTimeout.ONE_MINUTE,
+    ): Boolean = !internalFlowActive &&
+        PhraseSessionLockPolicy.effectiveLockOnPanelClose(lockOnPanelClose, autoLockTimeout)
 
     /**
      * 将冷却剩余毫秒转换为向上取整的秒数（用于“请在 N 秒后重试”文案）。

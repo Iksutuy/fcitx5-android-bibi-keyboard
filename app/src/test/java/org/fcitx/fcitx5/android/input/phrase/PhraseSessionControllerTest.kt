@@ -5,6 +5,7 @@
 package org.fcitx.fcitx5.android.input.phrase
 
 import android.text.InputType
+import org.fcitx.fcitx5.android.data.phrase.PhraseAutoLockTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -37,6 +38,7 @@ class PhraseSessionControllerTest {
     /** 记录锁定/touch/sweep 调用的假 vault。 */
     private class FakeVault : PhraseVaultSession {
         var lockAllCount: Int = 0
+        var cancelPendingCount: Int = 0
         var sweepCount: Int = 0
         val touchedGroups: MutableList<Long> = mutableListOf()
         val remaining: MutableMap<Long, Long> = mutableMapOf()
@@ -44,6 +46,10 @@ class PhraseSessionControllerTest {
         override fun lockAll() {
             lockAllCount += 1
             remaining.clear()
+        }
+
+        override fun cancelPendingUnlocks() {
+            cancelPendingCount += 1
         }
 
         override fun sweepExpired() {
@@ -88,6 +94,13 @@ class PhraseSessionControllerTest {
         val pending = PendingPhraseFill(clock = { clock.nowMs })
         var current: PhraseTarget? = null
         var externalAuthActive: Boolean = false
+        var autoLockTimeout: PhraseAutoLockTimeout = PhraseAutoLockTimeout.ONE_MINUTE
+
+        /** 夹具默认记录的锁定/清理原因，便于直到熄屏模式与超时回归断言。 */
+        val reasons = mutableListOf<PhraseLockReason>()
+
+        /** 夹具记录的原因 + vault 是否真正锁定（false 表示仅清理界面明文）。 */
+        val lockEvents = mutableListOf<Pair<PhraseLockReason, Boolean>>()
         val controller = PhraseSessionController(
             clock = { clock.nowMs },
             pendingFill = pending,
@@ -96,7 +109,15 @@ class PhraseSessionControllerTest {
             uiState = uiState,
             restoreWindowEnabled = restoreWindowEnabled,
             shouldPreserveRestoreTarget = { externalAuthActive },
+            autoLockTimeoutProvider = { autoLockTimeout },
         )
+
+        init {
+            controller.addLockListener(this) { reason, vaultLocked ->
+                reasons += reason
+                lockEvents += reason to vaultLocked
+            }
+        }
     }
 
     /** 构造 Password 字段 key。 */
@@ -140,7 +161,7 @@ class PhraseSessionControllerTest {
         val request = fixture.controller.offerFill(PhraseFillKind.SECRET)
         assertNotNull(request)
         val reasons = mutableListOf<PhraseLockReason>()
-        fixture.controller.addLockListener("window") { reasons += it }
+        fixture.controller.addLockListener("window") { reason, _ -> reasons += reason }
 
         fixture.controller.onPanelClosed()
 
@@ -158,7 +179,7 @@ class PhraseSessionControllerTest {
         fixture.current = newTarget()
         assertNotNull(fixture.controller.offerFill(PhraseFillKind.SECRET))
         val reasons = mutableListOf<PhraseLockReason>()
-        fixture.controller.addLockListener("window") { reasons += it }
+        fixture.controller.addLockListener("window") { reason, _ -> reasons += reason }
 
         fixture.controller.onPanelClosed(vaultLocked = true)
 
@@ -254,7 +275,7 @@ class PhraseSessionControllerTest {
         fixture.controller.onInternalActivityLaunched()
         fixture.clock.advance(PhraseSessionController.RESTORE_TTL_MS)
         val reasons = mutableListOf<PhraseLockReason>()
-        fixture.controller.addLockListener("test") { reasons += it }
+        fixture.controller.addLockListener("test") { reason, _ -> reasons += reason }
 
         fixture.controller.onInputSessionStarted(original)
 
@@ -610,7 +631,7 @@ class PhraseSessionControllerTest {
         fixture.uiState.restorePending = true
         fixture.controller.onInternalActivityLaunched()
         val reasons = mutableListOf<PhraseLockReason>()
-        fixture.controller.addLockListener("test") { reasons += it }
+        fixture.controller.addLockListener("test") { reason, _ -> reasons += reason }
 
         val ownApp = newTarget(isOwnApp = true)
         fixture.current = ownApp
@@ -633,7 +654,7 @@ class PhraseSessionControllerTest {
         fixture.uiState.restorePending = true
         fixture.controller.onInternalActivityLaunched()
         val reasons = mutableListOf<PhraseLockReason>()
-        fixture.controller.addLockListener("test") { reasons += it }
+        fixture.controller.addLockListener("test") { reason, _ -> reasons += reason }
 
         val nullType = PhraseEditorKey.from(
             inputType = InputType.TYPE_NULL,
@@ -689,7 +710,7 @@ class PhraseSessionControllerTest {
     fun `lock listeners are notified and removable`() {
         val fixture = Fixture()
         val reasons = mutableListOf<PhraseLockReason>()
-        fixture.controller.addLockListener("window") { reasons += it }
+        fixture.controller.addLockListener("window") { reason, _ -> reasons += reason }
         fixture.controller.onScreenOff()
         fixture.controller.removeLockListener("window")
         fixture.controller.onScreenOff()
@@ -736,5 +757,252 @@ class PhraseSessionControllerTest {
         assertEquals(PhraseFillTakeResult.ConfirmationRequired, fixture.controller.takeForCommit(request.handle))
         assertNotNull(fixture.controller.peekPendingFill())
         assertTrue(fixture.controller.takeForCommit(request.handle, confirmed = true) is PhraseFillTakeResult.Accepted)
+    }
+
+    /** 直到熄屏模式：仅熄屏/设备锁定/服务销毁丢弃 vault；其它生命周期事件只清理 UI 状态。 */
+    @Test
+    fun `until screen off locks vault only on screen off device lock and service destroy`() {
+        val fixture = Fixture()
+        fixture.autoLockTimeout = PhraseAutoLockTimeout.UNTIL_SCREEN_OFF
+        fixture.current = newTarget()
+        fixture.uiState.activityFlowActive = false
+        fixture.uiState.restorePending = false
+
+        fixture.controller.onPanelClosed()
+        fixture.controller.onKeyboardHidden()
+        fixture.controller.onFocusLost()
+        fixture.controller.onInputUnbound()
+        fixture.controller.onAppBackgrounded()
+        assertFalse(fixture.controller.onTimeoutTick())
+        assertEquals("non-screen-off events must keep the vault session", 0, fixture.vault.lockAllCount)
+        assertTrue(
+            "UI state must still be cleared on non-locking events",
+            fixture.uiState.clearSelectionCount >= 5 && fixture.uiState.clearRestoreCount >= 5,
+        )
+        assertTrue(
+            fixture.reasons.containsAll(
+                listOf(
+                    PhraseLockReason.PANEL_CLOSED,
+                    PhraseLockReason.KEYBOARD_HIDDEN,
+                    PhraseLockReason.FOCUS_LOST,
+                    PhraseLockReason.INPUT_UNBOUND,
+                    PhraseLockReason.APP_BACKGROUNDED,
+                )
+            )
+        )
+
+        val reasons = fixture.reasons.size
+        fixture.controller.onScreenOff()
+        fixture.controller.onDeviceLocked()
+        fixture.controller.onServiceDestroyed()
+        assertEquals(3, fixture.vault.lockAllCount)
+        assertEquals(
+            listOf(
+                PhraseLockReason.SCREEN_OFF,
+                PhraseLockReason.DEVICE_LOCKED,
+                PhraseLockReason.SERVICE_DESTROYED,
+            ),
+            fixture.reasons.drop(reasons).takeLast(3),
+        )
+    }
+
+    /** 直到熄屏模式：切应用/应用进后台不丢弃 vault 会话，但清理待填充与界面状态。 */
+    @Test
+    fun `until screen off keeps vault on app switch and background`() {
+        val fixture = Fixture()
+        fixture.autoLockTimeout = PhraseAutoLockTimeout.UNTIL_SCREEN_OFF
+        val first = newTarget(packageName = "com.example.app")
+        val second = newTarget(packageName = "com.other.app")
+        fixture.current = first
+        fixture.controller.onInputSessionStarted(first)
+        fixture.current = first
+        assertNotNull(fixture.controller.offerFill(PhraseFillKind.PLAIN))
+
+        fixture.current = second
+        fixture.controller.onInputSessionStarted(second)
+        assertEquals(0, fixture.vault.lockAllCount)
+        assertTrue(fixture.reasons.contains(PhraseLockReason.APP_SWITCHED))
+        assertNull("app switch still clears pending fill", fixture.controller.peekPendingFill())
+        assertEquals(1, fixture.uiState.clearSelectionCount)
+        assertEquals(1, fixture.uiState.clearRestoreCount)
+
+        fixture.current = second
+        assertNotNull(fixture.controller.offerFill(PhraseFillKind.PLAIN))
+        fixture.controller.onAppBackgrounded()
+        assertEquals(0, fixture.vault.lockAllCount)
+        assertEquals(PhraseLockReason.APP_BACKGROUNDED, fixture.reasons.last())
+        assertNull("background still clears pending fill", fixture.controller.peekPendingFill())
+        assertEquals(2, fixture.uiState.clearSelectionCount)
+        assertEquals(2, fixture.uiState.clearRestoreCount)
+    }
+
+    /** 直到熄屏模式：已跟踪组剩余 TTL 为正（无限）时 timeout tick 不锁定。 */
+    @Test
+    fun `until screen off timeout tick does not lock when ttl is unlimited`() {
+        val fixture = Fixture()
+        fixture.autoLockTimeout = PhraseAutoLockTimeout.UNTIL_SCREEN_OFF
+        fixture.vault.remaining[7L] = Long.MAX_VALUE - 1_000L
+        fixture.controller.onEncryptedGroupVisible(7L)
+        assertFalse(fixture.controller.onTimeoutTick())
+        assertEquals(0, fixture.vault.lockAllCount)
+        assertEquals(1, fixture.vault.sweepCount)
+    }
+
+    /** 超时 tick 在有限模式下的锁定回归：已跟踪组过期时仍锁定并清理。 */
+    @Test
+    fun `timed mode timeout tick still locks expired tracked group`() {
+        val fixture = Fixture()
+        fixture.autoLockTimeout = PhraseAutoLockTimeout.ONE_MINUTE
+        fixture.vault.remaining[7L] = 0L
+        fixture.controller.onEncryptedGroupVisible(7L)
+        assertTrue(fixture.controller.onTimeoutTick())
+        assertEquals(1, fixture.vault.lockAllCount)
+        assertEquals(PhraseLockReason.TIMEOUT, fixture.reasons.last())
+    }
+
+    /** 直到熄屏模式：UI 清理监听必须标记 vaultLocked=false；真正锁定才为 true。 */
+    @Test
+    fun `until screen off ui cleanup notifies vaultLocked false and screen off true`() {
+        val fixture = Fixture()
+        fixture.autoLockTimeout = PhraseAutoLockTimeout.UNTIL_SCREEN_OFF
+        val first = newTarget(packageName = "com.example.app")
+        fixture.current = first
+        fixture.controller.onInputSessionStarted(first)
+        fixture.current = first
+
+        fixture.controller.onKeyboardHidden()
+        fixture.controller.onInputSessionStarted(newTarget(packageName = "com.other.app"))
+        fixture.controller.onAppBackgrounded()
+        fixture.controller.onScreenOff()
+
+        assertEquals(
+            listOf(
+                PhraseLockReason.KEYBOARD_HIDDEN to false,
+                PhraseLockReason.APP_SWITCHED to false,
+                PhraseLockReason.APP_BACKGROUNDED to false,
+                PhraseLockReason.SCREEN_OFF to true,
+            ),
+            fixture.lockEvents,
+        )
+        assertEquals(1, fixture.vault.lockAllCount)
+        assertTrue(
+            "UI-only cleanup must drop pending unlock contexts",
+            fixture.vault.cancelPendingCount >= 3,
+        )
+    }
+
+    /** 直到熄屏模式：内部 Activity 流程/外部授权期间的 UI 清理不取消 pending 解锁上下文。 */
+    @Test
+    fun `until screen off ui cleanup preserves pending during activity flow`() {
+        val fixture = Fixture()
+        fixture.autoLockTimeout = PhraseAutoLockTimeout.UNTIL_SCREEN_OFF
+        fixture.current = newTarget()
+        fixture.uiState.activityFlowActive = true
+        fixture.controller.onInternalActivityLaunched()
+        fixture.controller.onKeyboardHidden()
+        fixture.controller.onAppBackgrounded()
+        assertEquals(0, fixture.vault.cancelPendingCount)
+        assertEquals(0, fixture.vault.lockAllCount)
+
+        fixture.controller.onRestoreCompleted()
+        fixture.uiState.activityFlowActive = false
+        fixture.uiState.restorePending = false
+        fixture.controller.onKeyboardHidden()
+        assertEquals(1, fixture.vault.cancelPendingCount)
+
+        // 外部授权握手期间也保留 pending，避免后台事件取消外部授权需要的解锁上下文。
+        fixture.externalAuthActive = true
+        fixture.controller.onKeyboardHidden()
+        assertEquals(1, fixture.vault.cancelPendingCount)
+    }
+
+    /** 强制清理外部桥秘密的判定只包含熄屏/设备锁屏/服务销毁。 */
+    @Test
+    fun `force clear secrets policy only matches forced lock reasons`() {
+        assertTrue(PhraseSessionLockPolicy.shouldForceClearSecrets(PhraseLockReason.SCREEN_OFF))
+        assertTrue(PhraseSessionLockPolicy.shouldForceClearSecrets(PhraseLockReason.DEVICE_LOCKED))
+        assertTrue(PhraseSessionLockPolicy.shouldForceClearSecrets(PhraseLockReason.SERVICE_DESTROYED))
+        listOf(
+            PhraseLockReason.PANEL_CLOSED,
+            PhraseLockReason.KEYBOARD_HIDDEN,
+            PhraseLockReason.FOCUS_LOST,
+            PhraseLockReason.INPUT_UNBOUND,
+            PhraseLockReason.APP_SWITCHED,
+            PhraseLockReason.APP_BACKGROUNDED,
+            PhraseLockReason.TIMEOUT,
+            null,
+        ).forEach { reason ->
+            assertFalse("must keep external auth on $reason", PhraseSessionLockPolicy.shouldForceClearSecrets(reason))
+        }
+    }
+
+    /** UI 锁定态决策：保留会话的 UI 清理不得把已解锁加密分组显示为锁定页。 */
+    @Test
+    fun `ui lock state keeps unlocked encrypted group visible after ui-only cleanup`() {
+        assertFalse(
+            "UI-only cleanup with kept session must not lock the page",
+            PhraseSessionLockPolicy.shouldMarkEncryptedGroupLocked(
+                encrypted = true,
+                sessionUnlocked = true,
+                vaultWasLocked = false,
+            ),
+        )
+        assertTrue(
+            "locked vault session must render locked page",
+            PhraseSessionLockPolicy.shouldMarkEncryptedGroupLocked(
+                encrypted = true,
+                sessionUnlocked = false,
+                vaultWasLocked = false,
+            ),
+        )
+        assertTrue(
+            "controller-confirmed vault lock wins",
+            PhraseSessionLockPolicy.shouldMarkEncryptedGroupLocked(
+                encrypted = true,
+                sessionUnlocked = true,
+                vaultWasLocked = true,
+            ),
+        )
+        assertFalse(
+            "plain groups are never marked vault locked",
+            PhraseSessionLockPolicy.shouldMarkEncryptedGroupLocked(
+                encrypted = false,
+                sessionUnlocked = false,
+                vaultWasLocked = true,
+            ),
+        )
+    }
+
+    /** 策略纯函数：直到熄屏仅三个安全原因丢弃会话；其他模式全部丢弃；面板关闭开关在直到熄屏下失效。 */
+    @Test
+    fun `session lock policy maps reasons by auto lock mode`() {
+        val until = PhraseAutoLockTimeout.UNTIL_SCREEN_OFF
+        val timed = PhraseAutoLockTimeout.ONE_MINUTE
+        listOf(
+            PhraseLockReason.SCREEN_OFF,
+            PhraseLockReason.DEVICE_LOCKED,
+            PhraseLockReason.SERVICE_DESTROYED,
+        ).forEach { reason ->
+            assertTrue(PhraseSessionLockPolicy.shouldLockVault(until, reason))
+        }
+        listOf(
+            PhraseLockReason.PANEL_CLOSED,
+            PhraseLockReason.KEYBOARD_HIDDEN,
+            PhraseLockReason.APP_BACKGROUNDED,
+            PhraseLockReason.FOCUS_LOST,
+            PhraseLockReason.INPUT_UNBOUND,
+            PhraseLockReason.TIMEOUT,
+            PhraseLockReason.ACTIVITY_TARGET_MISMATCH,
+            PhraseLockReason.RESTORE_EXPIRED,
+            PhraseLockReason.APP_SWITCHED,
+            PhraseLockReason.SELF_APP_INPUT,
+            PhraseLockReason.UNSUPPORTED_INPUT_TARGET,
+        ).forEach { reason ->
+            assertFalse("until-screen-off must not lock vault for $reason", PhraseSessionLockPolicy.shouldLockVault(until, reason))
+            assertTrue("timed modes must keep locking for $reason", PhraseSessionLockPolicy.shouldLockVault(timed, reason))
+        }
+        assertFalse(PhraseSessionLockPolicy.effectiveLockOnPanelClose(true, until))
+        assertTrue(PhraseSessionLockPolicy.effectiveLockOnPanelClose(true, timed))
+        assertFalse(PhraseSessionLockPolicy.effectiveLockOnPanelClose(false, timed))
     }
 }

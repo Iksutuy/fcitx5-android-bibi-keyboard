@@ -528,17 +528,19 @@
     <!-- 面板内解锁与常用语解锁设置 -->
     <string name="phrase_unlock_settings_title">常用语解锁</string>
     <string name="phrase_auto_lock_timeout_title">解锁后自动锁定</string>
+    <string name="phrase_auto_lock_until_screen_off">直到熄屏</string>
     <string name="phrase_auto_lock_30s">30 秒</string>
     <string name="phrase_auto_lock_1m">1 分钟</string>
     <string name="phrase_auto_lock_5m">5 分钟</string>
     <string name="phrase_auto_lock_15m">15 分钟</string>
     <string name="phrase_lock_on_panel_close_title">关闭常用语面板后立即锁定</string>
-    <string name="phrase_lock_on_panel_close_summary">关闭后，已解锁分组会保持解锁，直到达到自动锁定时间。</string>
+    <string name="phrase_lock_on_panel_close_summary">关闭后，已解锁分组会保持解锁，直到达到自动锁定时间。选择“直到熄屏”时此开关无效并被忽略。</string>
     <string name="phrase_unlock_security_section">安全</string>
     <string name="phrase_manage_password_title">管理备用密码</string>
     <string name="phrase_manage_password_summary">打开常用语管理，为加密分组设置或修改备用密码。</string>
-    <string name="phrase_fixed_lock_title">锁屏或切换应用时立即锁定</string>
-    <string name="phrase_fixed_lock_summary">始终开启，出于安全考虑不可关闭。</string>
+    <string name="phrase_fixed_lock_title">锁屏或熄屏时立即锁定</string>
+    <string name="phrase_fixed_lock_summary">始终开启，安全行为不可关闭。当前为“直到熄屏”：仅熄屏/锁屏、服务销毁、显式锁定或安全事件会锁定；关闭面板、切换应用与时间到期都不会锁定。</string>
+    <string name="phrase_fixed_lock_summary_timed">始终开启，安全行为不可关闭。当前超时模式：锁屏/熄屏、切换应用、关闭面板（如开启）与自动锁定到期都会立即锁定。</string>
     <string name="phrase_inline_unlock_opening">正在检查解锁方式…</string>
     <string name="phrase_inline_unlock_use_fingerprint">使用指纹解锁</string>
     <string name="phrase_inline_setup_ascii_hint">此加密分组为空。可设置 4–64 个字符、不含空白字符的备用密码；面板键盘仅支持 ASCII 字符（其他字符请使用完整解锁页）。</string>

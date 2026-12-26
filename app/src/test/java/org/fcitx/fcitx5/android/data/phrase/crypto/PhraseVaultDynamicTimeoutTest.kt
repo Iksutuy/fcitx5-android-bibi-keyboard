@@ -4,6 +4,7 @@
  */
 package org.fcitx.fcitx5.android.data.phrase.crypto
 
+import org.fcitx.fcitx5.android.data.phrase.PhraseAutoLockTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -159,5 +160,67 @@ class PhraseVaultDynamicTimeoutTest {
         expectIllegalArgument {
             PhraseVault(clock = { 0L }, timeoutMsProvider = { -1L })
         }
+    }
+
+    /** “直到熄屏”（无限 TTL）：时间推进不使会话过期，sweepExpired 不清理会话。 */
+    @Test
+    fun `unlimited timeout keeps session alive regardless of elapsed time`() {
+        val clock = FakeClock()
+        val vault = PhraseVault(
+            clock = clock::now,
+            timeoutMsProvider = { PhraseVaultPolicy.NO_TIMEOUT_MS },
+        )
+        vault.put(7L, key(7))
+        clock.advance(365L * 24 * 60 * 60 * 1000)
+        assertTrue(vault.isUnlocked(7L))
+        assertNotNull(vault.get(7L))
+        assertEquals(
+            PhraseVaultPolicy.NO_TIMEOUT_MS - clock.now,
+            vault.remainingTtlMs(7L),
+        )
+        vault.sweepExpired()
+        assertTrue("sweepExpired must not drop unlimited sessions", vault.isUnlocked(7L))
+    }
+
+    /** 默认设置“直到熄屏”经 provider 生效：不按时间到期；切回有限 TTL 后才会过期。 */
+    @Test
+    fun `default until screen off setting does not expire by time`() {
+        val clock = FakeClock()
+        var timeoutMs = PhraseAutoLockTimeout.DEFAULT.timeoutMs
+        val vault = PhraseVault(
+            clock = clock::now,
+            timeoutMsProvider = { timeoutMs },
+        )
+        assertEquals(PhraseVaultPolicy.NO_TIMEOUT_MS, timeoutMs)
+        vault.put(8L, key(8))
+        clock.advance(24L * 60 * 60 * 1000)
+        assertTrue(vault.isUnlocked(8L))
+        assertEquals(
+            PhraseVaultPolicy.NO_TIMEOUT_MS - clock.now,
+            vault.remainingTtlMs(8L),
+        )
+
+        timeoutMs = 30_000L
+        assertEquals(0L, vault.remainingTtlMs(8L))
+        assertFalse(vault.isUnlocked(8L))
+        assertNull(vault.get(8L))
+    }
+
+    /** 从有限 TTL 切到无限 TTL：当前会话按 lastActivity 立即变为不过期（未提前移除时）。 */
+    @Test
+    fun `switch from finite to unlimited extends existing session`() {
+        val clock = FakeClock()
+        var timeoutMs = 60_000L
+        val vault = PhraseVault(
+            clock = clock::now,
+            timeoutMsProvider = { timeoutMs },
+        )
+        vault.put(9L, key(9))
+        clock.advance(40_000L)
+        timeoutMs = PhraseVaultPolicy.NO_TIMEOUT_MS
+        assertTrue(vault.isUnlocked(9L))
+        assertTrue(vault.remainingTtlMs(9L) > 0L)
+        clock.advance(10L * 24 * 60 * 60 * 1000)
+        assertTrue(vault.isUnlocked(9L))
     }
 }

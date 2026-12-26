@@ -15,7 +15,9 @@ import org.fcitx.fcitx5.android.ui.phrase.PhraseUnlockActivity
  * 用途：从常用语解锁/编辑/搜索/管理 Activity 按 Home 或切到其他应用时，IME 不会收到新的键盘
  * 隐藏/焦点丢失事件（键盘早在 Activity 启动时就已隐藏）；通过 `Application.registerActivityLifecycleCallbacks`
  * 观察本应用 Activity 栈，最后一个 Activity 停止且未 finish 即视为应用进入后台，由
- * [PhraseSessionController.onAppBackgrounded] 立即锁定加密会话并清理明文。正常 finish 返回宿主
+ * [PhraseSessionController.onAppBackgrounded] 按当前自动锁定模式处理：其他超时模式立即锁定
+ * 加密会话并清理明文；选择“直到熄屏”时只清理界面/待填充状态并通知界面清空明文，不丢弃已解锁
+ * 会话（仅熄屏/锁屏、服务销毁、显式锁定与安全事件锁定）。正常 finish 返回宿主
  * 或 Activity 间跳转不会触发，避免误锁解锁流程。
  *
  * 线程：全部回调在主线程执行；必须在主线程注册/反注册。后台判定委托给纯 JVM
@@ -50,8 +52,9 @@ class PhraseAppBackgroundObserver(
      *
      * `PhraseUnlockActivity` 停止时不触发后台锁定：系统 BiometricPrompt/设备凭据界面可能使其短暂
      * 停止，且“去系统设置”流程会主动离开页面；此时必须保留 pending 解锁 handle 供认证/重试，
-     * 不能把会话清掉。若用户在解锁成功后直接按 Home，解锁会话仍受会话 TTL（默认 60 秒，实际由
-     * 设置动态决定）与超时 tick 约束。
+     * 不能把会话清掉。若用户在解锁成功后直接按 Home，解锁会话仍受当前自动锁定模式约束：
+     * 其他超时模式按 TTL 与超时 tick 锁定；默认“直到熄屏”模式保留会话直到熄屏/锁屏、服务销毁、
+     * 显式锁定或安全事件。
      *
      * @param activity 正在停止的 Activity。
      */

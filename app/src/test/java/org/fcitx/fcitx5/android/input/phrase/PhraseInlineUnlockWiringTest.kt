@@ -64,6 +64,8 @@ class PhraseInlineUnlockWiringTest {
         "app/src/main/java/org/fcitx/fcitx5/android/input/phrase/PhraseUnlockKeyboard.kt"
     private val keyboardLayoutPath =
         "app/src/main/java/org/fcitx/fcitx5/android/input/phrase/PhraseUnlockKeyboardLayout.kt"
+    private val keyboardMetricsPath =
+        "app/src/main/java/org/fcitx/fcitx5/android/input/phrase/PhraseUnlockKeyboardMetrics.kt"
     private val hardwarePolicyPath =
         "app/src/main/java/org/fcitx/fcitx5/android/input/phrase/PhraseInlineUnlockHardwareInputPolicy.kt"
     private val hardwareInputPath =
@@ -82,6 +84,8 @@ class PhraseInlineUnlockWiringTest {
         "app/src/main/java/org/fcitx/fcitx5/android/data/prefs/AppPrefs.kt"
     private val vaultPath =
         "app/src/main/java/org/fcitx/fcitx5/android/data/phrase/crypto/PhraseVault.kt"
+    private val vaultPolicyPath =
+        "app/src/main/java/org/fcitx/fcitx5/android/data/phrase/crypto/PhraseVaultPolicy.kt"
     private val vaultManagerPath =
         "app/src/main/java/org/fcitx/fcitx5/android/data/phrase/crypto/PhraseVaultManager.kt"
     private val sessionControllerPath =
@@ -93,6 +97,7 @@ class PhraseInlineUnlockWiringTest {
         inlineUiPath,
         keyboardPath,
         keyboardLayoutPath,
+        keyboardMetricsPath,
         hardwarePolicyPath,
         hardwareInputPath,
         fragmentPath,
@@ -109,6 +114,7 @@ class PhraseInlineUnlockWiringTest {
     private val newStringKeys = listOf(
         "phrase_unlock_settings_title",
         "phrase_auto_lock_timeout_title",
+        "phrase_auto_lock_until_screen_off",
         "phrase_auto_lock_30s",
         "phrase_auto_lock_1m",
         "phrase_auto_lock_5m",
@@ -120,6 +126,7 @@ class PhraseInlineUnlockWiringTest {
         "phrase_manage_password_summary",
         "phrase_fixed_lock_title",
         "phrase_fixed_lock_summary",
+        "phrase_fixed_lock_summary_timed",
         "phrase_inline_unlock_opening",
         "phrase_inline_unlock_use_fingerprint",
         "phrase_inline_setup_ascii_hint",
@@ -262,9 +269,34 @@ class PhraseInlineUnlockWiringTest {
         val window = repoText(windowPath)
         val onDetached = blockBetween(window, "override fun onDetached()", "\n    }")
         assertTrue(onDetached.contains("AppPrefs.getInstance().phrase.lockOnPanelClose.getValue()"))
+        assertTrue(
+            "panel close must consider auto lock mode",
+            onDetached.contains("AppPrefs.getInstance().phrase.autoLockTimeout.getValue()"),
+        )
         assertTrue(onDetached.contains("shouldLockVaultOnPanelClose("))
+        assertTrue(onDetached.contains("autoLockTimeout = autoLockTimeout"))
         assertTrue(onDetached.contains("onPanelClosed("))
         assertTrue(onDetached.contains("lockVault = lockVaultOnClose"))
+
+        val inlinePolicy = repoText(controllerPath)
+        assertTrue(inlinePolicy.contains("autoLockTimeout: PhraseAutoLockTimeout"))
+        assertTrue(
+            "panel close policy must delegate to the shared session policy",
+            inlinePolicy.contains("PhraseSessionLockPolicy.effectiveLockOnPanelClose(lockOnPanelClose, autoLockTimeout)"),
+        )
+
+        val sessionPolicy = repoText(sessionControllerPath)
+        assertTrue(sessionPolicy.contains("object PhraseSessionLockPolicy"))
+        assertTrue(sessionPolicy.contains("fun shouldLockVault("))
+        assertTrue(sessionPolicy.contains("fun effectiveLockOnPanelClose("))
+        assertTrue(sessionPolicy.contains("PhraseLockReason.SCREEN_OFF"))
+        assertTrue(sessionPolicy.contains("PhraseLockReason.SERVICE_DESTROYED"))
+        assertTrue(sessionPolicy.contains("autoLockTimeoutProvider"))
+        val lockInternal = blockBetween(sessionPolicy, "private fun lockInternal", "// 外部 Monica 授权页")
+        assertTrue(
+            "lockInternal must consult auto lock mode policy",
+            lockInternal.contains("PhraseSessionLockPolicy.shouldLockVault(autoLockTimeoutProvider(), reason)"),
+        )
 
         val controller = repoText(sessionControllerPath)
         assertTrue(controller.contains("fun onPanelClosed(vaultLocked: Boolean = false, lockVault: Boolean = true)"))
@@ -317,11 +349,37 @@ class PhraseInlineUnlockWiringTest {
         val timeout = repoText(
             "app/src/main/java/org/fcitx/fcitx5/android/data/phrase/PhraseAutoLockTimeout.kt"
         )
+        assertTrue(timeout.contains("UNTIL_SCREEN_OFF(PhraseVaultPolicy.NO_TIMEOUT_MS"))
+        assertTrue(timeout.contains("THIRTY_SECONDS(30_000L"))
         assertTrue(timeout.contains("ONE_MINUTE(60_000L"))
-        assertTrue(timeout.contains("val DEFAULT: PhraseAutoLockTimeout = ONE_MINUTE"))
+        assertTrue(timeout.contains("FIVE_MINUTES(5 * 60_000L"))
+        assertTrue(timeout.contains("FIFTEEN_MINUTES(15 * 60_000L"))
+        assertTrue(timeout.contains("val DEFAULT: PhraseAutoLockTimeout = UNTIL_SCREEN_OFF"))
         assertTrue(timeout.contains("\"phrase_auto_lock_timeout\""))
         assertTrue(timeout.contains("\"phrase_lock_on_panel_close\""))
         assertFalse("settings must not persist secrets", timeout.contains("password\""))
+
+        assertTrue(
+            "lock-on-panel-close switch must be disabled in until-screen-off mode",
+            prefs.contains("enableUiOn = { autoLockTimeout.getValue() != PhraseAutoLockTimeout.UNTIL_SCREEN_OFF }"),
+        )
+
+        val fragment = repoText(fragmentPath)
+        assertTrue(fragment.contains("phrase_fixed_lock_summary_timed"))
+        assertTrue(fragment.contains("PhraseUnlockPrefsKeys.AUTO_LOCK_TIMEOUT"))
+        assertTrue(fragment.contains("registerOnChangeListener(fixedLockChangeListener)"))
+
+        val policy = repoText(vaultPolicyPath)
+        assertTrue(policy.contains("NO_TIMEOUT_MS"))
+        assertTrue(policy.contains("fun isUnlimitedTimeout("))
+        assertTrue(policy.contains("fun shouldLockOnEvent("))
+
+        val service = repoText(servicePath)
+        assertTrue(
+            "IME service must inject auto lock mode provider",
+            service.contains("autoLockTimeoutProvider = {") &&
+                service.contains("AppPrefs.getInstance().phrase.autoLockTimeout.getValue()"),
+        )
 
         val vault = repoText(vaultPath)
         assertTrue(vault.contains("timeoutMsProvider: () -> Long"))
@@ -379,6 +437,41 @@ class PhraseInlineUnlockWiringTest {
         assertTrue(keyboard.contains("R.string.phrase_inline_key_backspace"))
         assertFalse("keyboard must not hardcode colors", Regex("0x[0-9a-fA-F]{6,8}").containsMatchIn(keyboard))
         assertFalse("keyboard must not hardcode Color.parseColor", keyboard.contains("Color.parseColor"))
+
+        // 自适应键盘：按键尺寸/字号/圆角随可用高度计算，不再使用固定 18sp/13sp。
+        assertTrue("keyboard must compute adaptive metrics", keyboard.contains("PhraseUnlockKeyboardSizing.compute("))
+        assertTrue("keyboard must react to size changes", keyboard.contains("override fun onSizeChanged("))
+        assertTrue("keyboard must use theme key metrics", keyboard.contains("ThemeManager.prefs"))
+        assertTrue("keyboard must read theme key radius", keyboard.contains("prefs.keyRadius.getValue()"))
+        assertTrue("keyboard must use scaled text", keyboard.contains("AutoScaleTextView"))
+        assertTrue(
+            "keyboard text must scale proportionally instead of clipping",
+            keyboard.contains("AutoScaleTextView.Mode.Proportional"),
+        )
+        assertFalse("must not keep fixed 18sp key font", keyboard.contains("KEY_TEXT_SIZE_SP = 18f"))
+        assertFalse("must not keep fixed 13sp special key font", keyboard.contains("SPECIAL_KEY_TEXT_SIZE_SP = 13f"))
+
+        // 解锁页：滚动兜底 + 键盘高度分配 + 完整解锁页移出底部。
+        assertTrue("inline page must scroll when panel is too small", inlineUi.contains("ScrollView"))
+        assertTrue("scroll view must fill viewport", inlineUi.contains("isFillViewport = true"))
+        assertTrue(
+            "keyboard height must be allocated from remaining panel height",
+            inlineUi.contains("PhraseInlineUnlockLayoutSizing.keyboardHeightPx("),
+        )
+        assertTrue(
+            "minimum keyboard height must come from pure sizing",
+            inlineUi.contains("PhraseUnlockKeyboardSizing.minimumHeightPx("),
+        )
+        assertTrue("keyboard size changes must trigger height reallocation", inlineUi.contains("updateKeyboardHeight()"))
+        assertTrue(
+            "full unlock exit must stay reachable in header",
+            inlineUi.contains("fullUnlockButton") &&
+                Regex("addView\\(\\s*fullUnlockButton").containsMatchIn(inlineUi),
+        )
+        assertFalse(
+            "full unlock exit must not remain a bottom row below the keyboard",
+            inlineUi.contains("updateActionsRowVisibility"),
+        )
     }
 
     /** I5：IME 服务在内联解锁激活时拦截所有物理按键，路由到状态机且绝不转发宿主应用。 */
@@ -574,6 +667,20 @@ class PhraseInlineUnlockWiringTest {
         assertTrue("UI must show mismatch failure", inlineUi.contains("PhraseInlineUnlockFailure.Mismatch"))
         assertTrue("UI must show timeout failure", inlineUi.contains("PhraseInlineUnlockFailure.Timeout"))
         assertTrue(
+            "UI must render remaining-attempt failures",
+            inlineUi.contains("PhraseInlineUnlockFailure.WrongPasswordRemaining") &&
+                inlineUi.contains("R.string.phrase_password_wrong_attempts"),
+        )
+        assertTrue(
+            "UI must use the current CONTAINS_WHITESPACE enum value",
+            inlineUi.contains("PhrasePasswordError.CONTAINS_WHITESPACE"),
+        )
+        assertFalse(
+            "UI must not reference removed error/state names",
+            inlineUi.contains("PhrasePasswordError.WHITESPACE") ||
+                inlineUi.contains("PhraseInlineUnlockFailure.NotConfigured"),
+        )
+        assertTrue(
             "UI must show fingerprint from Ready state",
             inlineUi.contains("showFingerprint(state.fingerprintAvailable)"),
         )
@@ -598,9 +705,106 @@ class PhraseInlineUnlockWiringTest {
         }
     }
 
+    /** C1：UI 清理与真正锁定通知分离；保留会话时窗口不得显示锁定页，外部桥只在强制原因清空。 */
+    @Test
+    fun `session cleanup separates ui-only cleanup from vault lock notifications`() {
+        val controller = repoText(sessionControllerPath)
+        val window = repoText(windowPath)
+        assertTrue(
+            "window listener must receive reason and vault flag",
+            window.contains("addLockListener(this) { reason, vaultWasLocked ->"),
+        )
+        val sessionLocked = blockBetween(window, "private fun onSessionLocked", "private fun dismissActiveDialog")
+        assertTrue(
+            "UI cleanup must not assume vault is locked",
+            sessionLocked.contains("vaultManager?.isUnlocked(selected.id) == true") &&
+                sessionLocked.contains("PhraseSessionLockPolicy.shouldMarkEncryptedGroupLocked("),
+        )
+        assertTrue(
+            "still-unlocked encrypted group must refresh entries",
+            sessionLocked.contains("if (selected != null && (!selected.encrypted || !vaultLocked))") &&
+                sessionLocked.contains("refresh()"),
+        )
+        assertTrue(
+            "Monica clearAll must be guarded by forced reasons",
+            Regex(
+                "if \\(PhraseSessionLockPolicy\\.shouldForceClearSecrets\\(reason\\)\\) \\{\\s*" +
+                    "MonicaBridgeSession\\.clearAll\\(\\)\\s*\\}"
+            ).containsMatchIn(sessionLocked),
+        )
+        assertTrue(controller.contains("fun shouldForceClearSecrets(reason: PhraseLockReason?): Boolean"))
+        assertTrue(controller.contains("fun shouldMarkEncryptedGroupLocked("))
+        assertTrue(controller.contains("fun cancelPendingUnlocks()"))
+
+        val uiOnly = blockBetween(controller, "private fun lockUiStateOnly", "统一的锁定清理路径")
+        assertTrue("ui-only cleanup must notify vaultLocked=false", uiOnly.contains("listeners.forEach { it(reason, false) }"))
+        assertTrue("ui-only cleanup must drop pending unlock contexts", uiOnly.contains("vault.cancelPendingUnlocks()"))
+        assertTrue("ui-only cleanup must preserve external flow pending", uiOnly.contains("preservePendingUnlocks"))
+        assertTrue("vault lock must notify vaultLocked=true", controller.contains("listeners.forEach { it(reason, true) }"))
+
+        val service = repoText(servicePath)
+        assertTrue("service adapter must implement pending cleanup", service.contains("override fun cancelPendingUnlocks()"))
+        assertTrue(
+            "service must share forced-clear predicate",
+            service.contains("PhraseSessionLockPolicy.shouldForceClearSecrets(reason)"),
+        )
+    }
+
+    /** I1/I3：chrome 布局变化后重算键盘高度；紧凑按钮保持 32–48dp 触控目标；行数由布局提供。 */
+    @Test
+    fun `adaptive keyboard height reacts to chrome relayout and touch targets stay usable`() {
+        val inlineUi = repoText(inlineUiPath)
+        assertTrue(
+            "chrome children must be watched for layout changes",
+            inlineUi.contains("child.addOnLayoutChangeListener") &&
+                inlineUi.contains("child === keyboard.root || child === bottomSpacer"),
+        )
+        assertTrue(inlineUi.contains("private fun scheduleKeyboardHeightUpdate()"))
+        val mask = blockBetween(inlineUi, "private fun showMask", "private fun showHint")
+        val hint = blockBetween(inlineUi, "private fun showHint", "private fun showError")
+        val error = blockBetween(inlineUi, "private fun showError", "private fun showKeyboard")
+        val fingerprint = blockBetween(inlineUi, "private fun showFingerprint", "private fun showFullUnlock")
+        assertTrue("mask visibility changes must reschedule height", mask.contains("scheduleKeyboardHeightUpdate()"))
+        assertTrue("hint text changes must reschedule height", hint.contains("scheduleKeyboardHeightUpdate()"))
+        assertTrue("error text changes must reschedule height", error.contains("scheduleKeyboardHeightUpdate()"))
+        assertTrue("fingerprint row changes must reschedule height", fingerprint.contains("scheduleKeyboardHeightUpdate()"))
+        val fullUnlock = inlineUi.substring(inlineUi.indexOf("private fun showFullUnlock"))
+        assertTrue("full unlock button changes must reschedule height", fullUnlock.contains("scheduleKeyboardHeightUpdate()"))
+        assertTrue(
+            "compact action buttons must keep a 32-48dp touch target",
+            inlineUi.contains("ACTION_TOUCH_TARGET_DP = 40") &&
+                inlineUi.contains("minimumHeight = ctx.dp(ACTION_TOUCH_TARGET_DP)") &&
+                inlineUi.contains("minimumWidth = ctx.dp(ACTION_TOUCH_TARGET_DP)"),
+        )
+        val keyboard = repoText(keyboardPath)
+        assertTrue(
+            "keyboard sizing must take row count from layout",
+            keyboard.contains("rowCount = PhraseUnlockKeyboardLayout.rowCount(mode)"),
+        )
+        assertTrue("keyboard must expose current page row count", keyboard.contains("val currentRowCount: Int"))
+        assertTrue(
+            "keyboard rebuild must refresh metrics for the current page/height",
+            keyboard.contains("metrics = root.height.takeIf { it > 0 }?.let { computeMetrics(it) }"),
+        )
+        assertTrue("keyboard must notify mode switches", keyboard.contains("onModeChanged?.invoke()"))
+        assertTrue(
+            "UI minimum height must use current page row count",
+            inlineUi.contains("rowCount = keyboard.currentRowCount"),
+        )
+        assertTrue(
+            "UI must reschedule height on keyboard mode switch",
+            inlineUi.contains("keyboard.onModeChanged = { scheduleKeyboardHeightUpdate() }"),
+        )
+        assertTrue(repoText(keyboardLayoutPath).contains("fun rowCount("))
+    }
+
     /** 不新增 Room schema/migration，不写占位实现，不把密码写入日志/SharedPreferences。 */
     @Test
     fun `feature files stay room-free placeholder-free and log-free`() {
+        val metrics = repoText(keyboardMetricsPath)
+        assertTrue("metrics must not depend on Android views", !metrics.contains("import android."))
+        assertTrue("layout sizing must be pure JVM", metrics.contains("object PhraseInlineUnlockLayoutSizing"))
+
         featureMainFiles.forEach { path ->
             val text = repoText(path)
             assertFalse("$path must not touch Room", text.contains("androidx.room"))

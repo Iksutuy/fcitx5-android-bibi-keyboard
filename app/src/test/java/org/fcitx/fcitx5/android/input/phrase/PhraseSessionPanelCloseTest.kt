@@ -4,6 +4,7 @@
  */
 package org.fcitx.fcitx5.android.input.phrase
 
+import org.fcitx.fcitx5.android.data.phrase.PhraseAutoLockTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -21,6 +22,7 @@ class PhraseSessionPanelCloseTest {
     /** 记录 lockAll/sweep/touch 的假 vault。 */
     private class FakeVault : PhraseVaultSession {
         var lockAllCount: Int = 0
+        var cancelPendingCount: Int = 0
         var sweepCount: Int = 0
         val touchedGroups: MutableList<Long> = mutableListOf()
         val remaining: MutableMap<Long, Long> = mutableMapOf()
@@ -28,6 +30,10 @@ class PhraseSessionPanelCloseTest {
         override fun lockAll() {
             lockAllCount += 1
             remaining.clear()
+        }
+
+        override fun cancelPendingUnlocks() {
+            cancelPendingCount += 1
         }
 
         override fun sweepExpired() {
@@ -74,7 +80,7 @@ class PhraseSessionPanelCloseTest {
             uiState = uiState,
             restoreWindowEnabled = false,
         ).apply {
-            addLockListener(this) { reason -> reasons += reason }
+            addLockListener(this) { reason, _ -> reasons += reason }
         }
     }
 
@@ -97,6 +103,7 @@ class PhraseSessionPanelCloseTest {
         fixture.controller.onPanelClosed(vaultLocked = true, lockVault = false)
 
         assertEquals("vault session must survive panel close when setting is off", 0, fixture.vault.lockAllCount)
+        assertEquals("pending unlock contexts must not outlive the panel", 1, fixture.vault.cancelPendingCount)
         assertEquals(1, fixture.uiState.clearSelectionCount)
         assertEquals(1, fixture.uiState.clearRestoreCount)
         assertEquals(listOf(PhraseLockReason.PANEL_CLOSED), fixture.reasons)
@@ -133,5 +140,38 @@ class PhraseSessionPanelCloseTest {
         assertEquals(0, fixture.uiState.clearSelectionCount)
         assertEquals(0, fixture.uiState.clearRestoreCount)
         assertTrue(fixture.reasons.isEmpty())
+    }
+
+    /** 直到熄屏模式禁用/忽略“关闭面板立即锁定”：其他超时模式保持原行为。 */
+    @Test
+    fun `until screen off disables panel close lock setting`() {
+        assertFalse(
+            PhraseInlineUnlockPolicy.shouldLockVaultOnPanelClose(
+                lockOnPanelClose = true,
+                internalFlowActive = false,
+                autoLockTimeout = PhraseAutoLockTimeout.UNTIL_SCREEN_OFF,
+            )
+        )
+        assertTrue(
+            PhraseInlineUnlockPolicy.shouldLockVaultOnPanelClose(
+                lockOnPanelClose = true,
+                internalFlowActive = false,
+                autoLockTimeout = PhraseAutoLockTimeout.ONE_MINUTE,
+            )
+        )
+        assertFalse(
+            PhraseInlineUnlockPolicy.shouldLockVaultOnPanelClose(
+                lockOnPanelClose = false,
+                internalFlowActive = false,
+                autoLockTimeout = PhraseAutoLockTimeout.ONE_MINUTE,
+            )
+        )
+        assertFalse(
+            PhraseInlineUnlockPolicy.shouldLockVaultOnPanelClose(
+                lockOnPanelClose = true,
+                internalFlowActive = true,
+                autoLockTimeout = PhraseAutoLockTimeout.ONE_MINUTE,
+            )
+        )
     }
 }
