@@ -149,8 +149,8 @@
   - 键盘显示时由布局监听按面板剩余高度铺满；面板高度不足时键盘保持最小可用高度、页面可滚动查看，不重叠不裁字；键盘隐藏时用占位视图撑满面板；
   - 除根/内容容器外，额外监听标题、指纹行、掩码、提示、错误等 chrome 子视图的布局变化，并在 `showMask/showHint/showError/showKeyboard/showFingerprint/showFullUnlock` 后调度重算：修复 `ScrollView(fillViewport)` 把 content 撑到视口高度时长提示变短提示不触发 content 边界变化、底部空白残留的问题；
   - 标题栏紧凑按钮最小触控目标 `ACTION_TOUCH_TARGET_DP = 40dp`（`minimumWidth/minimumHeight`），视觉仍为 12sp 紧凑按钮，点击区落在 32–48dp 范围；
-  - 键盘行数由 `PhraseUnlockKeyboardLayout.rowCount(mode)` 传入 `minimumHeightPx/compute`，布局测试断言三页行数与 `ROW_COUNT` 一致；`minimumRowGapPx` 公开并与行数线性测试共用同一公式（每增一行增加“最小行高 + 最小行间距”）。
-- **纯 JVM 测试**：`input/phrase/PhraseUnlockKeyboardMetricsTest.kt`（最小高度/最小尺寸、高度充足比例缩放、略小高度不裁切、不足降级、字体缩放、圆角主题上限、单调性、行数线性/行数一致性、键盘高度分配）；`PhraseUnlockKeyboardLayoutTest` 断言三页行数与 `ROW_COUNT` 一致；wiring 测试补充自适应组件/主题配置/滚动兜底/完整解锁页位置/chrome 布局监听/触控目标/行数来源静态断言。
+  - 键盘行数由 `PhraseUnlockKeyboardLayout.rowCount(mode)` 传入 `minimumHeightPx/compute`：字母/数字页 4 行、符号页 3 行；`ROW_COUNT = 4` 定义为默认/最大行数，布局测试断言各页 `rowCount(mode) == rows(mode).size`、字母/数字页与最大值等于 `ROW_COUNT`；`PhraseInlineUnlockUi` 的最小高度读取 `keyboard.currentRowCount`（按当前页，Symbols 不按 4 行高估），切页/重置由 `onModeChanged` 触发重算，键盘 `rebuild()` 同时按当前页与当前高度刷新 metrics；`minimumRowGapPx` 公开并与行数线性测试共用同一公式（每增一行增加“最小行高 + 最小行间距”）。
+- **纯 JVM 测试**：`input/phrase/PhraseUnlockKeyboardMetricsTest.kt`（最小高度/最小尺寸、高度充足比例缩放、略小高度不裁切、不足降级、字体缩放、圆角主题上限、单调性、行数线性/行数一致性、键盘高度分配）；`PhraseUnlockKeyboardLayoutTest` 断言各页行数与真实 `rows.size` 及 `ROW_COUNT` 默认/最大值一致；wiring 测试补充自适应组件/主题配置/滚动兜底/完整解锁页位置/chrome 布局监听/触控目标/行数来源与当前页最小高度静态断言。
 - **未验证（真机）**：典型/极小屏幕与横屏/分屏/大字体下键盘实际观感与触控、`ScrollView` 与 IME 面板手势是否冲突、滚动后按键可达性、键盘高度设置变更/旋转时重新布局时序；需真机手工验收。
 
 ### 2. 解锁直到熄屏

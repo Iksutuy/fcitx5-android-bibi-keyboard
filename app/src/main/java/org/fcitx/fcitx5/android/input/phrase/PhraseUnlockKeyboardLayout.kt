@@ -133,9 +133,11 @@ object PhraseUnlockKeyboardLayout {
     /**
      * 返回指定页按键行数，供自适应高度/字号计算使用。
      *
+     * 字母页与数字页为 4 行，符号页为 3 行；默认/最大行数（4）与
+     * [PhraseUnlockKeyboardSizing.ROW_COUNT] 一致，调用方必须按当前页传入实际行数。
+     *
      * @param mode 字符页。
-     * @return 行数（当前所有页一致；由测试断言与
-     * [PhraseUnlockKeyboardSizing.ROW_COUNT] 保持一致）。
+     * @return 该页实际行数。
      */
     fun rowCount(mode: PhraseUnlockKeyboardMode): Int = rows(mode).size
 

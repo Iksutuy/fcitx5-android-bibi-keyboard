@@ -57,6 +57,17 @@ class PhraseUnlockKeyboard(
     /** 当前字符页。 */
     private var mode: PhraseUnlockKeyboardMode = PhraseUnlockKeyboardMode.Letters
 
+    /**
+     * 当前字符页的实际按键行数（字母/数字页 4 行，符号页 3 行）。
+     *
+     * 供外层 UI 按当前页计算最小键盘高度，避免符号页被按 4 行高估。
+     */
+    val currentRowCount: Int
+        get() = PhraseUnlockKeyboardLayout.rowCount(mode)
+
+    /** 字符页切换回调（切页后触发，外层 UI 用于重新分配键盘高度）。 */
+    var onModeChanged: (() -> Unit)? = null
+
     /** 字母页是否处于 Shift 状态（输入一个字母后自动复位）。 */
     private var shifted: Boolean = false
 
@@ -120,9 +131,13 @@ class PhraseUnlockKeyboard(
 
     /** 回到字母页并取消 Shift（进入新的解锁页/切换分组时调用）。 */
     fun reset() {
+        val modeChanged = mode != PhraseUnlockKeyboardMode.Letters
         mode = PhraseUnlockKeyboardMode.Letters
         shifted = false
         rebuild()
+        if (modeChanged) {
+            onModeChanged?.invoke()
+        }
     }
 
     /**
@@ -232,6 +247,9 @@ class PhraseUnlockKeyboard(
         rowsContainer.removeAllViews()
         rowViews.clear()
         keyViews.clear()
+        // 切页（Symbols 3 行 vs 字母/数字 4 行）或重置后必须按当前页行数重算，
+        // 不能沿用上一页的缓存尺寸；首次构建 root.height 为 0 时由 ensureMetrics 兜底。
+        metrics = root.height.takeIf { it > 0 }?.let { computeMetrics(it) }
         val current = ensureMetrics()
         val rows = PhraseUnlockKeyboardLayout.rows(mode)
         rows.forEachIndexed { rowIndex, keys ->
@@ -446,6 +464,7 @@ class PhraseUnlockKeyboard(
                     mode = key.mode
                     shifted = false
                     rebuild()
+                    onModeChanged?.invoke()
                 }
             }
 

@@ -30,16 +30,37 @@ class PhraseUnlockKeyboardLayoutTest {
         assertFalse(typeable.any { Character.isISOControl(it) })
     }
 
-    /** 每页行数必须与自适应尺寸使用的 ROW_COUNT 一致，避免最小高度/字号按错误行数计算。 */
+    /** 行数必须等于真实 rows.size；默认/最大页行数与 ROW_COUNT 一致（Symbols 少一行）。 */
     @Test
     fun `every page matches adaptive sizing row count`() {
-        PhraseUnlockKeyboardMode.entries.forEach { mode ->
+        val counts = PhraseUnlockKeyboardMode.entries.associateWith { mode ->
+            val rowCount = PhraseUnlockKeyboardLayout.rowCount(mode)
             assertEquals(
-                "row count mismatch for $mode",
-                PhraseUnlockKeyboardSizing.ROW_COUNT,
-                PhraseUnlockKeyboardLayout.rowCount(mode),
+                "rowCount must mirror rows size for $mode",
+                PhraseUnlockKeyboardLayout.rows(mode).size,
+                rowCount,
             )
+            rowCount
         }
+        assertEquals(
+            "Letter page is the default row count",
+            PhraseUnlockKeyboardSizing.ROW_COUNT,
+            counts.getValue(PhraseUnlockKeyboardMode.Letters),
+        )
+        assertEquals(
+            "Digits page uses the default row count",
+            PhraseUnlockKeyboardSizing.ROW_COUNT,
+            counts.getValue(PhraseUnlockKeyboardMode.Digits),
+        )
+        assertEquals(
+            "ROW_COUNT must equal the maximum page row count",
+            PhraseUnlockKeyboardSizing.ROW_COUNT,
+            counts.values.maxOrNull(),
+        )
+        assertTrue(
+            "Symbols page has fewer rows and must not be sized as ${PhraseUnlockKeyboardSizing.ROW_COUNT}",
+            counts.getValue(PhraseUnlockKeyboardMode.Symbols) < PhraseUnlockKeyboardSizing.ROW_COUNT,
+        )
     }
 
     /** 每页都有退格/取消/确认，并只能切换到其余两页。 */

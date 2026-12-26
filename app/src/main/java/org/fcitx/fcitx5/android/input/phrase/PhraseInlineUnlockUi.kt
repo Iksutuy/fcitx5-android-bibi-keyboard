@@ -417,6 +417,8 @@ class PhraseInlineUnlockUi(
     }
 
     init {
+        // 切页后行数可能变化（Symbols 3 行），重新计算最小键盘高度并分配剩余空间。
+        keyboard.onModeChanged = { scheduleKeyboardHeightUpdate() }
         // 布局完成后再分配键盘高度，避免在 layout 过程中直接修改 LayoutParams 触发重复布局告警。
         root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             scheduleKeyboardHeightUpdate()
@@ -453,16 +455,16 @@ class PhraseInlineUnlockUi(
     }
 
     /**
-     * 键盘不裁切字符所需的最小高度（像素）。
+     * 键盘不裁切字符所需的最小高度（像素），按当前字符页实际行数计算。
      *
-     * @return 最小键盘高度。
+     * @return 当前页的最小键盘高度。
      */
     private fun minimumKeyboardHeightPx(): Int {
         val dm = ctx.resources.displayMetrics
         return PhraseUnlockKeyboardSizing.minimumHeightPx(
             density = dm.density,
             scaledDensity = scaledDensity(),
-            rowCount = PhraseUnlockKeyboardLayout.rowCount(PhraseUnlockKeyboardMode.Letters),
+            rowCount = keyboard.currentRowCount,
         )
     }
 

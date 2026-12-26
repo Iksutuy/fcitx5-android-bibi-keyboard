@@ -781,6 +781,20 @@ class PhraseInlineUnlockWiringTest {
             "keyboard sizing must take row count from layout",
             keyboard.contains("rowCount = PhraseUnlockKeyboardLayout.rowCount(mode)"),
         )
+        assertTrue("keyboard must expose current page row count", keyboard.contains("val currentRowCount: Int"))
+        assertTrue(
+            "keyboard rebuild must refresh metrics for the current page/height",
+            keyboard.contains("metrics = root.height.takeIf { it > 0 }?.let { computeMetrics(it) }"),
+        )
+        assertTrue("keyboard must notify mode switches", keyboard.contains("onModeChanged?.invoke()"))
+        assertTrue(
+            "UI minimum height must use current page row count",
+            inlineUi.contains("rowCount = keyboard.currentRowCount"),
+        )
+        assertTrue(
+            "UI must reschedule height on keyboard mode switch",
+            inlineUi.contains("keyboard.onModeChanged = { scheduleKeyboardHeightUpdate() }"),
+        )
         assertTrue(repoText(keyboardLayoutPath).contains("fun rowCount("))
     }
 
