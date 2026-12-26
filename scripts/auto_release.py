@@ -59,11 +59,12 @@ SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 CONVENTIONAL_RE = re.compile(r"^([A-Za-z]+)(?:\(([^)]*)\))?(!)?:\s*(.+)$")
 
 # type -> bilingual heading in changelog/release notes
+# Main sections are kept in the user-facing order Added / Changed / Fixed.
 TYPE_GROUPS = [
     ("feat", "Added / 新增"),
+    ("refactor", "Changed / 变更"),
     ("fix", "Fixed / 修复"),
     ("perf", "Performance / 性能"),
-    ("refactor", "Changed / 变更"),
     ("docs", "Documentation / 文档"),
     ("build", "Build / 构建"),
     ("ci", "CI / 持续集成"),
@@ -335,11 +336,13 @@ def strip_prefix(subject: str) -> str:
     return desc or subject.strip()
 
 
-def extract_zh(body: str) -> str | None:
-    """Extract the Chinese `ZH: ...` line(s) from a commit body.
+def extract_zh_parts(body: str) -> list[str]:
+    """Extract each Chinese `ZH: ...` line/block as a separate paragraph.
 
-    A body may contain several ZH lines and indented continuation lines; all
-    pieces are joined with a single space into one line for the release notes.
+    A body may contain several ZH lines and indented continuation lines. Each
+    ZH line/block becomes one entry so release notes can render them as separate
+    bullets instead of one long line. Continuation lines are joined with spaces
+    inside their own block.
     """
     lines = (body or "").splitlines()
     parts: list[str] = []
@@ -363,6 +366,16 @@ def extract_zh(body: str) -> str | None:
         text = " ".join(piece for piece in chunk if piece).strip()
         if text:
             parts.append(text)
+    return parts
+
+def extract_zh(body: str) -> str | None:
+    """Extract the Chinese `ZH: ...` line(s) from a commit body.
+
+    Kept for translation-presence checks and compatibility: all ZH blocks are
+    joined with a single space. Release-note rendering uses
+    :func:`extract_zh_parts` so each ZH block stays its own bullet.
+    """
+    parts = extract_zh_parts(body)
     return " ".join(parts) if parts else None
 
 
@@ -411,9 +424,18 @@ def group_commits(
         ctype, _scope, _bang, _desc = commit_type(subject)
         heading = dict(TYPE_GROUPS).get(ctype or "", OTHER_HEADING)
         short = commit["hash"][:7]
-        zh = extract_zh(commit.get("body", "")) or overrides.get(commit["hash"]) or ""
-        line = f"- {strip_prefix(subject)} ([{short}](https://github.com/{repo}/commit/{commit['hash']}))"
-        grouped[heading].append(f"{line}\n  - 中文：{zh}")
+        zh_parts = extract_zh_parts(commit.get("body", ""))
+        if not zh_parts:
+            override = overrides.get(commit["hash"])
+            if override:
+                zh_parts = [override]
+        entry = [
+            f"- {strip_prefix(subject)} ([{short}](https://github.com/{repo}/commit/{commit['hash']}))"
+        ]
+        # One bullet per ZH block: keeps bilingual notes readable instead of
+        # squeezing every Chinese paragraph into a single line.
+        entry.extend(f"  - 中文：{part}" for part in zh_parts)
+        grouped[heading].append("\n".join(entry))
     order = [heading for _, heading in TYPE_GROUPS] + [OTHER_HEADING]
     return [(heading, grouped[heading]) for heading in order if grouped[heading]]
 
@@ -433,6 +455,7 @@ def render_release_notes(
         lines.append("")
     for heading, items in groups:
         lines.append(f"## {heading}")
+        lines.append("")
         lines.extend(items)
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"
@@ -445,6 +468,7 @@ def render_changelog_section(version: str, date: str, groups: list[tuple[str, li
         lines.append("")
     for heading, items in groups:
         lines.append(f"### {heading}")
+        lines.append("")
         lines.extend(items)
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"

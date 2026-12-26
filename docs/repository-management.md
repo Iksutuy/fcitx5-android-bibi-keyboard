@@ -43,7 +43,10 @@ or force-push `master`; merge `upstream/master` forward.
   `0.2.0` (no git-describe suffix) for release builds. Local builds without a
   `VERSION` file fall back to the upstream `git describe` behavior.
 - `CHANGELOG.md` follows Keep a Changelog; `docs/releases/vX.Y.Z.md` is the
-  GitHub Release body.
+  GitHub Release body. Release notes group entries under `Added / 新增`,
+  `Changed / 变更`, `Fixed / 修复` (then other conventional types), keep the
+  commit link, and render each `ZH:` paragraph as its own nested bullet; write
+  one `ZH:` line per user-visible point (see the template in `README.md`).
 - `scripts/auto_release.py` determines the bump from conventional commits since
   the last fork release tag (`vX.Y.Z`):
   - `feat` → minor; `fix`/`perf` → patch; breaking → major (minor while 0.x);

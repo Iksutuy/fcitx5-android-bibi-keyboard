@@ -90,6 +90,53 @@ class TranslationTests(unittest.TestCase):
             auto_release.extract_zh(body), "Note: 这是中文说明 第二行"
         )
 
+    def test_extract_zh_parts_keeps_each_zh_line_separate(self):
+        body = "ZH: 第一段\nZH: 第二段\nZH: 第三段"
+        self.assertEqual(
+            auto_release.extract_zh_parts(body),
+            ["第一段", "第二段", "第三段"],
+        )
+        self.assertEqual(auto_release.extract_zh(body), "第一段 第二段 第三段")
+        self.assertEqual(auto_release.extract_zh_parts("fix: x\n\nEnglish only"), [])
+
+    def test_release_notes_render_each_zh_paragraph_as_its_own_bullet(self):
+        commits = [
+            {
+                "hash": "b" * 40,
+                "subject": "feat(phrase): unlock encrypted groups in panel",
+                "body": (
+                    "English summary.\n"
+                    "ZH: 第一段中文说明。\n"
+                    "ZH: 第二段中文说明。\n"
+                    "ZH: 第三段中文说明。"
+                ),
+            }
+        ]
+        groups = auto_release.group_commits(commits, "example/repo")
+        notes = auto_release.render_release_notes("0.4.10", "2026-12-26", groups, "example/repo")
+        section = auto_release.render_changelog_section("0.4.10", "2026-12-26", groups)
+        for text in (notes, section):
+            self.assertIn("  - 中文：第一段中文说明。", text)
+            self.assertIn("  - 中文：第二段中文说明。", text)
+            self.assertIn("  - 中文：第三段中文说明。", text)
+            self.assertNotIn("第一段中文说明。 第二段中文说明。", text)
+        # Blank line between section heading and bullets for readable Markdown.
+        self.assertIn("## Added / 新增\n\n- unlock encrypted groups", notes)
+        self.assertIn("### Added / 新增\n\n- unlock encrypted groups", section)
+        self.assertIn("https://github.com/example/repo/commit/", notes)
+
+    def test_group_commits_orders_main_sections_added_changed_fixed(self):
+        commits = [
+            {"hash": "1" * 40, "subject": "fix: fix one", "body": "ZH: 修复一"},
+            {"hash": "2" * 40, "subject": "refactor: change one", "body": "ZH: 变更一"},
+            {"hash": "3" * 40, "subject": "feat: add one", "body": "ZH: 新增一"},
+        ]
+        groups = auto_release.group_commits(commits, "example/repo")
+        self.assertEqual(
+            ["Added / 新增", "Changed / 变更", "Fixed / 修复"],
+            [heading for heading, _ in groups],
+        )
+
     def test_group_commits_accepts_configured_translation_override(self):
         groups = auto_release.group_commits(
             [commit("Update fcitx5 submodules and prebuilt", zh=None)],

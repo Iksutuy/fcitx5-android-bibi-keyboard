@@ -29,6 +29,23 @@
 
 本分支只维护 GitHub Release 产物。请使用上方链接下载；不支持本地构建的未签名 Release。
 
+## 发布说明格式
+
+发布说明由 `scripts/auto_release.py` 生成并存放在 `docs/releases/`。内容按 `Added / 新增`、`Changed / 变更`、`Fixed / 修复` 分节（docs/build/CI/tests/maintenance 等其他 conventional 类型按需追加），保留 commit 链接，并把每条中文 `ZH:` 段落渲染为独立 bullet：
+
+```markdown
+## Added / 新增
+
+- <英文 conventional commit 摘要> ([<短 hash>](<commit-url>))
+  - 中文：<第一段 ZH 说明>
+  - 中文：<第二段 ZH 说明>
+
+## Changed / 变更
+## Fixed / 修复
+```
+
+每个用户可见改动写一条 `ZH:` 行（缩进续行仍属于同一条 bullet），避免发布说明把大段中文挤成一整行。
+
 ## 拼音 0.4.6
 
 - opt-in 学习记忆：`SelectionMemory` 与 `TypoAliasMemory`（默认关闭）记录重复选择/纠错；Android 备份排除四类学习文件，词典页提供独立“清除学习数据”入口。
