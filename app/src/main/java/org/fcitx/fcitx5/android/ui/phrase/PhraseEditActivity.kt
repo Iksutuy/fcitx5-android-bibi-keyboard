@@ -56,7 +56,7 @@ import org.fcitx.fcitx5.android.databinding.ActivityPhraseEditBinding
  *   `PhraseVaultManager.addEncryptedEntry/updateEncryptedEntry`；目标加密组未解锁时先拉起
  *   `PhraseUnlockActivity`，成功后继续加载/保存，取消则提示并清理临时草稿；
  * - 保存失败展示资源化错误且不静默退出；保存成功前写入待恢复分组/选中组并清理解锁错误；
- * - 加密组保存/加载期间受 60s 会话 TTL 监视（`sweepExpired`/`isUnlocked`），过期/锁定时立即
+ * - 加密组保存/加载期间受会话 TTL 监视（默认 60 秒，实际由设置动态决定；`sweepExpired`/`isUnlocked`），过期/锁定时立即
  *   清空标题/内容并提示重新解锁。
  *
  * 安全：

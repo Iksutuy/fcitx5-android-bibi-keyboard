@@ -17,8 +17,10 @@ import java.io.File
  * 2. 指纹按钮（CONFIGURED_FINGERPRINT/FINGERPRINT_ONLY）与“完整解锁页”出口复用既有透明 Activity，
  *    与面板内密码路径隔离；恢复保护 TTL 跟随自动锁定设置 provider；
  * 3. 取消/超时/会话锁定/卸载都会清空密码缓冲并锁定在途尝试；Opening 有超时/早退清理；
- * 4. 物理键盘在内联解锁期间由 IME 服务消费并路由（ASCII/退格/Enter），绝不转发宿主应用；
- * 5. 内联解锁期间 IME 窗口 FLAG_SECURE，退出清除；设置确认/指纹/掩码/验证中文案真实接线；
+ * 4. 物理键盘在内联解锁期间由 IME 服务消费并路由（ASCII/退格/Enter），已消费 keyCode 的
+ *    repeat/key-up 继续消费，绝不转发宿主应用；
+ * 5. 内联解锁期间 IME 窗口 FLAG_SECURE，退出清除；InputView 卸载/替换、Service 销毁与窗口挂载
+ *    通过 Service 级清理释放桥/解锁状态/FLAG_SECURE；设置确认/指纹/掩码/验证中文案真实接线；
  * 6. 设置页独立项、路由、首页入口、偏好键、默认值、动态 TTL 与面板关闭开关全部真实接线；
  * 7. 新增双语文案齐全、无新增 Room schema/migration、无占位实现/日志泄漏、无硬编码颜色。
  *
@@ -68,6 +70,8 @@ class PhraseInlineUnlockWiringTest {
         "app/src/main/java/org/fcitx/fcitx5/android/input/phrase/PhraseInlineUnlockHardwareInput.kt"
     private val servicePath =
         "app/src/main/java/org/fcitx/fcitx5/android/input/FcitxInputMethodService.kt"
+    private val inputViewPath =
+        "app/src/main/java/org/fcitx/fcitx5/android/input/InputView.kt"
     private val fragmentPath =
         "app/src/main/java/org/fcitx/fcitx5/android/ui/main/settings/behavior/PhraseUnlockSettingsFragment.kt"
     private val settingsRoutePath =
@@ -382,8 +386,10 @@ class PhraseInlineUnlockWiringTest {
     fun `physical keyboard is intercepted and consumed during inline unlock`() {
         val window = repoText(windowPath)
         assertTrue(
-            "window must register hardware key handler",
-            window.contains("PhraseInlineUnlockHardwareInput.register(this) { event -> handleInlineHardwareKey(event) }"),
+            "window must register hardware key handler with lifecycle release callback",
+            window.contains("PhraseInlineUnlockHardwareInput.register(") &&
+                window.contains("handler = { event -> handleInlineHardwareKey(event) }") &&
+                window.contains("onRelease = { releaseFromInputViewLifecycle() }"),
         )
         assertTrue(
             "window must unregister hardware key handler on detach",
@@ -396,6 +402,18 @@ class PhraseInlineUnlockWiringTest {
         assertTrue("handler must route backspace", handler.contains("PhraseInlineHardwareAction.Backspace -> onInlineBackspace()"))
         assertTrue("handler must route submit", handler.contains("PhraseInlineHardwareAction.Submit -> submitInlineUnlock()"))
         assertTrue("handler must consume all active keys", handler.contains("return true"))
+        assertTrue(
+            "handler must not route long-press repeat events",
+            handler.contains("event.repeatCount == 0"),
+        )
+
+        val bridge = repoText(hardwareInputPath)
+        assertTrue("bridge must track consumed keyCodes", bridge.contains("PhraseInlineUnlockConsumedKeys"))
+        assertTrue("bridge must check tracked key before handler", bridge.contains("consumedKeys.consumeIfTracked(event.keyCode, isActionUp)"))
+        assertTrue("bridge must record handled key downs", bridge.contains("consumedKeys.recordDown(event.keyCode)"))
+        assertTrue("bridge must consume late key up/repeat", bridge.contains("alreadyTracked"))
+        assertTrue("bridge must expose lifecycle release", bridge.contains("fun releaseActive()"))
+        assertTrue("bridge must invoke release callback", bridge.contains("release?.invoke()"))
 
         val service = repoText(servicePath)
         val keyDown = blockBetween(service, "override fun onKeyDown", "override fun onKeyUp")
@@ -460,6 +478,68 @@ class PhraseInlineUnlockWiringTest {
         assertTrue("detach must clear inline unlock/secure flag", detach.contains("abandonInlineUnlock(lockGroup = false)"))
     }
 
+    /** I6：InputView 卸载/替换、Service 销毁与新建窗口挂载都由 Service 级清理桥/解锁状态/FLAG_SECURE。 */
+    @Test
+    fun `input view and service lifecycle clean bridge unlock state and flag secure`() {
+        val service = repoText(servicePath)
+        val cleanup = blockBetween(
+            service,
+            "internal fun cleanupPhraseInlineUnlockForViewLifecycle",
+            "private fun replaceInputView",
+        )
+        assertTrue("cleanup must release hardware bridge", cleanup.contains("PhraseInlineUnlockHardwareInput.releaseActive()"))
+        assertTrue(
+            "cleanup must clear FLAG_SECURE unconditionally",
+            cleanup.contains("window.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)"),
+        )
+        assertTrue("cleanup must ignore stale InputView callbacks", cleanup.contains("inputView !== sourceInputView"))
+
+        val replace = blockBetween(service, "private fun replaceInputView", "private fun replaceCandidateView")
+        val cleanupIndex = replace.indexOf("cleanupPhraseInlineUnlockForViewLifecycle()")
+        val createIndex = replace.indexOf("InputView(this, fcitx, theme)")
+        assertTrue("replaceInputView must call lifecycle cleanup", cleanupIndex >= 0)
+        assertTrue("replaceInputView must clean before creating new InputView", cleanupIndex < createIndex)
+
+        val onDestroy = blockBetween(service, "override fun onDestroy()", "private var showingDialog")
+        assertTrue(
+            "service onDestroy must clean inline unlock lifecycle",
+            onDestroy.contains("cleanupPhraseInlineUnlockForViewLifecycle()"),
+        )
+
+        val inputView = repoText(inputViewPath)
+        val detached = blockBetween(inputView, "override fun onDetachedFromWindow()", "super.onDetachedFromWindow()")
+        assertTrue(
+            "InputView detach must clean inline unlock lifecycle with source check",
+            detached.contains("service.cleanupPhraseInlineUnlockForViewLifecycle(this)"),
+        )
+
+        val window = repoText(windowPath)
+        val attached = blockBetween(
+            window,
+            "override fun onAttached()",
+            "val restore = PhraseUiController.consumeRestore()",
+        )
+        val attachedCleanupIndex = attached.indexOf("service.cleanupPhraseInlineUnlockForViewLifecycle()")
+        val registerIndex = attached.indexOf("PhraseInlineUnlockHardwareInput.register(")
+        assertTrue("new window attach must unconditionally clean stale state", attachedCleanupIndex >= 0)
+        assertTrue("attach cleanup must run before registering bridge", attachedCleanupIndex < registerIndex)
+        assertTrue(
+            "window must register lifecycle release callback",
+            attached.contains("onRelease = { releaseFromInputViewLifecycle() }"),
+        )
+
+        val release = blockBetween(window, "private fun releaseFromInputViewLifecycle", "fun refresh()")
+        assertTrue("release must remove session lock listener", release.contains("removeLockListener(this)"))
+        assertTrue("release must clear inline unlock and lock abandoned group", release.contains("abandonInlineUnlock(lockGroup = true)"))
+        assertTrue("release must cancel group loading", release.contains("groupsJob?.cancel()"))
+        assertTrue("release must cancel entries loading", release.contains("entriesJob?.cancel()"))
+        assertTrue("release must dismiss dialogs", release.contains("dismissActiveDialog()"))
+        assertFalse(
+            "window flag secure must not depend on per-window boolean",
+            window.contains("inlineUnlockSecureApplied"),
+        )
+    }
+
     /** I2：恢复保护 TTL 注入 provider，跟随自动锁定设置（max(60s, auto-lock TTL)）。 */
     @Test
     fun `restore protection ttl follows auto lock setting via provider`() {
@@ -487,6 +567,10 @@ class PhraseInlineUnlockWiringTest {
         assertTrue("UI must use confirm hint string", inlineUi.contains("R.string.phrase_password_confirm_hint"))
         assertTrue("UI must show verifying hint", inlineUi.contains("R.string.phrase_inline_verifying"))
         assertTrue("UI must use next label for first setup entry", inlineUi.contains("R.string.phrase_inline_next"))
+        assertTrue(
+            "SETUP submitting must keep set-and-unlock label instead of falling back to next",
+            inlineUi.contains("state.confirming || state.submitting"),
+        )
         assertTrue("UI must show mismatch failure", inlineUi.contains("PhraseInlineUnlockFailure.Mismatch"))
         assertTrue("UI must show timeout failure", inlineUi.contains("PhraseInlineUnlockFailure.Timeout"))
         assertTrue(

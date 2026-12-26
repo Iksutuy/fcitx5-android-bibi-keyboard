@@ -50,7 +50,8 @@ class PhraseAppBackgroundObserver(
      *
      * `PhraseUnlockActivity` 停止时不触发后台锁定：系统 BiometricPrompt/设备凭据界面可能使其短暂
      * 停止，且“去系统设置”流程会主动离开页面；此时必须保留 pending 解锁 handle 供认证/重试，
-     * 不能把会话清掉。若用户在解锁成功后直接按 Home，解锁会话仍受 60 秒 TTL 与超时 tick 约束。
+     * 不能把会话清掉。若用户在解锁成功后直接按 Home，解锁会话仍受会话 TTL（默认 60 秒，实际由
+     * 设置动态决定）与超时 tick 约束。
      *
      * @param activity 正在停止的 Activity。
      */

@@ -88,9 +88,10 @@ sealed interface PhraseInlineUnlockState {
      * @property failure 最近一次失败/校验错误；成功提交或继续输入后清除。
      * @property cooldownRemainingMs 冷却剩余毫秒；大于 0 时禁止输入与提交。
      * @property confirming SETUP_PASSWORD 模式是否处于“再次输入以确认”阶段；密码模式恒为 false。
-     * @property fingerprintAvailable 是否显示指纹次要入口（CONFIGURED_FINGERPRINT 与
-     *   FINGERPRINT_ONLY 为 true；CONFIGURED_PASSWORD_ONLY/SETUP_PASSWORD 为 false，但后者仍可经
-     *   “完整解锁页”出口使用系统验证）。
+     * @property fingerprintAvailable 是否显示指纹次要入口。默认值仅按 [mode] 推导（只有
+     *   FINGERPRINT_ONLY 为 true）；窗口必须按 `passwordFallbackState` 传入显式值，因此
+     *   `CONFIGURED_FINGERPRINT`（mode=PASSWORD）在运行时也为 true。`CONFIGURED_PASSWORD_ONLY` /
+     *   `SETUP_PASSWORD` 为 false，但仍可经“完整解锁页”出口使用系统验证。
      */
     data class Ready(
         override val groupId: Long,
@@ -167,7 +168,11 @@ object PhraseInlineUnlockPolicy {
         mode != PhraseInlineUnlockMode.FINGERPRINT_ONLY
 
     /**
-     * 该模式是否显示指纹次要按钮（仅作为现有透明 Activity 的入口，不参与密码路径）。
+     * 按模式默认推导是否显示指纹次要按钮（仅作为现有透明 Activity 的入口，不参与密码路径）。
+     *
+     * 仅 [PhraseInlineUnlockMode.FINGERPRINT_ONLY] 返回 true；`CONFIGURED_FINGERPRINT` 映射为
+     * [PhraseInlineUnlockMode.PASSWORD]，模式本身无法区分“密码 + 指纹包装”与“仅密码包装”，
+     * 生产窗口必须使用 [showsFingerprint] 的 fallback 重载传入真实可用性。
      *
      * @param mode 面板内解锁模式。
      * @return 仅“已有条目且无密码包装”返回 true。
@@ -426,8 +431,8 @@ class PhraseInlineUnlockController {
      * @param mode 交互模式。
      * @param failure 初始失败（如冷却中）；无则 null。
      * @param cooldownRemainingMs 初始冷却剩余毫秒。
-     * @param fingerprintAvailable 是否显示指纹次要入口；默认按 [mode] 推导（仅 FINGERPRINT_ONLY），
-     *   调用方依据 `passwordFallbackState` 传入（`CONFIGURED_FINGERPRINT` 也应为 true）。
+     * @param fingerprintAvailable 是否显示指纹次要入口；默认仅按 [mode] 推导（仅 FINGERPRINT_ONLY），
+     *   调用方必须依据 `passwordFallbackState` 传入（`CONFIGURED_FINGERPRINT` 也应为 true）。
      * @return true 表示已应用；token 过期或状态不匹配时返回 false 且不改变状态。
      */
     fun ready(

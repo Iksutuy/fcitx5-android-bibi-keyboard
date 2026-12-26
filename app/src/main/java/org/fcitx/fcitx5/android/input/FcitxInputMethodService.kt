@@ -292,7 +292,26 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         prefs.advanced.ignoreSystemWindowInsets,
     )
 
+    /**
+     * 清理面板内解锁在 IME 视图/服务生命周期边界的进程级状态。
+     *
+     * 由 `InputView.onDetachedFromWindow`、[replaceInputView]、[onDestroy] 以及新 `PhraseWindow`
+     * 挂载时调用；不依赖旧 `PhraseWindow.onDetached`（InputView 卸载/替换/配置/主题变化不会触发它）。
+     * - 无条件清空物理按键桥并调用当前窗口注册的释放回调（取消解锁协程、清零密码缓冲并锁组）；
+     * - 无条件清除 IME 窗口 `FLAG_SECURE`，不依赖某个窗口实例自己的布尔标记。
+     *
+     * @param sourceInputView 调用方 InputView；仅当它仍是当前 [inputView] 时执行，避免迟到的旧视图
+     *   `onDetachedFromWindow` 清掉新视图刚注册的桥/状态。null 表示强制清理（替换/销毁/新窗口挂载）。
+     */
+    internal fun cleanupPhraseInlineUnlockForViewLifecycle(sourceInputView: InputView? = null) {
+        if (sourceInputView != null && inputView !== sourceInputView) return
+        PhraseInlineUnlockHardwareInput.releaseActive()
+        window.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
+
     private fun replaceInputView(theme: Theme): InputView {
+        // 替换视图前无条件清理旧 InputView 可能遗留的按键桥、内联解锁状态与 FLAG_SECURE。
+        cleanupPhraseInlineUnlockForViewLifecycle()
         val newInputView = InputView(this, fcitx, theme)
         setInputView(newInputView)
         inputDeviceMgr.setInputView(newInputView)
@@ -1499,6 +1518,9 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     override fun onDestroy() {
+        // InputView/Service 销毁路径不保证经过 PhraseWindow.onDetached：先无条件清理按键桥、
+        // 内联解锁状态与 IME 窗口 FLAG_SECURE。
+        cleanupPhraseInlineUnlockForViewLifecycle()
         // IME 服务销毁：无条件清空会话/待填充/恢复状态，并反注册本服务的生命周期钩子。
         phraseSessionController.onServiceDestroyed()
         unregisterPhraseSessionHooks()

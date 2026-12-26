@@ -443,7 +443,9 @@ class PhraseInlineUnlockUi(
                 if (passwordMode) {
                     keyboard.setConfirmLabel(
                         when {
-                            state.mode == PhraseInlineUnlockMode.SETUP_PASSWORD && state.confirming ->
+                            // SETUP 进入第二轮或已提交校验时保持“设置并解锁”，避免提交中退回“下一步”。
+                            state.mode == PhraseInlineUnlockMode.SETUP_PASSWORD &&
+                                (state.confirming || state.submitting) ->
                                 R.string.phrase_password_set_and_unlock
 
                             state.mode == PhraseInlineUnlockMode.SETUP_PASSWORD ->

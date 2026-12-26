@@ -141,9 +141,6 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
     /** 面板内解锁无操作超时清理协程。 */
     private var inlineIdleTimeoutJob: Job? = null
 
-    /** 是否已为当前 IME 窗口设置 FLAG_SECURE（仅在面板内解锁激活期间保持）。 */
-    private var inlineUnlockSecureApplied: Boolean = false
-
     private var repository: PhraseRepository? = null
     private var vaultManager: PhraseVaultManager? = null
 
@@ -189,11 +186,19 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
      * 每次挂载使用新的窗口实例；旧窗口的 [onDetached] 已取消其协程，不会与本窗口并发渲染。
      */
     override fun onAttached() {
+        // 新窗口挂载前无条件清理可能遗留的物理键盘桥、旧窗口解锁状态与 IME 窗口 FLAG_SECURE，
+        // 不依赖旧窗口 onDetached（InputView 卸载/替换/配置/主题变化不会调用它）。
+        service.cleanupPhraseInlineUnlockForViewLifecycle()
         adapter.submitEntries(emptyList())
         // 会话控制器锁定事件：同步清空适配器/条目/对话框明文，不在这里调用 lockAll。
         sessionController.addLockListener(this) { onSessionLocked() }
-        // 物理键盘路由：内联解锁激活时由 IME 服务拦截并消费所有硬件按键，绝不转发给宿主应用。
-        PhraseInlineUnlockHardwareInput.register(this) { event -> handleInlineHardwareKey(event) }
+        // 物理键盘路由：内联解锁激活时由 IME 服务拦截并消费所有硬件按键，绝不转发给宿主应用；
+        // 注册生命周期释放回调，供 InputView/Service 清理不经过 onDetached 的路径。
+        PhraseInlineUnlockHardwareInput.register(
+            owner = this,
+            handler = { event -> handleInlineHardwareKey(event) },
+            onRelease = { releaseFromInputViewLifecycle() },
+        )
         // Activity 返回后的恢复请求：只含分组 id/来源，选中对应分组并刷新；无请求时沿用进程内选中组。
         val restore = PhraseUiController.consumeRestore()
         val restoredGroupId = restore?.groupId
@@ -305,6 +310,35 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         }
         snackbarInstance?.dismiss()
         snackbarInstance = null
+    }
+
+    /**
+     * 由 IME/InputView 生命周期清理调用（[onDetached] 不会在 InputView 卸载/替换、配置/主题变化、
+     * Service 销毁时被调用）：注销锁监听、取消全部协程、清空解锁状态与密码缓冲（锁定正在解锁的
+     * 分组以丢弃在途尝试）、关闭对话框并清空内存明文引用。不执行面板关闭的 vault 锁定策略，
+     * 该策略仍由正常窗口切换的 [onDetached] 与 SessionController 生命周期负责。
+     */
+    private fun releaseFromInputViewLifecycle() {
+        service.phraseSessionController.removeLockListener(this)
+        abandonInlineUnlock(lockGroup = true)
+        groupsJob?.cancel()
+        groupsJob = null
+        entriesJob?.cancel()
+        entriesJob = null
+        lockWatchJob?.cancel()
+        lockWatchJob = null
+        selectionJob?.cancel()
+        selectionJob = null
+        groups = emptyList()
+        selectedGroupId = null
+        loadedGroupId = null
+        entries = emptyList()
+        vaultLocked = false
+        panelError = null
+        dismissActiveDialog()
+        snackbarInstance?.dismiss()
+        snackbarInstance = null
+        adapter.submitEntries(emptyList())
     }
 
     /**
@@ -1094,7 +1128,7 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
      * “完整解锁页”次要出口：为已有非 ASCII 密码/需要系统完整解锁的用户提供明确路径。
      *
      * 点击后清零缓冲、退出面板内状态机并启动既有透明 `PhraseUnlockActivity`（完整页支持系统
-     * 键盘输入任意允许字符与生物识别）；键盘/密码提交流程本身仍不启动 Activity。
+     * 键盘输入非 ASCII 等密码策略允许字符与生物识别）；键盘/密码提交流程本身仍不启动 Activity。
      */
     private fun onInlineFullUnlockRequested() {
         val groupId = inlineUnlock.state().groupId ?: return
@@ -1106,9 +1140,11 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
     /**
      * 物理键盘按键处理（由 `FcitxInputMethodService` 在 `onKeyDown/onKeyUp` 最前面派发）。
      *
-     * 内联解锁激活时消费所有按键并返回 true，绝不转发给宿主应用/InputConnection；仅在
-     * ACTION_DOWN 且密码输入可用时把可打印非空白 ASCII、退格、Enter 路由到状态机，其余按键
-     * （修饰键/空白/非 ASCII/抬起/仅指纹或 Opening/Failed 状态）只消费不产生动作。
+     * 内联解锁激活时消费所有按键并返回 true，绝不转发给宿主应用/InputConnection；仅在首次
+     * ACTION_DOWN（`repeatCount == 0`）且密码输入可用时把可打印非空白 ASCII、退格、Enter 路由到
+     * 状态机，其余按键（修饰键/空白/非 ASCII/仅指纹或 Opening/Failed 状态）只消费不产生动作。
+     * 长按 repeat 与迟到 key-up 由 [PhraseInlineUnlockHardwareInput] 的已消费 keyCode 跟踪直接
+     * 消费，不会再次进入本方法，也不会重复输入/重复提交或转发给宿主应用。
      *
      * @param event 物理按键事件。
      * @return true 表示事件已由解锁页消费；false 表示未激活，交回原引擎路径。
@@ -1116,7 +1152,7 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
     private fun handleInlineHardwareKey(event: KeyEvent): Boolean {
         val state = inlineUnlock.state()
         if (state == PhraseInlineUnlockState.Idle) return false
-        if (event.action == KeyEvent.ACTION_DOWN) {
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
             val ready = state as? PhraseInlineUnlockState.Ready
             val action = PhraseInlineUnlockHardwareInputPolicy.resolve(
                 isActionDown = true,
@@ -1196,24 +1232,21 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
     }
 
     /**
-     * 内联解锁激活期间为 IME 窗口设置 `FLAG_SECURE`，退出/卸载时清除，降低系统截屏/录屏
+     * 内联解锁激活期间为 IME 窗口设置 `FLAG_SECURE`，退出/卸载时无条件清除，降低系统截屏/录屏
      * 捕获解锁页（掩码/错误提示/键盘）的风险。仅影响 Fcitx IME 窗口自身，不改变其他窗口策略；
      * 进程内内存残余/系统级截屏属平台限制。
+     *
+     * 不依赖窗口内布尔标记：Service 级清理与 InputView 卸载/替换也会无条件清除 FLAG_SECURE，
+     * 避免旧窗口的标记状态导致新窗口无法清除遗留 flag。
      *
      * @param active true 表示内联解锁处于 Opening/Ready/Failed；false 表示 Idle/已卸载。
      */
     private fun updateInlineUnlockWindowSecurity(active: Boolean) {
-        val window = service.window?.window
+        val window = service.window?.window ?: return
         if (active) {
-            if (window != null && !inlineUnlockSecureApplied) {
-                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                inlineUnlockSecureApplied = true
-            }
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         } else {
-            if (window != null && inlineUnlockSecureApplied) {
-                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            }
-            inlineUnlockSecureApplied = false
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
     }
 

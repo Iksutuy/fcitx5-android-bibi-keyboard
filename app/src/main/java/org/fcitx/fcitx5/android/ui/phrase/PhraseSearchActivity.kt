@@ -47,7 +47,8 @@ import org.fcitx.fcitx5.android.input.phrase.summarizePhraseContent
  *   [PhraseSearchPolicy.filterEntries]，绝不把密文交给 LIKE；
  * - 锁定加密组：不产生搜索目标，展示锁定提示并提供真实解锁按钮（`PhraseUnlockActivity`）；
  * - 从管理页进入时可搜索所有未锁定分组（锁定加密组被排除并在范围提示中注明）；从面板进入只搜当前分组；
- * - 已解密结果受 60s 会话 TTL 保护：页面可见期间轮询 `sweepExpired`/`isUnlocked`，会话过期或
+ * - 已解密结果受会话 TTL 保护（默认 60 秒，实际由设置动态决定）：页面可见期间轮询
+ *   `sweepExpired`/`isUnlocked`，会话过期或
  *   锁定时立即清空结果与子视图文本并显示锁定提示；`onStop` 清空查询词/结果。
  *
  * 结果点击：只把 `entryId`/`groupId` 写入 [PhraseUiController]（并登记待恢复分组），不把标题、
