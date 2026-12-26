@@ -126,3 +126,6 @@ __pycache__/
 
 # Local SDD/task artifacts
 .superpowers/
+
+# Local task artifacts (not committed)
+docs/local/

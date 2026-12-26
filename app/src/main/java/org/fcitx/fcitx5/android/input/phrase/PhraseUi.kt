@@ -55,6 +55,9 @@ class PhraseUi(override val ctx: Context, private val theme: Theme) : Ui {
         /** 主体切换器中错误页下标。 */
         private const val PAGE_ERROR = 3
 
+        /** 主体切换器中面板内解锁页下标。 */
+        private const val PAGE_UNLOCK = 4
+
         /** 标题栏扩展工具按钮边长（dp）；与剪贴板删除按钮保持一致。 */
         private const val EXTENSION_BUTTON_SIZE_DP = 40
     }
@@ -136,12 +139,16 @@ class PhraseUi(override val ctx: Context, private val theme: Theme) : Ui {
     /** 加载/解密错误说明视图。 */
     private val errorUi = PhraseInstructionUi.Error(ctx, theme)
 
-    /** 列表/空/锁定/错误四态切换器。 */
+    /** 面板内解锁页（安全键盘、掩码、错误、取消与指纹次要按钮）。 */
+    val unlockUi = PhraseInlineUnlockUi(ctx, theme)
+
+    /** 列表/空/锁定/错误/面板内解锁五页切换器。 */
     private val stateAnimator = view(::ViewAnimator) {
         add(entryList, lParams(matchParent, matchParent))
         add(emptyUi.root, lParams(matchParent, matchParent))
         add(lockedUi.root, lParams(matchParent, matchParent))
         add(errorUi.root, lParams(matchParent, matchParent))
+        add(unlockUi.root, lParams(matchParent, matchParent))
     }
 
     private val keyBorder by ThemeManager.prefs.keyBorder
@@ -153,6 +160,20 @@ class PhraseUi(override val ctx: Context, private val theme: Theme) : Ui {
         }
         add(groupTabs.root, lParams(matchParent, wrapContent))
         add(stateAnimator, lParams(matchParent, matchParent))
+    }
+
+    /**
+     * 显示面板内解锁页并渲染状态机快照。
+     *
+     * 解锁期间不再显示列表/锁定页，避免锁定页“解锁”按钮与键盘同时出现；退出解锁（取消/成功/
+     * 会话锁定）后由 [showState] 切回常规面板状态。
+     *
+     * @param state 面板内解锁状态（非 Idle）。
+     * @param groupName 目标加密分组名称。
+     */
+    fun showInlineUnlock(state: PhraseInlineUnlockState, groupName: String) {
+        unlockUi.render(state, groupName)
+        stateAnimator.displayedChild = PAGE_UNLOCK
     }
 
     /**

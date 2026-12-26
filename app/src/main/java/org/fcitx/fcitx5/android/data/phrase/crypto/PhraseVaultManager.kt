@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.data.phrase.PhraseEntry
 import org.fcitx.fcitx5.android.data.phrase.PhraseError
 import org.fcitx.fcitx5.android.data.phrase.PhraseException
@@ -290,7 +291,8 @@ enum class PhrasePasswordFallbackState {
  * 常用语本地加密分组的唯一入口（进程级单例）。
  *
  * 封装 [PhraseRepository]（只存密文/元数据）、[PhraseKeyProvider]（Keystore KEK 包装 DEK）、
- * [PhraseCrypto]（AES-256-GCM 条目加解密）与 [PhraseVault]（60 秒内存会话）。Activity、IME、
+ * [PhraseCrypto]（AES-256-GCM 条目加解密）与 [PhraseVault]（内存会话，TTL 由设置动态决定，
+ * 默认 60 秒）。Activity、IME、
  * 面板必须共用 [getInstance] 返回的同一实例，禁止各自 new Cipher 或缓存 DEK/明文。
  *
  * 首次初始化流程：`prepareUnlock` 检测无 wrappedDek → 检查是否有异常遗留条目（有则
@@ -821,14 +823,14 @@ class PhraseVaultManager(
         ByteArray(PhraseLimits.PASSWORD_SALT_SIZE_BYTES).also { secureRandom.nextBytes(it) }
 
     /**
-     * 查询指定加密分组剩余会话 TTL（统一 60 秒超时感知入口）。
+     * 查询指定加密分组剩余会话 TTL（统一超时感知入口，TTL 跟随设置动态变化）。
      *
      * 只读、不续期；0 表示未解锁或已过期。Task 3/5 控制器可据此在每次渲染/定时检查时判断是否
      * 需要清空 adapter、输入框等界面明文并调用 [lock]/[lockAll]；manager 本身不保存明文，DEK 在
      * 查询到 0 时由 [PhraseVault] 移除。会话活动时间只在解锁成功或调用 [touch] 时更新。
      *
      * @param groupId 加密分组 id。
-     * @return 剩余毫秒，范围 `[0, PhraseVaultPolicy.SESSION_TIMEOUT_MS]`；0 表示锁定/过期。
+     * @return 剩余毫秒，范围 `[0, 当前生效 TTL]`（由设置动态决定，默认 60 秒）；0 表示锁定/过期。
      */
     fun remainingTtlMs(groupId: Long): Long = vault.remainingTtlMs(groupId)
 
@@ -836,7 +838,8 @@ class PhraseVaultManager(
      * 清理已过期的解锁会话与 pending 解锁上下文。
      *
      * 可在任意线程调用；幂等、不影响未过期会话。用于 Task 3/5 在面板恢复/定时检查时统一清理
-     * 60 秒超时状态：过期 DEK 与 pending handle 会被移除，之后 `isUnlocked`/`remainingTtlMs` 返回
+     * 超时状态（TTL 来自设置，默认 60 秒）：过期 DEK 与 pending handle 会被移除，之后
+     * `isUnlocked`/`remainingTtlMs` 返回
      * 锁定态。调用方观察到超时后仍必须清空界面明文（manager 不持有明文，`entries` 只在下次发射时
      * 检查会话；不会主动重发）。
      */
@@ -1010,7 +1013,8 @@ class PhraseVaultManager(
      *
      * 注意：加密组锁定期间本 Flow 不会自行感知后续解锁/锁定/超时事件（不会重新发射），控制器必须
      * 在解锁/锁定后重新收集或清空适配器，并在用户交互时调用 [touch] 续期；用 [remainingTtlMs] 或
-     * [sweepExpired] 统一感知 60 秒超时，超时/锁定时清空 adapter、输入框等界面明文。绝不返回密文
+     * [sweepExpired] 统一感知 TTL 超时（默认 60 秒，可随设置变化），超时/锁定时清空 adapter、
+     * 输入框等界面明文。绝不返回密文
      * 字段。
      *
      * @param groupId 分组 id。
@@ -1621,8 +1625,9 @@ class PhraseVaultManager(
          * 获取进程级唯一 [PhraseVaultManager]。
          *
          * 首次调用时惰性创建：仓库通过 `PhraseRepositories.getInstance` 打开 `phrasedb`，密钥提供者
-         * 使用 [AndroidPhraseKeyProvider]，加解密使用 [AesGcmPhraseCrypto]，会话使用 60 秒
-         * [PhraseVault]。不得在 `Application.onCreate`/direct-boot 中提前调用；Activity、IME、
+         * 使用 [AndroidPhraseKeyProvider]，加解密使用 [AesGcmPhraseCrypto]，会话使用
+         * [PhraseVault]（TTL 动态读取设置中的“解锁后自动锁定”，默认 60 秒）。不得在
+         * `Application.onCreate`/direct-boot 中提前调用；Activity、IME、
          * 面板共用该实例。
          *
          * @param context 任意 Context；内部使用 applicationContext。
@@ -1634,7 +1639,14 @@ class PhraseVaultManager(
                 repository = PhraseRepositories.getInstance(appContext),
                 keyProvider = AndroidPhraseKeyProvider(appContext),
                 crypto = AesGcmPhraseCrypto(),
-                vault = PhraseVault(clock = SystemClock::elapsedRealtime),
+                vault = PhraseVault(
+                    clock = SystemClock::elapsedRealtime,
+                    // 动态读取设置页“解锁后自动锁定”：设置在 IME 同进程内即时生效，
+                    // 当前会话按 lastActivity 重新计算，新会话直接采用新 TTL。
+                    timeoutMsProvider = {
+                        AppPrefs.getInstance().phrase.autoLockTimeout.getValue().timeoutMs
+                    },
+                ),
                 clock = SystemClock::elapsedRealtime,
             )
         }

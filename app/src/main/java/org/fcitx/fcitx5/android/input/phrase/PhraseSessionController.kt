@@ -424,15 +424,25 @@ class PhraseSessionController(
      * 面板正常关闭：无内部 Activity 流程/有效恢复保护时锁定并清理。
      *
      * 内部流程进行中调用会被忽略，避免旧窗口 detach 误锁（Task 4 `PhraseWindow.onDetached` 也会
-     * 先做同样的守卫）。`PhraseWindow.onDetached` 已调用 `PhraseVaultManager.cancelUnlock()`/
-     * `lockAll()` 时传 `vaultLocked = true`，避免重复调用 `vault.lockAll()`；`lockAll` 本身幂等，
-     * 状态/监听器清理仍执行一次。
+     * 先做同样的守卫）。`lockVault = true` 时，`PhraseWindow.onDetached` 已调用
+     * `PhraseVaultManager.cancelUnlock()`/`lockAll()` 会传 `vaultLocked = true`，避免重复调用
+     * `vault.lockAll()`；`lockAll` 本身幂等，状态/监听器清理仍执行一次。
+     *
+     * 当设置页关闭“关闭常用语面板后立即锁定”时，[lockVault] 为 false：只清理进程内 UI 状态
+     * （待填充请求、选中/恢复请求、Monica 待交接秘密）并通知监听器清空界面明文，不丢弃已解锁
+     * 的 vault 会话；会话仍由“解锁后自动锁定”TTL、锁屏、切应用、后台、服务销毁强制锁定。
+     * [trackedEncryptedGroups] 保留，确保关闭面板后 TTL 到期时 `onTimeoutTick` 仍能触发锁定。
      *
      * @param vaultLocked 调用方是否已锁定 vault；true 时不再重复调用 `vault.lockAll()`。
+     * @param lockVault 是否在面板关闭时立即丢弃 vault 会话（默认 true，安全默认）。
      */
-    fun onPanelClosed(vaultLocked: Boolean = false) {
+    fun onPanelClosed(vaultLocked: Boolean = false, lockVault: Boolean = true) {
         if (isInternalFlowProtected()) return
-        lockInternal(PhraseLockReason.PANEL_CLOSED, vaultLocked)
+        if (lockVault) {
+            lockInternal(PhraseLockReason.PANEL_CLOSED, vaultLocked)
+        } else {
+            lockUiStateOnly(PhraseLockReason.PANEL_CLOSED)
+        }
     }
 
     /**
@@ -585,6 +595,30 @@ class PhraseSessionController(
         pendingHostTarget = null
         pendingHostCapturedAtMs = 0L
         pendingHostTargetReturned = false
+    }
+
+    /**
+     * 面板关闭但保留 vault 会话时的轻量清理路径（“关闭常用语面板后立即锁定”关闭）。
+     *
+     * 只清空待填充请求、选择/恢复请求、外部待交接秘密并通知监听器清空界面明文；不调用
+     * `vault.lockAll()`，也不清空 [trackedEncryptedGroups]，使 TTL 到期时 `onTimeoutTick` 仍能
+     * 触发 [lockInternal]。不持有 [stateLock] 调用外部依赖。
+     *
+     * @param reason 通知监听器的锁定/清理原因（固定为 PANEL_CLOSED）。
+     */
+    private fun lockUiStateOnly(reason: PhraseLockReason) {
+        pendingFill.clear()
+        synchronized(stateLock) {
+            // 与 lockInternal 对齐：外部 Monica 授权期间保留原宿主目标，其余情况清理待恢复目标。
+            if (!shouldPreserveRestoreTarget()) {
+                clearRestoreTargetLocked()
+            }
+        }
+        uiState.clearSelection()
+        uiState.clearRestore()
+        onSecretsInvalidated(reason)
+        val listeners = synchronized(stateLock) { lockListeners.values.toList() }
+        listeners.forEach { it(reason) }
     }
 
     /**

@@ -29,6 +29,7 @@ import org.fcitx.fcitx5.android.ui.main.settings.behavior.AdvancedSettingsFragme
 import org.fcitx.fcitx5.android.ui.main.settings.behavior.CandidatesSettingsFragment
 import org.fcitx.fcitx5.android.ui.main.settings.behavior.ClipboardSettingsFragment
 import org.fcitx.fcitx5.android.ui.main.settings.behavior.KeyboardSettingsFragment
+import org.fcitx.fcitx5.android.ui.main.settings.behavior.PhraseUnlockSettingsFragment
 import org.fcitx.fcitx5.android.ui.main.settings.behavior.SymbolSettingsFragment
 import org.fcitx.fcitx5.android.ui.main.settings.global.GlobalConfigFragment
 import org.fcitx.fcitx5.android.ui.main.settings.im.InputMethodConfigFragment
@@ -85,6 +86,9 @@ sealed class SettingsRoute : Parcelable {
 
     @Serializable
     data object MonicaBridge : SettingsRoute()
+
+    @Serializable
+    data object PhraseUnlock : SettingsRoute()
 
     @Serializable
     data object Advanced : SettingsRoute()
@@ -227,6 +231,9 @@ sealed class SettingsRoute : Parcelable {
             }
             fragment<MonicaBridgeSettingsFragment, MonicaBridge> {
                 label = ctx.getString(R.string.monica_bridge_settings_title)
+            }
+            fragment<PhraseUnlockSettingsFragment, PhraseUnlock> {
+                label = ctx.getString(R.string.phrase_unlock_settings_title)
             }
             fragment<AdvancedSettingsFragment, Advanced> {
                 label = ctx.getString(R.string.advanced)

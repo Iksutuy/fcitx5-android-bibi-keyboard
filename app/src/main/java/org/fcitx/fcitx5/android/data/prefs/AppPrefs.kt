@@ -12,6 +12,8 @@ import androidx.core.content.edit
 import androidx.preference.PreferenceManager
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.InputFeedbacks.InputFeedbackMode
+import org.fcitx.fcitx5.android.data.phrase.PhraseAutoLockTimeout
+import org.fcitx.fcitx5.android.data.phrase.PhraseUnlockPrefsKeys
 import org.fcitx.fcitx5.android.input.candidates.expanded.ExpandedCandidateStyle
 import org.fcitx.fcitx5.android.input.candidates.floating.FloatingCandidatesMode
 import org.fcitx.fcitx5.android.input.candidates.floating.FloatingCandidatesOrientation
@@ -402,6 +404,29 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
         )
     }
 
+    /**
+     * 常用语解锁设置：自动锁定时间与面板关闭立即锁定。
+     *
+     * 只保存非敏感配置；备用密码/DEK 等秘密不写入 SharedPreferences。值由 IME 同进程通过
+     * `PhraseVaultManager` / `PhraseWindow` 动态读取，改动即时影响当前会话 TTL 与下次面板关闭。
+     */
+    inner class Phrase : ManagedPreferenceCategory(R.string.phrase_unlock_settings_title, sharedPreferences) {
+        /** 解锁后自动锁定时间，默认 1 分钟。 */
+        val autoLockTimeout = enumList(
+            R.string.phrase_auto_lock_timeout_title,
+            PhraseUnlockPrefsKeys.AUTO_LOCK_TIMEOUT,
+            PhraseAutoLockTimeout.DEFAULT,
+        )
+
+        /** 关闭常用语面板后是否立即锁定加密会话，默认开启。 */
+        val lockOnPanelClose = switch(
+            R.string.phrase_lock_on_panel_close_title,
+            PhraseUnlockPrefsKeys.LOCK_ON_PANEL_CLOSE,
+            true,
+            R.string.phrase_lock_on_panel_close_summary,
+        )
+    }
+
     private val providers = mutableListOf<ManagedPreferenceProvider>()
 
     fun <T : ManagedPreferenceProvider> registerProvider(
@@ -421,6 +446,7 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
     val candidates = Candidates().register()
     val clipboard = Clipboard().register()
     val symbols = Symbols().register()
+    val phrase = Phrase().register()
     val advanced = Advanced().register()
 
     @Keep
@@ -449,7 +475,8 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
             listOf(
                 keyboard,
                 candidates,
-                clipboard
+                clipboard,
+                phrase
             ).forEach { category ->
                 category.managedPreferences.forEach {
                     it.value.putValueTo(this@edit)
