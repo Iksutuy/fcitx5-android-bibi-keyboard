@@ -608,19 +608,18 @@ class PhraseInlineUnlockUi(
             when (failure.error) {
                 PhrasePasswordError.TOO_SHORT -> R.string.phrase_unlock_error_password_too_short
                 PhrasePasswordError.TOO_LONG -> R.string.phrase_unlock_error_password_too_long
-                PhrasePasswordError.WHITESPACE ->
+                PhrasePasswordError.CONTAINS_WHITESPACE ->
                     R.string.phrase_unlock_error_password_contains_whitespace
-
                 PhrasePasswordError.INVALID_CHARACTER ->
                     R.string.phrase_unlock_error_password_invalid_character
             }
         )
 
-        is PhraseInlineUnlockFailure.WrongPassword ->
+        PhraseInlineUnlockFailure.WrongPassword ->
             ctx.getString(R.string.phrase_unlock_error_wrong_password)
 
-        is PhraseInlineUnlockFailure.NotConfigured ->
-            ctx.getString(R.string.phrase_unlock_error_password_not_configured)
+        is PhraseInlineUnlockFailure.WrongPasswordRemaining ->
+            ctx.getString(R.string.phrase_password_wrong_attempts, failure.remainingAttempts)
 
         is PhraseInlineUnlockFailure.Cooldown -> ctx.getString(
             R.string.phrase_password_cooldown,

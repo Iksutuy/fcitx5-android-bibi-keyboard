@@ -664,6 +664,20 @@ class PhraseInlineUnlockWiringTest {
         assertTrue("UI must show mismatch failure", inlineUi.contains("PhraseInlineUnlockFailure.Mismatch"))
         assertTrue("UI must show timeout failure", inlineUi.contains("PhraseInlineUnlockFailure.Timeout"))
         assertTrue(
+            "UI must render remaining-attempt failures",
+            inlineUi.contains("PhraseInlineUnlockFailure.WrongPasswordRemaining") &&
+                inlineUi.contains("R.string.phrase_password_wrong_attempts"),
+        )
+        assertTrue(
+            "UI must use the current CONTAINS_WHITESPACE enum value",
+            inlineUi.contains("PhrasePasswordError.CONTAINS_WHITESPACE"),
+        )
+        assertFalse(
+            "UI must not reference removed error/state names",
+            inlineUi.contains("PhrasePasswordError.WHITESPACE") ||
+                inlineUi.contains("PhraseInlineUnlockFailure.NotConfigured"),
+        )
+        assertTrue(
             "UI must show fingerprint from Ready state",
             inlineUi.contains("showFingerprint(state.fingerprintAvailable)"),
         )
