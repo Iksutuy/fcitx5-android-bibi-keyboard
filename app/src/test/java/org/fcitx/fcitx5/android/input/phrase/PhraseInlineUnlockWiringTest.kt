@@ -88,6 +88,8 @@ class PhraseInlineUnlockWiringTest {
         "app/src/main/java/org/fcitx/fcitx5/android/data/phrase/crypto/PhraseVaultPolicy.kt"
     private val vaultManagerPath =
         "app/src/main/java/org/fcitx/fcitx5/android/data/phrase/crypto/PhraseVaultManager.kt"
+    private val passwordLengthStorePath =
+        "app/src/main/java/org/fcitx/fcitx5/android/data/phrase/crypto/PhrasePasswordLengthStore.kt"
     private val sessionControllerPath =
         "app/src/main/java/org/fcitx/fcitx5/android/input/phrase/PhraseSessionController.kt"
 
@@ -95,6 +97,7 @@ class PhraseInlineUnlockWiringTest {
     private val featureMainFiles = listOf(
         controllerPath,
         inlineUiPath,
+        passwordLengthStorePath,
         keyboardPath,
         keyboardLayoutPath,
         keyboardMetricsPath,
@@ -134,6 +137,9 @@ class PhraseInlineUnlockWiringTest {
         "phrase_inline_mask_ellipsis",
         "phrase_inline_verifying",
         "phrase_inline_next",
+        "phrase_inline_password_auto_hint",
+        "phrase_inline_password_manual_hint",
+        "phrase_inline_setup_confirm_hint",
         "phrase_inline_unlock_timeout",
         "phrase_inline_key_letters",
         "phrase_inline_key_digits",
@@ -657,7 +663,7 @@ class PhraseInlineUnlockWiringTest {
     fun `inline unlock ui handles setup confirmation fingerprint mask and verifying hints`() {
         val inlineUi = repoText(inlineUiPath)
         assertTrue("UI must render confirming hint", inlineUi.contains("state.confirming"))
-        assertTrue("UI must use confirm hint string", inlineUi.contains("R.string.phrase_password_confirm_hint"))
+        assertTrue("UI must use confirm hint string", inlineUi.contains("R.string.phrase_inline_setup_confirm_hint"))
         assertTrue("UI must show verifying hint", inlineUi.contains("R.string.phrase_inline_verifying"))
         assertTrue("UI must use next label for first setup entry", inlineUi.contains("R.string.phrase_inline_next"))
         assertTrue(
@@ -819,5 +825,77 @@ class PhraseInlineUnlockWiringTest {
             assertFalse("$path must not log", text.contains("Log.d("))
             assertFalse("$path must not log", text.contains("Log.v("))
         }
+    }
+
+    /** 已知长度自动提交：屏幕键盘与物理键盘共用字符入口、长度元数据不落 Room/不存密码、UI 提示齐全。 */
+    @Test
+    fun `known password length auto submit is wired through panel input and metadata store`() {
+        val window = repoText(windowPath)
+        val opening = blockBetween(window, "private fun openInlineUnlock", "private fun onInlineCharacter")
+        assertTrue(
+            "inline unlock must read known password length metadata with fallback state",
+            opening.contains("manager.passwordFallbackState(groupId) to manager.passwordLengthHint(groupId)"),
+        )
+        assertTrue(
+            "inline unlock must pass length hint into state machine",
+            opening.contains("expectedPasswordLength = passwordLengthHint"),
+        )
+        assertFalse("password length read must not start activity", opening.contains("startActivity"))
+
+        val character = blockBetween(window, "private fun onInlineCharacter", "private fun onInlineBackspace")
+        assertTrue("character input must check auto submit", character.contains("inlineUnlock.autoSubmitIfLengthReached()"))
+        assertTrue("auto submit must use the existing submit path", character.contains("submitInlineUnlock(autoSubmit)"))
+        assertFalse("auto submit must not bypass the state machine", character.contains("unlockWithPassword("))
+
+        // 屏幕安全键盘与物理键盘都进入 onInlineCharacter，保证两条输入路径行为一致。
+        assertTrue(
+            "on-screen keyboard must route chars into onInlineCharacter",
+            window.contains("onCharacter = { char -> onInlineCharacter(char) }"),
+        )
+        val handler = blockBetween(window, "private fun handleInlineHardwareKey", "private fun startInlineCooldownWatcher")
+        assertTrue(
+            "physical keyboard must route chars into onInlineCharacter",
+            handler.contains("PhraseInlineHardwareAction.Input -> onInlineCharacter(action.char)"),
+        )
+        assertTrue(
+            "manual unlock entry must call state machine submit",
+            window.contains("submitInlineUnlock(inlineUnlock.submit())"),
+        )
+
+        val controller = repoText(controllerPath)
+        assertTrue(controller.contains("fun autoSubmitIfLengthReached()"))
+        assertTrue(controller.contains("fun autoSubmitLengthFor("))
+        assertTrue(controller.contains("val autoSubmitArmed: Boolean"))
+        assertTrue("controller must accept known length metadata", controller.contains("expectedPasswordLength: Int? = null"))
+        assertTrue("auto submit must reuse submit()", controller.contains("return submit()"))
+
+        val inlineUi = repoText(inlineUiPath)
+        assertTrue("UI must differentiate auto/manual password hints", inlineUi.contains("state.autoSubmitArmed"))
+        assertTrue(inlineUi.contains("R.string.phrase_inline_password_auto_hint"))
+        assertTrue(inlineUi.contains("R.string.phrase_inline_password_manual_hint"))
+        assertTrue(inlineUi.contains("R.string.phrase_inline_setup_confirm_hint"))
+        assertTrue("UI must keep submitting state visible", inlineUi.contains("R.string.phrase_inline_verifying"))
+        assertTrue("UI must keep the manual unlock label", inlineUi.contains("R.string.phrase_unlock"))
+
+        val vaultManager = repoText(vaultManagerPath)
+        assertTrue(vaultManager.contains("fun passwordLengthHint(groupId: Long): Int?"))
+        assertTrue(vaultManager.contains("recordPasswordLengthBestEffort(groupId, password.size)"))
+        assertTrue(vaultManager.contains("passwordLengthStore.record(groupId, length)"))
+        assertTrue(vaultManager.contains("passwordLengthStore.clear(groupId)"))
+        assertTrue(
+            "production manager must use the dedicated SharedPreferences metadata store",
+            vaultManager.contains("SharedPreferencesPhrasePasswordLengthStore(") &&
+                vaultManager.contains("SharedPreferencesPhrasePasswordLengthStore.PREFS_NAME"),
+        )
+        assertTrue(vaultManager.contains("passwordLengthStore: PhrasePasswordLengthStore = PhrasePasswordLengthStore.None"))
+
+        val store = repoText(passwordLengthStorePath)
+        assertTrue("metadata store must use independent SharedPreferences file", store.contains("phrase_unlock_metadata"))
+        assertTrue("metadata store must validate 4-64 range", store.contains("fun sanitize(length: Int?): Int?"))
+        assertTrue(
+            "metadata store must read Int and ignore tampered types",
+            store.contains("preferences.all[keyOf(groupId)] as? Int"),
+        )
+        assertFalse("metadata store must not persist passwords", store.contains("putString("))
     }
 }

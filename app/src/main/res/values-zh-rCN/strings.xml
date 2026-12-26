@@ -548,6 +548,9 @@
     <string name="phrase_inline_mask_ellipsis">…</string>
     <string name="phrase_inline_verifying">正在验证…</string>
     <string name="phrase_inline_next">下一步</string>
+    <string name="phrase_inline_password_auto_hint">请输入备用密码；输入完整密码后将自动解锁，也可点按“解锁”。</string>
+    <string name="phrase_inline_password_manual_hint">请输入备用密码后点按“解锁”；首次成功解锁后，下次输入完整密码将自动解锁。</string>
+    <string name="phrase_inline_setup_confirm_hint">再次输入备用密码；两次一致将自动解锁。</string>
     <string name="phrase_inline_unlock_timeout">检查解锁方式超时，请重试或使用完整解锁页。</string>
     <string name="phrase_inline_key_letters">ABC</string>
     <string name="phrase_inline_key_digits">123</string>

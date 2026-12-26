@@ -340,6 +340,7 @@ class PhraseVaultManager(
     private val clock: () -> Long,
     private val secureRandom: SecureRandom = SecureRandom(),
     private val passwordIterations: Int = PhraseLimits.DEFAULT_PASSWORD_ITERATIONS,
+    private val passwordLengthStore: PhrasePasswordLengthStore = PhrasePasswordLengthStore.None,
 ) {
     init {
         require(passwordIterations in PhraseLimits.MIN_PASSWORD_ITERATIONS..PhraseLimits.MAX_PASSWORD_ITERATIONS) {
@@ -480,6 +481,21 @@ class PhraseVaultManager(
         passwordThrottle.state(groupId)
 
     /**
+     * 读取分组的备用密码长度 UX 元数据（仅用于面板内“输入完整长度自动提交”，不参与认证）。
+     *
+     * 读取失败/元数据缺失/类型或范围异常统一降级为 null（不自动提交且不阻塞解锁页）；本方法
+     * 绝不访问密码、KDF、密钥或密文。
+     *
+     * @param groupId 加密分组 id。
+     * @return 已知的 4–64 密码长度；未知或读取异常返回 null。
+     */
+    fun passwordLengthHint(groupId: Long): Int? = try {
+        passwordLengthStore.lengthOf(groupId)
+    } catch (_: RuntimeException) {
+        null
+    }
+
+    /**
      * 使用备用密码解锁加密分组。
      *
      * 流程（[operationMutex] 内串行）：记录锁定纪元 → 校验密码格式 → 读取并校验密码包装元数据
@@ -539,6 +555,7 @@ class PhraseVaultManager(
                     vault.touch(groupId)
                 }
                 passwordThrottle.recordSuccess(groupId)
+                recordPasswordLengthBestEffort(groupId, password.size)
             }
         } finally {
             password.fill('\u0000')
@@ -603,6 +620,7 @@ class PhraseVaultManager(
                     vault.touch(groupId)
                 }
                 passwordThrottle.recordSuccess(groupId)
+                recordPasswordLengthBestEffort(groupId, password.size)
             }
         } finally {
             password.fill('\u0000')
@@ -665,6 +683,7 @@ class PhraseVaultManager(
                 if (vault.isUnlocked(groupId)) {
                     vault.touch(groupId)
                 }
+                recordPasswordLengthBestEffort(groupId, password.size)
             }
         } finally {
             password.fill('\u0000')
@@ -694,11 +713,39 @@ class PhraseVaultManager(
             currentCoroutineContext().ensureActive()
             ensureEpochCurrent(epochAtStart)
             repository.clearPasswordWrap(groupId)
+            clearPasswordLengthBestEffort(groupId)
             currentCoroutineContext().ensureActive()
             ensureEpochCurrent(epochAtStart)
             if (vault.isUnlocked(groupId)) {
                 vault.touch(groupId)
             }
+        }
+    }
+
+    /**
+     * 尽力记录密码长度 UX 元数据；元数据仅影响自动提交时机，写入失败不得改变解锁/设置密码结果。
+     *
+     * @param groupId 加密分组 id。
+     * @param length 已通过策略校验的密码长度。
+     */
+    private fun recordPasswordLengthBestEffort(groupId: Long, length: Int) {
+        try {
+            passwordLengthStore.record(groupId, length)
+        } catch (_: RuntimeException) {
+            // 元数据缺失/写入失败只退化为手动提交，不影响已完成的密码验证或密码包装写入。
+        }
+    }
+
+    /**
+     * 尽力清理密码长度 UX 元数据；清理失败不得改变清除密码包装的结果。
+     *
+     * @param groupId 加密分组 id。
+     */
+    private fun clearPasswordLengthBestEffort(groupId: Long) {
+        try {
+            passwordLengthStore.clear(groupId)
+        } catch (_: RuntimeException) {
+            // 残留元数据只影响自动提交时机，无法绕过密码验证。
         }
     }
 
@@ -1649,6 +1696,13 @@ class PhraseVaultManager(
                     },
                 ),
                 clock = SystemClock::elapsedRealtime,
+                // 独立非敏感元数据文件：仅记录备用密码长度用于面板内自动提交，不存密码/密钥。
+                passwordLengthStore = SharedPreferencesPhrasePasswordLengthStore(
+                    appContext.getSharedPreferences(
+                        SharedPreferencesPhrasePasswordLengthStore.PREFS_NAME,
+                        Context.MODE_PRIVATE,
+                    )
+                ),
             )
         }
 

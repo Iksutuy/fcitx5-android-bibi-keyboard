@@ -45,6 +45,8 @@ import splitties.views.setPaddingDp
  * 透明解锁页）。密码字符只保存在 [PhraseInlineUnlockController] 的固定缓冲中，本 UI 只渲染
  * 圆点数量（超过 24 个时追加省略号提示），不读取密码内容；所有文案均来自双语字符串资源，
  * 颜色/尺寸来自 [Theme] 与常量。错误文案使用 popupBackground/popupText 主题配对，保证对比度。
+ * 提示按是否已知密码长度区分“输入完整密码自动解锁”与旧密码“输入后点解锁”说明；自动提交中沿用
+ * “正在验证…”提示并禁用输入，解锁按钮保留为无障碍/手动兜底；输入错误前缀不渲染错误。
  *
  * @param ctx 上下文。
  * @param theme 当前主题（背景、文字、强调色与按钮底色）。
@@ -587,8 +589,8 @@ class PhraseInlineUnlockUi(
                 val hint = when {
                     state.submitting -> ctx.getString(R.string.phrase_inline_verifying)
                     failure != null -> null
-                    state.confirming -> ctx.getString(R.string.phrase_password_confirm_hint)
-                    else -> ctx.getString(hintResFor(state.mode))
+                    state.confirming -> ctx.getString(R.string.phrase_inline_setup_confirm_hint)
+                    else -> ctx.getString(hintResFor(state))
                 }
                 showMask(passwordMode, state.inputLength)
                 showHint(hint)
@@ -662,13 +664,19 @@ class PhraseInlineUnlockUi(
     }
 
     /**
-     * 选择模式提示文案。
+     * 选择模式提示文案；密码模式按是否已具备自动提交条件区分“自动解锁”与旧密码“手动解锁”
+     * 提示，避免旧密码（无长度元数据）用户误以为输入完成即可解锁。
      *
-     * @param mode 面板内解锁模式。
+     * @param state 当前就绪状态（含模式与自动提交武装标记）。
      * @return 字符串资源 id。
      */
-    private fun hintResFor(mode: PhraseInlineUnlockMode): Int = when (mode) {
-        PhraseInlineUnlockMode.PASSWORD -> R.string.phrase_password_unlock_hint
+    private fun hintResFor(state: PhraseInlineUnlockState.Ready): Int = when (state.mode) {
+        PhraseInlineUnlockMode.PASSWORD -> if (state.autoSubmitArmed) {
+            R.string.phrase_inline_password_auto_hint
+        } else {
+            R.string.phrase_inline_password_manual_hint
+        }
+
         PhraseInlineUnlockMode.SETUP_PASSWORD -> R.string.phrase_inline_setup_ascii_hint
         PhraseInlineUnlockMode.FINGERPRINT_ONLY -> R.string.phrase_password_requires_fingerprint
     }

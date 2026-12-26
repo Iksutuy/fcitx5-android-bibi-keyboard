@@ -93,6 +93,9 @@ sealed interface PhraseInlineUnlockState {
      *   FINGERPRINT_ONLY 为 true）；窗口必须按 `passwordFallbackState` 传入显式值，因此
      *   `CONFIGURED_FINGERPRINT`（mode=PASSWORD）在运行时也为 true。`CONFIGURED_PASSWORD_ONLY` /
      *   `SETUP_PASSWORD` 为 false，但仍可经“完整解锁页”出口使用系统验证。
+     * @property expectedPasswordLength 已知备用密码长度（4–64，非敏感 UX 元数据）；仅 PASSWORD
+     *   模式生效，用于输入达到该长度时自动提交一次。null 表示旧密码未知长度或元数据无效，退化
+     *   为手动点击“解锁”；不参与 KDF/AES-GCM 验证。
      */
     data class Ready(
         override val groupId: Long,
@@ -104,6 +107,7 @@ sealed interface PhraseInlineUnlockState {
         val confirming: Boolean = false,
         val fingerprintAvailable: Boolean =
             PhraseInlineUnlockPolicy.showsFingerprint(mode),
+        val expectedPasswordLength: Int? = null,
     ) : PhraseInlineUnlockState {
         /** 是否允许通过面板内安全键盘输入密码。 */
         val passwordEntryEnabled: Boolean
@@ -113,6 +117,10 @@ sealed interface PhraseInlineUnlockState {
         val confirmEnabled: Boolean
             get() = passwordEntryEnabled && !submitting && cooldownRemainingMs <= 0L &&
                 inputLength >= PhraseLimits.MIN_PASSWORD_LENGTH
+
+        /** 是否已具备已知长度自动提交条件（仅密码模式且元数据合法）；手动“解锁”始终保留。 */
+        val autoSubmitArmed: Boolean
+            get() = PhraseInlineUnlockPolicy.autoSubmitLengthFor(mode, expectedPasswordLength) != null
     }
 
     /** 读取解锁方式失败（如分组密钥状态不一致），只能取消或按提示处理。 */
@@ -208,6 +216,22 @@ object PhraseInlineUnlockPolicy {
             !Character.isSpaceChar(char) &&
             !Character.isSurrogate(char) &&
             !Character.isISOControl(char)
+
+    /**
+     * 规范化自动提交使用的已知备用密码长度（非敏感 UX 元数据）。
+     *
+     * 仅 [PhraseInlineUnlockMode.PASSWORD] 且长度在 4–64 内时返回该长度；缺失、越界或模式不匹配
+     * 时返回 null（退化为手动提交，不自动提交）。长度不参与密码校验，错误元数据不会绕过 KDF。
+     *
+     * @param mode 面板内解锁模式。
+     * @param length 读取到的长度元数据；未知为 null。
+     * @return 自动提交可用的长度；不可用时 null。
+     */
+    fun autoSubmitLengthFor(mode: PhraseInlineUnlockMode, length: Int?): Int? =
+        length?.takeIf {
+            mode == PhraseInlineUnlockMode.PASSWORD &&
+                it in PhraseLimits.MIN_PASSWORD_LENGTH..PhraseLimits.MAX_PASSWORD_LENGTH
+        }
 
     /**
      * 面板关闭时是否立即锁定加密会话。
@@ -375,6 +399,8 @@ class PhraseInlineUnlockSubmit(
  * - SETUP_PASSWORD 需要两轮输入：首轮通过本地策略后暂存到独立确认缓冲并进入 confirming 阶段，
  *   第二轮一致才生成提交；不一致则清空两轮缓冲、回到首轮并提示 Mismatch；
  * - [submit] 通过本地策略后复制密码并立即清空缓冲，生成新的 attemptId；
+ * - [autoSubmitIfLengthReached] 在已知密码长度（非敏感 UX 元数据）或 SETUP 第二轮达到首轮长度时
+ *   自动调用 [submit] 一次；前缀不触发、不设置失败提示，提交中/冷却/取消/切换分组不重复提交；
  * - [completeSuccess]/[completeFailure] 只接受当前代次与当前分组的结果，取消后的迟到结果被忽略；
  * - [cancel] 清零缓冲并使所有在途 token/attemptId 失效（用于取消/后台/锁屏/超时/卸载）。
  *
@@ -439,6 +465,8 @@ class PhraseInlineUnlockController {
      * @param cooldownRemainingMs 初始冷却剩余毫秒。
      * @param fingerprintAvailable 是否显示指纹次要入口；默认仅按 [mode] 推导（仅 FINGERPRINT_ONLY），
      *   调用方必须依据 `passwordFallbackState` 传入（`CONFIGURED_FINGERPRINT` 也应为 true）。
+     * @param expectedPasswordLength 已知备用密码长度（非敏感 UX 元数据）；仅 PASSWORD 模式且处于
+     *   4–64 时生效，其他情况自动忽略为 null（退化为手动提交）。
      * @return true 表示已应用；token 过期或状态不匹配时返回 false 且不改变状态。
      */
     fun ready(
@@ -448,6 +476,7 @@ class PhraseInlineUnlockController {
         failure: PhraseInlineUnlockFailure? = null,
         cooldownRemainingMs: Long = 0L,
         fingerprintAvailable: Boolean = PhraseInlineUnlockPolicy.showsFingerprint(mode),
+        expectedPasswordLength: Int? = null,
     ): Boolean {
         if (token != generation) return false
         val opening = current as? PhraseInlineUnlockState.Opening ?: return false
@@ -463,6 +492,8 @@ class PhraseInlineUnlockController {
             cooldownRemainingMs = cooldownRemainingMs.coerceAtLeast(0L),
             confirming = false,
             fingerprintAvailable = fingerprintAvailable,
+            expectedPasswordLength =
+                PhraseInlineUnlockPolicy.autoSubmitLengthFor(mode, expectedPasswordLength),
         )
         return true
     }
@@ -608,6 +639,46 @@ class PhraseInlineUnlockController {
             mode = ready.mode,
             password = password,
         )
+    }
+
+    /**
+     * 输入后检查是否达到已知长度并在此时自动提交（仅一次，不重复触发 KDF/失败计数）。
+     *
+     * 触发条件（全部满足才动作）：
+     * - 状态为 [PhraseInlineUnlockState.Ready]、允许密码输入、未提交且不在冷却；
+     * - PASSWORD 模式：已通过 [PhraseInlineUnlockPolicy.autoSubmitLengthFor] 校验的已知长度，
+     *   且缓冲字符数**恰好等于**该长度；
+     * - SETUP_PASSWORD 模式的第二轮（`confirming == true`）：缓冲字符数恰好等于首轮长度
+     *   （沿用 [submit] 的常量时间比较；一致才提交，不一致清空两轮并回到首轮提示 Mismatch）；
+     * - 首轮 SETUP、旧密码无长度元数据、仅指纹模式一律返回 null（仍由用户手动点“解锁”/“下一步”）。
+     *
+     * 达到长度前的前缀不会调用 [submit]，不会设置失败提示或计一次失败。触发后交给 [submit]
+     * 进入 `submitting`/清空缓冲；因此重复调用本方法或继续输入都不会再次提交。
+     *
+     * @return 自动生成的待提交密码；未触发或自动比较不一致时返回 null。
+     */
+    fun autoSubmitIfLengthReached(): PhraseInlineUnlockSubmit? {
+        val ready = current as? PhraseInlineUnlockState.Ready ?: return null
+        if (!ready.passwordEntryEnabled || ready.submitting || ready.cooldownRemainingMs > 0L) {
+            return null
+        }
+        val targetLength = when (ready.mode) {
+            PhraseInlineUnlockMode.PASSWORD -> {
+                if (!ready.autoSubmitArmed) return null
+                ready.expectedPasswordLength ?: return null
+            }
+
+            PhraseInlineUnlockMode.SETUP_PASSWORD -> {
+                if (!ready.confirming) return null
+                setupPasswordBuffer.size
+            }
+
+            PhraseInlineUnlockMode.FINGERPRINT_ONLY -> return null
+        }
+        if (targetLength < PhraseLimits.MIN_PASSWORD_LENGTH || buffer.size != targetLength) {
+            return null
+        }
+        return submit()
     }
 
     /**

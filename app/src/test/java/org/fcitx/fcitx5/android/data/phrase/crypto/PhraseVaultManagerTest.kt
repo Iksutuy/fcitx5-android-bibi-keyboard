@@ -78,6 +78,9 @@ class PhraseVaultManagerTest {
     /** 被测会话。 */
     private lateinit var vault: PhraseVault
 
+    /** 测试用内存密码长度 UX 元数据存储。 */
+    private lateinit var passwordLengthStore: FakePhrasePasswordLengthStore
+
     /** 被测管理器。 */
     private lateinit var manager: PhraseVaultManager
 
@@ -88,6 +91,7 @@ class PhraseVaultManagerTest {
         keyProvider = FakePhraseKeyProvider()
         crypto = FakePhraseCrypto()
         vault = PhraseVault(clock = clock::now)
+        passwordLengthStore = FakePhrasePasswordLengthStore()
         manager = PhraseVaultManager(
             repository = repository,
             keyProvider = keyProvider,
@@ -95,6 +99,7 @@ class PhraseVaultManagerTest {
             vault = vault,
             clock = clock::now,
             passwordIterations = TEST_PASSWORD_ITERATIONS,
+            passwordLengthStore = passwordLengthStore,
         )
     }
 
@@ -1502,6 +1507,75 @@ class PhraseVaultManagerTest {
         }
         assertEquals(TEST_PASSWORD_ITERATIONS + 7, repository.getGroupSecret(1L).passwordWrap!!.iterations)
         assertEquals(PhraseLimits.MIN_KEY_VERSION, repository.getGroupSecret(1L).keyVersion)
+    }
+
+    /** 长度元数据：纯密码初始化即记录；旧密码首次手动成功后记录；错误密码不记录/不覆盖。 */
+    @Test
+    fun passwordLengthHintRecordsOnInitializeAndLegacySuccessfulUnlock() = runBlocking {
+        repository.addEncryptedGroup(1L)
+        assertNull(manager.passwordLengthHint(1L))
+
+        initializeWithPassword(1L, "123456")
+        assertEquals(6, manager.passwordLengthHint(1L))
+
+        // 模拟 v0.4.9–v0.4.11 已设置密码但无长度元数据：首次只能手动解锁。
+        passwordLengthStore.clear(1L)
+        assertNull(manager.passwordLengthHint(1L))
+        manager.lock(1L)
+        unlockWithPasswordExpecting(PhraseVaultError.WRONG_PASSWORD, "000000")
+        assertNull("wrong password must not record or guess a length", manager.passwordLengthHint(1L))
+        assertEquals(1, manager.passwordThrottleState(1L).failedAttempts)
+
+        unlockWithPassword(1L, "123456")
+        assertEquals("successful manual unlock must record length for next time", 6, manager.passwordLengthHint(1L))
+        assertEquals(0, manager.passwordThrottleState(1L).failedAttempts)
+    }
+
+    /** 长度元数据：设置/修改密码更新长度，清除备用密码时清理，不残留旧长度。 */
+    @Test
+    fun passwordLengthHintUpdatesOnChangeAndClearsWithFallbackRemoval() = runBlocking {
+        repository.addEncryptedGroup(1L)
+        unlock(1L)
+        manager.addEncryptedEntry(1L, "标题", "内容")
+        assertNull(manager.passwordLengthHint(1L))
+
+        val setChars = "1234".toCharArray()
+        try {
+            manager.setPasswordFallback(1L, setChars)
+        } finally {
+            assertPasswordCleared(setChars)
+        }
+        assertEquals(4, manager.passwordLengthHint(1L))
+
+        val changeChars = "123456".toCharArray()
+        try {
+            manager.setPasswordFallback(1L, changeChars)
+        } finally {
+            assertPasswordCleared(changeChars)
+        }
+        assertEquals(6, manager.passwordLengthHint(1L))
+
+        manager.clearPasswordFallback(1L)
+        assertNull("removing the backup password must clear its length metadata", manager.passwordLengthHint(1L))
+    }
+}
+
+/** 测试用内存密码长度 UX 元数据存储；不触碰 SharedPreferences，记录写入/清理结果。 */
+private class FakePhrasePasswordLengthStore : PhrasePasswordLengthStore {
+    /** 分组 id -> 长度。 */
+    private val lengths = mutableMapOf<Long, Int>()
+
+    /** 读取已记录长度；未知返回 null。 */
+    override fun lengthOf(groupId: Long): Int? = lengths[groupId]
+
+    /** 记录/覆盖长度。 */
+    override fun record(groupId: Long, length: Int) {
+        lengths[groupId] = length
+    }
+
+    /** 清除分组长度。 */
+    override fun clear(groupId: Long) {
+        lengths.remove(groupId)
     }
 }
 
