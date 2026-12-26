@@ -79,20 +79,20 @@ jobs:
           commitHash=$(echo $build_metadata | yq-go -r ".commitHash")
           timestamp=$(echo $build_metadata | yq-go -r ".timestamp")
           # Jenkins metadata can point at old upstream commits that still use
-          # the legacy baseVersionCode. New commits derive it from VERSION:
-          # 0.y.z -> 100000 + (y-1)*1000 + z, 1.y.z+ -> 1000000 + y*1000 + z.
+          # the legacy baseVersionCode. New commits derive it from VERSION or
+          # the build version name:
+          # X.Y.Z or X.Y.Z.M -> major*10000000 + minor*100000 + patch*100 + micro
+          # (micro defaults to 0; the ABI suffix is applied as *10 + abi_id below).
           versionSource=$(curl -fsSL "https://github.com/${{ github.repository }}/raw/$commitHash/build-logic/convention/src/main/kotlin/Versions.kt" || true)
           baseVersionCode=$(printf '%s\n' "$versionSource" | grep "baseVersionCode =" | sed 's/.*= //' || true)
           if [ -z "$baseVersionCode" ]; then
             versionCore="${versionName#v}"
             versionCore="${versionCore%%[-+]*}"
-            IFS='.' read -r major minor patch <<< "$versionCore"
+            IFS='.' read -r major minor patch micro <<< "$versionCore"
             patch="${patch%%[!0-9]*}"
-            if [ "$major" -eq 0 ]; then
-              baseVersionCode=$((100000 + (minor > 0 ? minor - 1 : 0) * 1000 + patch))
-            else
-              baseVersionCode=$((major * 1000000 + minor * 1000 + patch))
-            fi
+            micro="${micro%%[!0-9]*}"
+            micro="${micro:-0}"
+            baseVersionCode=$((10#$major * 10000000 + 10#$minor * 100000 + 10#$patch * 100 + 10#$micro))
           fi
           declare -A abi_list
           abi_list=([armeabi-v7a]=1 [arm64-v8a]=2 [x86]=3 [x86_64]=4)

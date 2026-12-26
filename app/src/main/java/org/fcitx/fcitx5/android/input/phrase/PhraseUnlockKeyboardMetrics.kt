@@ -52,7 +52,7 @@ data class PhraseUnlockKeyboardMetrics(
 object PhraseUnlockKeyboardSizing {
 
     /**
-     * 默认/最大键盘行数（字母页与数字页 4 行；符号页为 3 行）。
+     * 默认/最大键盘行数（默认数字页与字母页 4 行；符号页为 3 行）。
      *
      * 作为 [minimumHeightPx]/[compute] 的默认值，实际调用应传入
      * [PhraseUnlockKeyboardLayout.rowCount] 得到的当前页行数。

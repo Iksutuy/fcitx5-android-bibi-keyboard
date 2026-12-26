@@ -445,6 +445,35 @@ class PhraseInlineUnlockWiringTest {
         assertFalse("keyboard must not hardcode colors", Regex("0x[0-9a-fA-F]{6,8}").containsMatchIn(keyboard))
         assertFalse("keyboard must not hardcode Color.parseColor", keyboard.contains("Color.parseColor"))
 
+        // 默认数字页：初始页与 reset() 都使用布局常量 DEFAULT_MODE（Digits），
+        // 字母/符号页仍可通过切页键进入。
+        assertTrue(
+            "keyboard initial page must use the layout default digits mode",
+            keyboard.contains(
+                "private var mode: PhraseUnlockKeyboardMode = PhraseUnlockKeyboardLayout.DEFAULT_MODE",
+            ),
+        )
+        assertTrue(
+            "keyboard reset must return to the layout default digits mode",
+            keyboard.contains(
+                "mode = PhraseUnlockKeyboardLayout.DEFAULT_MODE",
+            ),
+        )
+        assertFalse(
+            "keyboard must not reset to the letters page",
+            Regex("""mode\s*=\s*PhraseUnlockKeyboardMode\.Letters""").containsMatchIn(keyboard),
+        )
+        assertTrue(
+            "layout default page must be digits",
+            repoText(keyboardLayoutPath).contains(
+                "val DEFAULT_MODE: PhraseUnlockKeyboardMode = PhraseUnlockKeyboardMode.Digits",
+            ),
+        )
+        assertTrue(
+            "inline unlock must reset the keyboard when entering a new unlock state",
+            inlineUi.contains("keyboard.reset()"),
+        )
+
         // 自适应键盘：按键尺寸/字号/圆角随可用高度计算，不再使用固定 18sp/13sp。
         assertTrue("keyboard must compute adaptive metrics", keyboard.contains("PhraseUnlockKeyboardSizing.compute("))
         assertTrue("keyboard must react to size changes", keyboard.contains("override fun onSizeChanged("))

@@ -26,34 +26,82 @@ def commit(subject: str, body: str = "", zh: str | None = "测试中文说明") 
 
 class SemverTests(unittest.TestCase):
     def test_parse_and_version_code(self):
-        self.assertEqual(auto_release.parse_semver("v0.1.4"), (0, 1, 4))
-        self.assertEqual(auto_release.version_code("0.1.4"), 100004)
-        self.assertEqual(auto_release.version_code("0.2.0"), 101000)
-        self.assertEqual(auto_release.version_code("0.4.2"), 103002)
-        self.assertEqual(auto_release.version_code("0.4.3"), 103003)
-        self.assertEqual(auto_release.version_code("1.0.0"), 1000000)
+        self.assertEqual(auto_release.parse_semver("v0.1.4"), (0, 1, 4, 0))
+        self.assertEqual(auto_release.parse_semver("0.4.12.1"), (0, 4, 12, 1))
+        self.assertEqual(auto_release.version_code("0.1.4"), 100400)
+        self.assertEqual(auto_release.version_code("0.2.0"), 200000)
+        self.assertEqual(auto_release.version_code("0.4.12"), 401200)
+        self.assertEqual(auto_release.version_code("0.4.12.1"), 401201)
+        self.assertEqual(auto_release.version_code("0.4.13"), 401300)
+        self.assertEqual(auto_release.version_code("0.5.0"), 500000)
+        self.assertEqual(auto_release.version_code("1.0.0"), 10000000)
         with self.assertRaises(ValueError):
             auto_release.parse_semver("0.1")
+        with self.assertRaises(ValueError):
+            auto_release.parse_semver("0.4.12.1.2")
+        with self.assertRaises(ValueError):
+            auto_release.version_code("0.4.12.100")
+        with self.assertRaises(ValueError):
+            auto_release.version_code("21.99.999.99")
+
+    def test_version_code_is_monotonic_and_exceeds_legacy_three_segment_codes(self):
+        releases = [
+            "0.1.3",
+            "0.4.12",
+            "0.4.12.1",
+            "0.4.12.2",
+            "0.4.13",
+            "0.5.0",
+            "0.10.0",
+            "1.0.0",
+        ]
+        codes = [auto_release.version_code(version) for version in releases]
+        self.assertEqual(codes, sorted(codes))
+        self.assertEqual(len(codes), len(set(codes)))
+        legacy = {
+            "0.1.3": 100003,
+            "0.4.12": 103012,
+            "0.4.13": 103013,
+            "0.5.0": 104000,
+            "1.0.0": 1000000,
+        }
+        for version, old_code in legacy.items():
+            self.assertGreater(
+                auto_release.version_code(version),
+                old_code,
+                f"{version} must exceed the legacy base versionCode {old_code}",
+            )
+        # Highest supported base still fits in Int after *10 + abi_id (max 4).
+        self.assertLessEqual(
+            auto_release.version_code("20.99.999.99") * 10 + 4,
+            2_147_483_647,
+        )
 
     def test_apply_bump(self):
-        self.assertEqual(auto_release.apply_bump("0.1.3", 1), "0.1.4")
-        self.assertEqual(auto_release.apply_bump("0.1.3", 2), "0.2.0")
+        self.assertEqual(auto_release.apply_bump("0.1.3", 1), "0.1.3.1")
+        self.assertEqual(auto_release.apply_bump("0.1.3.1", 1), "0.1.3.2")
+        self.assertEqual(auto_release.apply_bump("0.1.3.1", 2), "0.1.4")
+        self.assertEqual(auto_release.apply_bump("0.1.3", 2), "0.1.4")
         self.assertEqual(auto_release.apply_bump("0.1.3", 3), "0.2.0")
-        self.assertEqual(auto_release.apply_bump("1.2.3", 3), "2.0.0")
+        self.assertEqual(auto_release.apply_bump("0.1.3.4", 3), "0.2.0")
+        self.assertEqual(auto_release.apply_bump("0.1.3", 4), "0.2.0")
+        self.assertEqual(auto_release.apply_bump("1.2.3", 4), "2.0.0")
         self.assertEqual(auto_release.apply_bump("0.1.3", 0), "0.1.3")
+        self.assertEqual(auto_release.apply_bump("0.1.3.0", 0), "0.1.3")
 
 
 class BumpTests(unittest.TestCase):
-    def test_fix_is_patch(self):
+    def test_fix_is_micro(self):
         self.assertEqual(auto_release.compute_bump([commit("fix: retry uploads")]), 1)
+        self.assertEqual(auto_release.compute_bump([commit("perf: speed up unlock")]), 1)
 
-    def test_feat_is_minor(self):
+    def test_feat_is_patch(self):
         self.assertEqual(auto_release.compute_bump([commit("feat(clipboard): add history")]), 2)
 
     def test_breaking_wins(self):
         commits = [commit("fix: something"), commit("feat!: drop old protocol")]
-        self.assertEqual(auto_release.compute_bump(commits), 3)
-        self.assertEqual(auto_release.compute_bump([commit("fix: x", "BREAKING CHANGE: old")]), 3)
+        self.assertEqual(auto_release.compute_bump(commits), 4)
+        self.assertEqual(auto_release.compute_bump([commit("fix: x", "BREAKING CHANGE: old")]), 4)
 
     def test_docs_chore_ci_do_not_release(self):
         commits = [
@@ -198,14 +246,48 @@ class RenderTests(unittest.TestCase):
     def test_plugin_build_version_update(self):
         build = 'versionCode = 100003\nversionName = "0.1.3"\n'
         updated = auto_release.update_plugin_build(build, "0.1.4")
-        self.assertIn("versionCode = 100004", updated)
+        self.assertIn("versionCode = 100400", updated)
         self.assertIn('versionName = "0.1.4"', updated)
+        updated_micro = auto_release.update_plugin_build(build, "0.4.12.1")
+        self.assertIn("versionCode = 401201", updated_micro)
+        self.assertIn('versionName = "0.4.12.1"', updated_micro)
 
 
 class VersionLineTests(unittest.TestCase):
     def test_release_config_scopes_releases_to_0_4_line(self):
         config = auto_release.load_config()
         self.assertEqual(config.get("versionLine"), "0.4")
+        self.assertEqual(config.get("bumpCeiling"), "patch")
+
+    def test_bump_ceiling_supports_micro_and_line_defaults_to_patch(self):
+        self.assertEqual(auto_release.bump_ceiling_for({"bumpCeiling": "micro"}), 1)
+        self.assertEqual(auto_release.bump_ceiling_for({"bumpCeiling": "patch"}), 2)
+        self.assertEqual(auto_release.bump_ceiling_for({"bumpCeiling": "minor"}), 3)
+        self.assertEqual(auto_release.bump_ceiling_for({"bumpCeiling": "major"}), 4)
+        self.assertEqual(auto_release.bump_ceiling_for({"versionLine": "0.4"}), 2)
+        self.assertIsNone(auto_release.bump_ceiling_for({}))
+        with self.assertRaises(SystemExit):
+            auto_release.bump_ceiling_for({"bumpCeiling": "nonsense"})
+
+    def test_latest_tag_with_version_line_orders_four_segment_versions(self):
+        with mock.patch.object(
+            auto_release,
+            "merged_release_tags",
+            return_value=["v0.4.13", "v0.4.12", "v0.4.12.2", "v0.4.12.10", "v0.5.0"],
+        ):
+            self.assertEqual(
+                auto_release.latest_release_tag("v", version_line="0.4"),
+                "v0.4.13",
+            )
+        with mock.patch.object(
+            auto_release,
+            "merged_release_tags",
+            return_value=["v0.4.12", "v0.4.12.2", "v0.4.12.10"],
+        ):
+            self.assertEqual(
+                auto_release.latest_release_tag("v", version_line="0.4"),
+                "v0.4.12.10",
+            )
 
     def test_latest_tag_with_version_line_ignores_other_lines(self):
         with mock.patch.object(
@@ -248,7 +330,14 @@ class VersionLineTests(unittest.TestCase):
 
 
 class PlanVersionLineTests(unittest.TestCase):
-    def _plan(self, version_line, commits=None):
+    def _plan(
+        self,
+        version_line,
+        commits=None,
+        current="0.4.0",
+        tags=None,
+        bump_ceiling=None,
+    ):
         config = {
             "repository": "Iksutuy/fcitx5-android-bibi-keyboard",
             "versionFile": "VERSION",
@@ -256,13 +345,15 @@ class PlanVersionLineTests(unittest.TestCase):
         }
         if version_line is not None:
             config["versionLine"] = version_line
+        if bump_ceiling is not None:
+            config["bumpCeiling"] = bump_ceiling
         with (
             mock.patch.object(
                 auto_release,
                 "merged_release_tags",
-                return_value=["v0.4.0", "v0.5.7"],
+                return_value=tags or ["v0.4.0", "v0.5.7"],
             ),
-            mock.patch.object(auto_release, "read_version", return_value="0.4.0"),
+            mock.patch.object(auto_release, "read_version", return_value=current),
             mock.patch.object(
                 auto_release,
                 "commits_since",
@@ -275,14 +366,16 @@ class PlanVersionLineTests(unittest.TestCase):
         result = self._plan("0.4")
         self.assertIsNotNone(result)
         self.assertEqual(result["base_tag"], "v0.4.0")
-        self.assertEqual(result["version"], "0.4.1")
-        self.assertEqual(result["tag"], "v0.4.1")
+        self.assertEqual(result["version"], "0.4.0.1")
+        self.assertEqual(result["tag"], "v0.4.0.1")
+        self.assertEqual(result["bump"], 1)
 
     def test_plan_without_version_line_can_use_later_line(self):
         result = self._plan(None)
         self.assertIsNotNone(result)
         self.assertEqual(result["base_tag"], "v0.5.7")
-        self.assertEqual(result["version"], "0.5.8")
+        self.assertEqual(result["version"], "0.5.7.1")
+        self.assertEqual(result["tag"], "v0.5.7.1")
         self.assertIn("中文：测试中文说明", result["notes"])
 
     def test_plan_stays_on_configured_line_for_feature_commits(self):
@@ -291,7 +384,90 @@ class PlanVersionLineTests(unittest.TestCase):
         self.assertEqual(result["base_tag"], "v0.4.0")
         self.assertEqual(result["version"], "0.4.1")
         self.assertEqual(result["tag"], "v0.4.1")
+        self.assertEqual(result["bump"], 2)
+
+    def test_plan_bumps_micro_after_three_segment_release(self):
+        result = self._plan(
+            "0.4",
+            [commit("fix: follow-up fix")],
+            current="0.4.12",
+            tags=["v0.4.12"],
+            bump_ceiling="patch",
+        )
+        self.assertIsNotNone(result)
+        self.assertEqual(result["base_tag"], "v0.4.12")
+        self.assertEqual(result["version"], "0.4.12.1")
+        self.assertEqual(result["tag"], "v0.4.12.1")
         self.assertEqual(result["bump"], 1)
+
+    def test_plan_bumps_micro_after_micro_release(self):
+        result = self._plan(
+            "0.4",
+            [commit("perf: speed up unlock")],
+            current="0.4.12.1",
+            tags=["v0.4.12.1"],
+            bump_ceiling="patch",
+        )
+        self.assertIsNotNone(result)
+        self.assertEqual(result["version"], "0.4.12.2")
+        self.assertEqual(result["tag"], "v0.4.12.2")
+        self.assertEqual(result["bump"], 1)
+
+    def test_plan_feature_from_micro_release_bumps_patch_and_drops_micro(self):
+        result = self._plan(
+            "0.4",
+            [commit("feat: add search")],
+            current="0.4.12.1",
+            tags=["v0.4.12.1"],
+            bump_ceiling="patch",
+        )
+        self.assertIsNotNone(result)
+        self.assertEqual(result["version"], "0.4.13")
+        self.assertEqual(result["tag"], "v0.4.13")
+        self.assertEqual(result["bump"], 2)
+
+    def test_plan_breaking_change_is_capped_by_bump_ceiling(self):
+        with_ceiling = self._plan(
+            "0.4",
+            [commit("feat!: drop old protocol")],
+            current="0.4.12.1",
+            tags=["v0.4.12.1"],
+            bump_ceiling="patch",
+        )
+        self.assertIsNotNone(with_ceiling)
+        self.assertEqual(with_ceiling["bump"], 2)
+        self.assertEqual(with_ceiling["version"], "0.4.13")
+        without_ceiling = self._plan(
+            "0.4",
+            [commit("feat!: drop old protocol")],
+            current="0.4.12.1",
+            tags=["v0.4.12.1"],
+        )
+        self.assertIsNotNone(without_ceiling)
+        self.assertEqual(without_ceiling["bump"], 2)
+        self.assertEqual(without_ceiling["version"], "0.4.13")
+        minor_ceiling = self._plan(
+            "0.4",
+            [commit("feat!: drop old protocol")],
+            current="0.4.12.1",
+            tags=["v0.4.12.1"],
+            bump_ceiling="minor",
+        )
+        self.assertIsNotNone(minor_ceiling)
+        self.assertEqual(minor_ceiling["bump"], 2)
+        self.assertEqual(minor_ceiling["version"], "0.4.13")
+
+    def test_plan_breaking_without_version_line_bumps_minor_on_zero_major(self):
+        result = self._plan(
+            None,
+            [commit("feat!: drop old protocol")],
+            current="0.4.12.1",
+            tags=["v0.4.12.1"],
+        )
+        self.assertIsNotNone(result)
+        self.assertEqual(result["bump"], 4)
+        self.assertEqual(result["version"], "0.5.0")
+        self.assertEqual(result["tag"], "v0.5.0")
 
     def test_plan_renders_bilingual_notes_and_changelog(self):
         result = self._plan("0.4", [commit("fix: retry uploads", zh="重试上传")])
@@ -487,7 +663,8 @@ class ReleaseLineHistoryTests(unittest.TestCase):
             result = auto_release.plan(config, "2026-12-23")
 
         self.assertIsNotNone(result)
-        self.assertEqual(result["version"], "0.4.1")
+        self.assertEqual(result["version"], "0.4.0.1")
+        self.assertEqual(result["tag"], "v0.4.0.1")
         self.assertEqual(
             [c["subject"] for c in result["commits"]],
             ["chore: touch VERSION whitespace", "fix: earlier fix on 0.4 line"],
@@ -519,7 +696,7 @@ class ReleaseLineHistoryTests(unittest.TestCase):
         )
         self.assertIn("重试上传", result["notes"])
 
-    def test_release_commit_without_tag_releases_later_commits_as_next_patch(self):
+    def test_release_commit_without_tag_releases_later_commits_as_next_micro(self):
         self._commit(
             "chore: baseline v0.4.0",
             {"VERSION": "0.4.0\n", "src.txt": "base\n"},
@@ -533,8 +710,8 @@ class ReleaseLineHistoryTests(unittest.TestCase):
             result = auto_release.plan(self._config(), "2026-12-23")
 
         self.assertIsNotNone(result)
-        self.assertEqual(result["version"], "0.4.2")
-        self.assertEqual(result["tag"], "v0.4.2")
+        self.assertEqual(result["version"], "0.4.1.1")
+        self.assertEqual(result["tag"], "v0.4.1.1")
         self.assertEqual(
             [c["subject"] for c in result["commits"]],
             ["fix: follow-up fix"],
@@ -587,6 +764,23 @@ class ReleaseLineHistoryTests(unittest.TestCase):
         baseline = self._git("rev-parse", "HEAD")
         self._commit("fix: earlier fix on 0.4 line", {"src.txt": "fix\n"}, zh="早期修复")
         self._commit("chore(release): v0.4.1", {"VERSION": "0.4.1\n"})
+
+        with mock.patch.object(auto_release, "ROOT", self.repo):
+            self.assertEqual(
+                auto_release.version_commit_baseline("VERSION"), baseline
+            )
+
+    def test_version_baseline_skips_same_line_micro_release_bump(self):
+        self._commit(
+            "chore: baseline v0.4.12",
+            {"VERSION": "0.4.12\n", "src.txt": "base\n"},
+        )
+        baseline = self._git("rev-parse", "HEAD")
+        self._commit("fix: first fix", {"src.txt": "fix1\n"}, zh="第一个修复")
+        self._commit(
+            "chore(release): v0.4.12.1",
+            {"VERSION": "0.4.12.1\n", "CHANGELOG.md": "# Changelog\n"},
+        )
 
         with mock.patch.object(auto_release, "ROOT", self.repo):
             self.assertEqual(
@@ -647,8 +841,8 @@ class ReleaseLineHistoryTests(unittest.TestCase):
             result = auto_release.plan(self._config(), "2026-12-23")
 
         self.assertIsNotNone(result)
-        self.assertEqual(result["version"], "0.4.2")
-        self.assertEqual(result["tag"], "v0.4.2")
+        self.assertEqual(result["version"], "0.4.1.1")
+        self.assertEqual(result["tag"], "v0.4.1.1")
         self.assertEqual(
             [c["subject"] for c in result["commits"]],
             ["fix: pending 0.4.2 fix"],
@@ -680,6 +874,69 @@ class ReleaseLineHistoryTests(unittest.TestCase):
         )
         self.assertIn("待发布修复", result["notes"])
         self.assertNotIn("old released fix", result["notes"])
+
+    def test_fix_release_from_three_segment_version_releases_micro(self):
+        self._commit(
+            "chore: baseline v0.4.12",
+            {"VERSION": "0.4.12\n", "src.txt": "base\n"},
+        )
+        self._git("tag", "v0.4.12")
+        self._commit("fix: follow-up fix", {"src.txt": "fix\n"}, zh="后续修复")
+
+        with mock.patch.object(auto_release, "ROOT", self.repo):
+            result = auto_release.plan(self._config(), "2026-12-26")
+
+        self.assertIsNotNone(result)
+        self.assertEqual(result["version"], "0.4.12.1")
+        self.assertEqual(result["tag"], "v0.4.12.1")
+        self.assertEqual(result["bump"], 1)
+        self.assertIn("后续修复", result["notes"])
+
+        with mock.patch.object(auto_release, "ROOT", self.repo):
+            auto_release.apply_plan(self._config(), result)
+
+        self.assertEqual(
+            (self.repo / "VERSION").read_text(encoding="utf-8"), "0.4.12.1\n"
+        )
+        notes = self.repo / "docs/releases/v0.4.12.1.md"
+        self.assertTrue(notes.is_file())
+        self.assertIn("# v0.4.12.1", notes.read_text(encoding="utf-8"))
+        self.assertIn(
+            "## [0.4.12.1]",
+            (self.repo / "CHANGELOG.md").read_text(encoding="utf-8"),
+        )
+
+    def test_second_fix_after_micro_tag_bumps_micro_again(self):
+        self._commit(
+            "chore: baseline v0.4.12.1",
+            {"VERSION": "0.4.12.1\n", "src.txt": "base\n"},
+        )
+        self._git("tag", "v0.4.12.1")
+        self._commit("fix: second follow-up", {"src.txt": "fix\n"}, zh="第二次修复")
+
+        with mock.patch.object(auto_release, "ROOT", self.repo):
+            result = auto_release.plan(self._config(), "2026-12-26")
+
+        self.assertIsNotNone(result)
+        self.assertEqual(result["version"], "0.4.12.2")
+        self.assertEqual(result["tag"], "v0.4.12.2")
+        self.assertEqual(result["bump"], 1)
+
+    def test_feature_after_micro_tag_bumps_patch_and_drops_micro(self):
+        self._commit(
+            "chore: baseline v0.4.12.1",
+            {"VERSION": "0.4.12.1\n", "src.txt": "base\n"},
+        )
+        self._git("tag", "v0.4.12.1")
+        self._commit("feat: add search", {"src.txt": "search\n"}, zh="添加搜索")
+
+        with mock.patch.object(auto_release, "ROOT", self.repo):
+            result = auto_release.plan(self._config(), "2026-12-26")
+
+        self.assertIsNotNone(result)
+        self.assertEqual(result["version"], "0.4.13")
+        self.assertEqual(result["tag"], "v0.4.13")
+        self.assertEqual(result["bump"], 2)
 
 
 class ManualReleaseTests(unittest.TestCase):
@@ -726,7 +983,7 @@ class ManualReleaseTests(unittest.TestCase):
             f"chore(release): v{version}",
             {
                 "VERSION": f"{version}\n",
-                "docs/releases/v0.4.2.md": "# v0.4.2\n\n中文说明\n",
+                f"docs/releases/v{version}.md": f"# v{version}\n\n中文说明\n",
             },
         )
         self._git("tag", "-a", f"v{version}", "-m", f"v{version}")
@@ -740,6 +997,15 @@ class ManualReleaseTests(unittest.TestCase):
         self.assertEqual(result["tag"], "v0.4.2")
         self.assertEqual(result["mode"], "manual")
         self.assertEqual(result["bump"], "manual")
+
+    def test_manual_release_accepts_four_segment_version(self):
+        self._tagged_release("0.4.12.1")
+        with mock.patch.object(auto_release, "ROOT", self.repo):
+            result = auto_release.verify_manual_release(self.config, "0.4.12.1")
+        self.assertEqual(result["version"], "0.4.12.1")
+        self.assertEqual(result["tag"], "v0.4.12.1")
+        self.assertEqual(result["mode"], "manual")
+        self.assertIn("中文说明", result["notes"])
 
     def test_manual_release_rejects_head_after_tag(self):
         self._tagged_release("0.4.2")
@@ -831,6 +1097,29 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertLess(verify, build)
         self.assertLess(verify, commit)
         self.assertLess(verify, tag)
+
+    def test_workflow_paths_accept_four_segment_versions(self):
+        self.assertIn("docs/releases/v${{ steps.plan.outputs.version }}.md", self.text)
+        self.assertIn(
+            'git commit -m "chore(release): v${{ steps.plan.outputs.version }}"',
+            self.text,
+        )
+        self.assertIn(
+            "Fcitx5-BibiKeyboard-${{ steps.plan.outputs.version }}-test-arm64-v8a.apk",
+            self.text,
+        )
+        self.assertIn("0.4.12.1", self.text)
+
+    def test_fdroid_fallback_derives_four_segment_version_code(self):
+        fdroid = (
+            Path(__file__).resolve().parent.parent
+            / ".github"
+            / "workflows"
+            / "fdroid.yml"
+        ).read_text(encoding="utf-8")
+        self.assertIn("micro", fdroid)
+        self.assertIn("10000000", fdroid)
+        self.assertIn("10#", fdroid)
 
 
 if __name__ == "__main__":

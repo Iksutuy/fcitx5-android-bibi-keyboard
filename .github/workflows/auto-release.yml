@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: "Existing version to re-release from its checked-out tag (must match VERSION and HEAD; for example 0.4.2); leave empty for normal auto bump"
+        description: "Existing version to re-release from its checked-out tag (must match VERSION and HEAD; for example 0.4.2 or 0.4.12.1); leave empty for normal auto bump"
         required: false
 
 permissions:

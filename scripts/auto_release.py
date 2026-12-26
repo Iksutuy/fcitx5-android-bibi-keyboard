@@ -2,13 +2,15 @@
 """Compute and apply the next semantic version for this repository.
 
 The repository keeps its release metadata in tracked files:
-  - VERSION: current release version (X.Y.Z)
+  - VERSION: current release version (X.Y.Z or four-segment X.Y.Z.M)
   - CHANGELOG.md: Keep a Changelog style history
-  - docs/releases/vX.Y.Z.md: per-release notes used as the GitHub Release body
+  - docs/releases/vX.Y.Z.md or docs/releases/vX.Y.Z.M.md: per-release notes
+    used as the GitHub Release body
 
 Version rules (conventional commits, commits since the last release tag):
-  - `feat:` or `feat(scope):` -> minor bump
-  - `fix:` / `perf:` -> patch bump
+  - `fix:` / `perf:` -> micro bump (`0.4.12` -> `0.4.12.1`,
+    `0.4.12.1` -> `0.4.12.2`)
+  - `feat:` -> patch bump (`0.4.12.1` -> `0.4.13`, dropping the micro segment)
   - `BREAKING CHANGE:` in the body or `<type>!:` -> major bump
     (while major is 0, a breaking change bumps minor, per SemVer 0.x practice)
   - other types (`docs`, `chore`, `ci`, `test`, `refactor`, `build`) do not
@@ -23,7 +25,15 @@ release-config.json can pin the planner to a maintenance line:
   - `versionLine` (e.g. "0.4") restricts release tags and commit history to
     that major.minor line; the commit that introduced the line starts its
     history (same-line release bumps are not line boundaries);
-  - `bumpCeiling` ("patch" / "minor" / "major") caps the computed bump.
+  - `bumpCeiling` ("micro" / "patch" / "minor" / "major") caps the computed
+    bump; the fork pins `versionLine` "0.4" and `bumpCeiling` "patch", so
+    features and breaking changes stay on `0.4.x` while fixes ship as
+    micro releases.
+
+Tags (`vX.Y.Z` / `vX.Y.Z.M`), VERSION, CHANGELOG.md and the release-notes
+path all accept three- and four-segment versions. Android versionCode uses
+`major * 10_000_000 + minor * 100_000 + patch * 100 + micro` (times 10 plus
+the ABI id, see `version_code`).
 
 Release notes and changelog sections are bilingual (English + Chinese). Every
 commit included in a release must carry a `ZH: 中文说明` line in its body
@@ -33,7 +43,7 @@ producing incomplete bilingual notes.
 
 When a same-line release commit exists but its tag is missing, planning either
 reuses the tracked release notes (tag-only recovery) or, if commits landed
-after the release commit, releases those pending commits as the next patch.
+after the release commit, releases those pending commits as the next release.
 Already released history is never re-validated for `ZH:` translations.
 
 `--manual-release-version VERSION` validates a manual re-release: the requested
@@ -55,8 +65,24 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG_FILE = "release-config.json"
-SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?$")
 CONVENTIONAL_RE = re.compile(r"^([A-Za-z]+)(?:\(([^)]*)\))?(!)?:\s*(.+)$")
+
+# Bump levels from low to high: fix/perf -> micro, feat -> patch,
+# `<type>!` / BREAKING CHANGE -> major (minor while major is 0).
+BUMP_NONE = 0
+BUMP_MICRO = 1
+BUMP_PATCH = 2
+BUMP_MINOR = 3
+BUMP_MAJOR = 4
+BUMP_NAMES = ["none", "micro", "patch", "minor", "major"]
+
+# versionCode base encoding (X.Y.Z.M): minor 00-99, patch 000-999, micro 00-99.
+# Keep in sync with Versions.kt in build-logic (which appends *10 + abi id).
+VERSION_CODE_MINOR_MAX = 99
+VERSION_CODE_PATCH_MAX = 999
+VERSION_CODE_MICRO_MAX = 99
+MAX_BASE_VERSION_CODE = 2_147_483_647 // 10
 
 # type -> bilingual heading in changelog/release notes
 # Main sections are kept in the user-facing order Added / Changed / Fixed.
@@ -105,25 +131,53 @@ def run_git(*args: str, check: bool = True) -> str:
     return result.stdout.strip()
 
 
-def parse_semver(text: str) -> tuple[int, int, int]:
-    match = SEMVER_RE.match(text.strip().lstrip("v"))
+def parse_semver(text: str) -> tuple[int, int, int, int]:
+    """Parse X.Y.Z or X.Y.Z.M into (major, minor, patch, micro).
+
+    A three-segment version has micro 0. Segment ranges are validated so every
+    version maps to a distinct versionCode (see version_code).
+    """
+    match = SEMVER_RE.match(text.strip().lstrip("vV"))
     if not match:
         raise ValueError(f"not a semantic version: {text!r}")
-    return int(match.group(1)), int(match.group(2)), int(match.group(3))
+    major, minor, patch, micro = match.groups()
+    values = (int(major), int(minor), int(patch), int(micro or 0))
+    if (
+        values[1] > VERSION_CODE_MINOR_MAX
+        or values[2] > VERSION_CODE_PATCH_MAX
+        or values[3] > VERSION_CODE_MICRO_MAX
+    ):
+        raise ValueError(f"semantic version segment out of range: {text!r}")
+    return values
+
+
+def format_version(version: tuple[int, int, int, int]) -> str:
+    """Render a parsed version, omitting a zero micro segment."""
+    major, minor, patch, micro = version
+    if micro:
+        return f"{major}.{minor}.{patch}.{micro}"
+    return f"{major}.{minor}.{patch}"
 
 
 def version_code(version: str) -> int:
-    """Monotonic Android versionCode.
+    """Monotonic Android versionCode base (ABI suffix is added by callers).
 
-    0.1.z -> 100000 + z (keeps existing 0.1.3 -> 100003 and 0.1.4 -> 100004),
-    0.y.z (y >= 1) -> 100000 + (y - 1) * 1000 + z, and
-    1.y.z -> 1000000 + y * 1000 + z. Monotonic for all 0.y.z with y >= 1.
-    Keep in sync with Versions.kt in build-logic (which appends *10 + abiId).
+    Accepts X.Y.Z and four-segment X.Y.Z.M (micro defaults to 0). The base code
+    is major * 10_000_000 + minor * 100_000 + patch * 100 + micro, so
+    three-segment releases keep micro 0 and micro releases stay distinguishable:
+    0.4.12 -> 401200, 0.4.12.1 -> 401201, 0.4.12.2 -> 401202,
+    0.4.13 -> 401300, 0.5.0 -> 500000, 1.0.0 -> 10000000. Every three-segment
+    version is above its legacy code (0.4.12 was 103012). The maximum base is
+    Int.MAX_VALUE // 10 (214,748,364) so base * 10 + abi_id (max 4) fits in a
+    32-bit signed int; out-of-range segments raise ValueError instead of
+    silently colliding. Keep in sync with Versions.kt in build-logic (which
+    appends *10 + abiId).
     """
-    major, minor, patch = parse_semver(version)
-    if major == 0:
-        return 100000 + max(minor - 1, 0) * 1000 + patch
-    return major * 1_000_000 + minor * 1000 + patch
+    major, minor, patch, micro = parse_semver(version)
+    code = major * 10_000_000 + minor * 100_000 + patch * 100 + micro
+    if code > MAX_BASE_VERSION_CODE:
+        raise ValueError(f"versionCode base out of range for {version!r}: {code}")
+    return code
 
 
 def _resolve_commit(rev: str) -> str | None:
@@ -178,8 +232,8 @@ def is_release_commit(subject: str) -> bool:
 
 
 def compute_bump(commits: list[dict]) -> int:
-    """0 = none, 1 = patch, 2 = minor, 3 = major."""
-    level = 0
+    """0 = none, 1 = micro, 2 = patch, 3 = minor, 4 = major."""
+    level = BUMP_NONE
     for commit in commits:
         subject = commit["subject"].strip()
         if is_release_commit(subject):
@@ -188,25 +242,34 @@ def compute_bump(commits: list[dict]) -> int:
         body = commit.get("body", "") or ""
         breaking = bang or "BREAKING CHANGE:" in body or "BREAKING-CHANGE:" in body
         if breaking:
-            level = max(level, 3)
+            level = max(level, BUMP_MAJOR)
         elif ctype == "feat":
-            level = max(level, 2)
+            level = max(level, BUMP_PATCH)
         elif ctype in ("fix", "perf"):
-            level = max(level, 1)
+            level = max(level, BUMP_MICRO)
     return level
 
 
 def apply_bump(version: str, level: int) -> str:
-    major, minor, patch = parse_semver(version)
-    if level == 3:
+    """Apply a bump level to a three- or four-segment version.
+
+    0 keeps the canonical version, 1 bumps micro (0.4.12 -> 0.4.12.1,
+    0.4.12.1 -> 0.4.12.2), 2 bumps patch and drops micro (0.4.12.1 -> 0.4.13),
+    3 bumps minor, and 4 bumps major (or minor while major is 0, per SemVer
+    0.x practice).
+    """
+    major, minor, patch, micro = parse_semver(version)
+    if level >= BUMP_MAJOR:
         if major == 0:
             return f"0.{minor + 1}.0"
         return f"{major + 1}.0.0"
-    if level == 2:
+    if level == BUMP_MINOR:
         return f"{major}.{minor + 1}.0"
-    if level == 1:
+    if level == BUMP_PATCH:
         return f"{major}.{minor}.{patch + 1}"
-    return f"{major}.{minor}.{patch}"
+    if level == BUMP_MICRO:
+        return format_version((major, minor, patch, micro + 1))
+    return format_version((major, minor, patch, micro))
 
 
 def merged_release_tags(prefix: str = "v") -> list[str]:
@@ -225,7 +288,7 @@ def merged_release_tags(prefix: str = "v") -> list[str]:
 
 
 def _version_line(version: str) -> str:
-    major, minor, _patch = parse_semver(version)
+    major, minor, _patch, _micro = parse_semver(version)
     return f"{major}.{minor}"
 
 
@@ -311,13 +374,18 @@ def version_commit_baseline(version_file: str) -> str | None:
     return None
 
 
-BUMP_CEILINGS = {"patch": 1, "minor": 2, "major": 3}
+BUMP_CEILINGS = {
+    "micro": BUMP_MICRO,
+    "patch": BUMP_PATCH,
+    "minor": BUMP_MINOR,
+    "major": BUMP_MAJOR,
+}
 
 
 def bump_ceiling_for(config: dict) -> int | None:
     value = config.get("bumpCeiling")
     if value is None:
-        return 1 if config.get("versionLine") else None
+        return BUMP_PATCH if config.get("versionLine") else None
     key = str(value).strip().lower()
     if key not in BUMP_CEILINGS:
         raise SystemExit(f"invalid bumpCeiling in {CONFIG_FILE}: {value!r}")
@@ -662,7 +730,7 @@ def plan(config: dict, date: str) -> dict | None:
                 new_version = apply_bump(current, bump)
                 reason = (
                     f"{config['versionFile']} {current} + "
-                    f"{['none', 'patch', 'minor', 'major'][bump]} after "
+                    f"{BUMP_NAMES[bump]} after "
                     f"untagged release commit (base {base_tag})"
                 )
             elif current and parse_semver(current) > parse_semver(base_version):
@@ -692,7 +760,7 @@ def plan(config: dict, date: str) -> dict | None:
                     bump -= 1
                 computed = apply_bump(base_version, bump)
                 new_version = max(current, computed, key=parse_semver)
-                reason = f"{base_tag} + {['none', 'patch', 'minor', 'major'][bump]}"
+                reason = f"{base_tag} + {BUMP_NAMES[bump]}"
         else:
             base_tag = None
             # A release line with no prior tag starts at the current VERSION;
@@ -719,7 +787,7 @@ def plan(config: dict, date: str) -> dict | None:
             return None
         computed = apply_bump(base_version, bump)
         new_version = current if current and parse_semver(current) > parse_semver(computed) else computed
-        reason = f"{base_tag} + {['none', 'patch', 'minor', 'major'][bump]}"
+        reason = f"{base_tag} + {BUMP_NAMES[bump]}"
     else:
         base_tag = nearest_tag(prefix)
         commits = commits_since(base_tag)

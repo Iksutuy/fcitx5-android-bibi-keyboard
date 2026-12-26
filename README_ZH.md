@@ -46,6 +46,27 @@
 
 每个用户可见改动写一条 `ZH:` 行（缩进续行仍属于同一条 bullet），避免发布说明把大段中文挤成一整行。
 
+## 版本策略
+
+`VERSION` 支持三段 `X.Y.Z` 与四段 `X.Y.Z.M` 微版本。自动发布规划按 conventional commit 计算：
+
+- `fix:` / `perf:` → micro（`0.4.12` → `0.4.12.1`、`0.4.12.1` → `0.4.12.2`，缺少 micro 段时自动补上）；
+- `feat:` → patch（`0.4.12.1` → `0.4.13`，去除 micro 段）；
+- breaking（`!` 或 `BREAKING CHANGE:`）→ major，major 为 0 时按 0.x 规则升 minor，并受 `bumpCeiling` 限制；本 fork 固定 `versionLine` `0.4` 与 `bumpCeiling` `patch`，所以 feature 与 breaking 都留在 `0.4.x`；
+- `docs`/`chore`/`ci`/`test`/`refactor`/`build` 单独不会触发发布。
+
+标签、`VERSION`、`CHANGELOG.md`、`docs/releases/vX.Y.Z.md`/`vX.Y.Z.M.md` 与自动发布 workflow 路径同时兼容 3 段与 4 段版本，旧 3 段标签与历史仍可解析。Android `versionCode` 为 `major * 10,000,000 + minor * 100,000 + patch * 100 + micro`（micro 缺省为 0），再按 `* 10 + abi_id` 得到 APK 版本号：
+
+| 版本 | 基础 versionCode | arm64-v8a APK |
+| --- | --- | --- |
+| `0.4.12` | 401,200 | 4,012,002 |
+| `0.4.12.1` | 401,201 | 4,012,012 |
+| `0.4.13` | 401,300 | 4,013,002 |
+| `0.5.0` | 500,000 | 5,000,002 |
+| `1.0.0` | 10,000,000 | 100,000,002 |
+
+该映射对 3 段/4 段版本单调递增，且大于旧公式（0.4.12 旧值为基础 103,012 / arm64 1,030,122）；最终 Int 不溢出（minor 00–99、patch 000–999、micro 00–99）。
+
 ## 拼音 0.4.6
 
 - opt-in 学习记忆：`SelectionMemory` 与 `TypoAliasMemory`（默认关闭）记录重复选择/纠错；Android 备份排除四类学习文件，词典页提供独立“清除学习数据”入口。
@@ -66,7 +87,7 @@
 - 固定输入集与宿主评测：[docs/research/2026-12-23-pinyin-fixed-input-set.md](docs/research/2026-12-23-pinyin-fixed-input-set.md)。错音纠错将 Top-1 从 42/66 提升到 55/66，Top-5 从 49/66 提升到 58/66。
 - 随包 `qingjian.dict` 仍为 v0.4.1 的 zero 权重资产（SHA-256 `21d33ad0…`）；转换脚本支持实验性 `log` 权重，但全量加权在固定集上退化，因此不默认随包。详见 [docs/qingjian-dictionary.md](docs/qingjian-dictionary.md)。
 - CI 在源码清单、合并清单与最终 APK 上检查离线权限；Release 说明中英双语。
-- `versionCode` 随 `VERSION` 自动推导（例如 0.4.3 → 1,030,032），每次发布构建都会推进；公式与发布规划器、F-Droid 工作流一致。
+- `versionCode` 随 `VERSION` 自动推导，同时支持 3 段与 4 段版本（例如 0.4.12 → 基础 401,200 / arm64 4,012,002，0.4.12.1 → 基础 401,201 / arm64 4,012,012），每次发布构建都会推进；公式与发布规划器、F-Droid 工作流一致。
 
 ## BibiKeyboard 分支 — P2 语音/AIDL 加固（0.3.0）
 
@@ -132,6 +153,7 @@
 ### 常用语验证状态（已随 v0.4.7 发布）
 
 - 常用语与 Monica 桥客户端已随 [v0.4.7](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/tag/v0.4.7) 发布。云端 CI 覆盖常用语数据、加密、会话、面板与 IME 测试，以及 Monica 桥客户端测试。BiometricPrompt/Keystore、Binder 桥、Monica 迁移与输入焦点恢复的真机检查尚未执行；详见[验收记录](docs/research/2026-12-24-common-phrases-monica-acceptance.md)。
+- 面板内解锁键盘默认显示数字页（首次进入与重置后）；字母页（Shift 切换大小写）与符号页仍可切换，密码字符集、自动解锁与两轮设置确认不变。布局/静态测试覆盖默认页；仍需云端构建与真机键盘检查。
 - 在焦点恢复 spike 通过前，面板自动恢复保持关闭（`PHRASE_INPUT_VIEW_RESTORE_ENABLED=false`）；完成 Monica 授权/搜索后需手动重新打开键盘/面板。
 - 使用官方 Monica 的加密备份迁移时，v1 仅导入本地密码库，KeePass、MDBX、Bitwarden 条目不迁移。fork 保留官方包名但使用不同签名密钥，不是官方 Monica 发布版本。
 

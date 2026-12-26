@@ -13,7 +13,7 @@ import org.junit.Test
  * 面板内安全键盘布局的纯 JVM 测试。
  *
  * 验证三页键盘覆盖全部 94 个可打印非空白 ASCII 字符（字母页含 Shift 大小写），不产生空白/
- * 控制字符；每页都提供退格、取消、确认与切到其余两页的入口，避免用户被困。
+ * 控制字符；默认页为数字页；每页都提供退格、取消、确认与切到其余两页的入口，避免用户被困。
  */
 class PhraseUnlockKeyboardLayoutTest {
 
@@ -28,6 +28,22 @@ class PhraseUnlockKeyboardLayoutTest {
         assertEquals(94, typeable.size)
         assertFalse(typeable.any { it.isWhitespace() })
         assertFalse(typeable.any { Character.isISOControl(it) })
+    }
+
+    /** 默认页为数字页：进入解锁界面与 reset() 后第一行直接是 0–9。 */
+    @Test
+    fun `default page is digits`() {
+        assertEquals(
+            PhraseUnlockKeyboardMode.Digits,
+            PhraseUnlockKeyboardLayout.DEFAULT_MODE,
+        )
+        val firstRow = PhraseUnlockKeyboardLayout.rows(
+            PhraseUnlockKeyboardLayout.DEFAULT_MODE,
+        ).first()
+        val glyphs = firstRow
+            .filterIsInstance<PhraseUnlockKey.Glyph>()
+            .joinToString("") { it.normal.toString() }
+        assertEquals("1234567890", glyphs)
     }
 
     /** 行数必须等于真实 rows.size；默认/最大页行数与 ROW_COUNT 一致（Symbols 少一行）。 */
