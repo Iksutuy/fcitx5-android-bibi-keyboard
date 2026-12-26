@@ -4,113 +4,21 @@
 
 [English](README.md) | 简体中文
 
-## BibiKeyboard 分支 — 这个分支解决了哪些痛点？（含 0.4.0 官方上游同步）
+## BibiKeyboard 分支
 
-本分支（[Iksutuy/fcitx5-android-bibi-keyboard](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard)）基于上游 Fcitx5-Android，补充了在 Android/MIUI 上将 Fcitx 与 BiBi Keyboard 搭配使用时所需的语音/AIDL 行为。它针对三个真机痛点：
+本分支在 Fcitx5 for Android 上游基础上维护，面向 BiBi Keyboard、小米澎湃OS 等日常输入场景，重点提供：
 
-1. **后台麦克风被 Android/MIUI AppOps 静音**：当 BiBi 退到后台并进入空闲状态时，系统可能依据“仅在使用时允许”的 `RECORD_AUDIO` AppOps 策略静音它的 `AudioRecord`（日志中会出现 `App op 27 missing`、`AudioRecordImpl mute`）。此时 SpeechRecognizer 会话拿不到任何可听见的音频，因此在 Fcitx 中按住空格时不显示波形，也不会输入文字。0.2.2 的修复会检测出“已就绪但无声音”的 SpeechRecognizer 会话，并回退到 AIDL 语音引擎（按键仍按住时在当前会话内就地回退，否则在下次按下时回退）；配套的 BiBi 分支在启用 Background/Enhanced 保活期间，会让其麦克风前台服务保持存活。
-2. **SpeechRecognizer/AIDL 生命周期竞态**：快速按下/松开/再次按下、已取消却永不终止的会话、过期的终态回调错误释放了新的 waiter、始终无法连接的 AIDL pending bind、迟到的 partial/final/error 回调修改或解绑新会话，以及路由切换后由已失效的会话继续占用按键手势。0.3.0 版本新增了带 token 的 250 ms 抢占排空（preempt drain）与 fail-closed 超时、带生命周期清理的 5 s pending-bind 超时、回调的 generation/SID/editor/connection 校验，以及按当前活动引擎限定范围的 holding/路由清理。
-3. **语音回退与拼音回归风险**：本分支保留已在真机上确认的 0.2.2 行为（SpeechRecognizer 复用、音频静音时回退 AIDL、拼音输入正常），并抽取纯门控（pure gates）与测试，防止错误取消策略、过期回调、drain waiter 归属和路由清理发生回归。
+- **常用语面板**：在输入法键盘内管理、搜索和填充常用语，支持分组与快速选择。
+- **本地加密分组**：常用语可保存在本机加密分组中，支持指纹、自定义密码、面板内安全键盘（默认数字页，可切换字母/符号页）、正确密码自动解锁，以及“解锁后直到熄屏”的自动锁定策略；可在独立设置页调整解锁方式和自动锁定时间。
+- **Monica 密码桥**：通过 AIDL 将 Monica 密码库接入常用语面板，需配合 Monica fork 使用，不改变官方 Monica。
+- **语音输入兼容**：针对 Android / MIUI 的后台麦克风限制与 SpeechRecognizer/AIDL 生命周期竞态提供回退和加固，改善 BiBi Keyboard 语音输入稳定性。
+- **拼音与上游同步**：包含离线拼音错音纠错、区域模糊音预设、可选学习等增强，并持续同步官方 Fcitx5 for Android 上游。
 
-范围与验证：0.3.0 的验证包括 65 个针对性的 JVM 测试（0 failures / 0 errors）、PR #8 的全部 CI 检查，以及仅由 CI 产出的 arm64-v8a APK（versionName 0.3.0、测试签名、全部 24 个原生库与 CI 0.2.2 相同）。请**不要**使用本地构建的 release APK：此前 0.2.2 在本地重新编译原生库后启动即崩溃，因此发布产物必须来自 CI。P2 加固中的设备时序/生命周期路径仍需在真机上手动验证；参见 [docs/releases/v0.3.0.md](docs/releases/v0.3.0.md)、[CHANGELOG.md](CHANGELOG.md)、[PR #8](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/pull/8) 和 [PR #9](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/pull/9)。
-
-0.4.0 额外全量同步官方 `fcitx5-android/fcitx5-android` master `43ce62a6`（PR #11）：全部应用层修复/小特性、fcitx5/libime/chinese-addons/prebuilt 子模块更新，以及 AGP 9.5.3 / Kotlin 2.4.21 / Gradle 9.9.3 工具链升级；fork 的语音/AIDL/P2 定制全部保留。详见 [docs/releases/v0.4.0.md](docs/releases/v0.4.0.md)。
-
-上游同步：本 fork 现在同时跟踪官方 `fcitx5-android/fcitx5-android` 与 `BryceWG/fcitx5-android-bibi-keyboard`；当前审计、fork 定制不变量、冲突热点与合并流程见 [UPSTREAM_SYNC.md](UPSTREAM_SYNC.md)。
+常用语与加密数据只保存在本机；`phrasedb` 及解锁元数据已从 Android 自动备份和设备迁移中排除。Monica 密码桥不新增网络权限。
 
 ## 下载
 
-`master` 的发布线是 v0.4.7（上一版为 v0.4.6）：
-
-- **[v0.4.7 — Fcitx5-BibiKeyboard-0.4.7-test-arm64-v8a.apk](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/download/v0.4.7/Fcitx5-BibiKeyboard-0.4.7-test-arm64-v8a.apk)**（arm64-v8a，测试签名）
-- [发布页](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/tag/v0.4.7)
-
-`master` 保留 v0.4.x 功能基线：Fcitx5-android 加 BibiKeyboard 语音/AIDL 修复、随包青简词库与离线拼音错音纠错。融入青简本地引擎与模型的 0.5.x 系列在 [`fcitx5-qingjian`](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/tree/fcitx5-qingjian) 分支；v0.5.8 下载与模型说明见该分支的 [English README](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/blob/fcitx5-qingjian/README.md) / [简体中文 README](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/blob/fcitx5-qingjian/README_ZH.md)。
-
-本分支只维护 GitHub Release 产物。请使用上方链接下载；不支持本地构建的未签名 Release。
-
-## 发布说明格式
-
-发布说明由 `scripts/auto_release.py` 生成并存放在 `docs/releases/`。内容按 `Added / 新增`、`Changed / 变更`、`Fixed / 修复` 分节（docs/build/CI/tests/maintenance 等其他 conventional 类型按需追加），保留 commit 链接，并把每条中文 `ZH:` 段落渲染为独立 bullet：
-
-```markdown
-## Added / 新增
-
-- <英文 conventional commit 摘要> ([<短 hash>](<commit-url>))
-  - 中文：<第一段 ZH 说明>
-  - 中文：<第二段 ZH 说明>
-
-## Changed / 变更
-## Fixed / 修复
-```
-
-每个用户可见改动写一条 `ZH:` 行（缩进续行仍属于同一条 bullet），避免发布说明把大段中文挤成一整行。
-
-## 版本策略
-
-`VERSION` 支持三段 `X.Y.Z` 与四段 `X.Y.Z.M` 微版本。自动发布规划按 conventional commit 计算：
-
-- `fix:` / `perf:` → micro（`0.4.12` → `0.4.12.1`、`0.4.12.1` → `0.4.12.2`，缺少 micro 段时自动补上）；
-- `feat:` → patch（`0.4.12.1` → `0.4.13`，去除 micro 段）；
-- breaking（`!` 或 `BREAKING CHANGE:`）→ major，major 为 0 时按 0.x 规则升 minor，并受 `bumpCeiling` 限制；本 fork 固定 `versionLine` `0.4` 与 `bumpCeiling` `patch`，所以 feature 与 breaking 都留在 `0.4.x`；
-- `docs`/`chore`/`ci`/`test`/`refactor`/`build` 单独不会触发发布。
-
-标签、`VERSION`、`CHANGELOG.md`、`docs/releases/vX.Y.Z.md`/`vX.Y.Z.M.md` 与自动发布 workflow 路径同时兼容 3 段与 4 段版本，旧 3 段标签与历史仍可解析。Android `versionCode` 为 `major * 10,000,000 + minor * 100,000 + patch * 100 + micro`（micro 缺省为 0），再按 `* 10 + abi_id` 得到 APK 版本号：
-
-| 版本 | 基础 versionCode | arm64-v8a APK |
-| --- | --- | --- |
-| `0.4.12` | 401,200 | 4,012,002 |
-| `0.4.12.1` | 401,201 | 4,012,012 |
-| `0.4.13` | 401,300 | 4,013,002 |
-| `0.5.0` | 500,000 | 5,000,002 |
-| `1.0.0` | 10,000,000 | 100,000,002 |
-
-该映射对 3 段/4 段版本单调递增，且大于旧公式（0.4.12 旧值为基础 103,012 / arm64 1,030,122）；最终 Int 不溢出（minor 00–99、patch 000–999、micro 00–99）。
-
-## 拼音 0.4.6
-
-- opt-in 学习记忆：`SelectionMemory` 与 `TypoAliasMemory`（默认关闭）记录重复选择/纠错；Android 备份排除四类学习文件，词典页提供独立“清除学习数据”入口。
-- 实验性纠错：单编辑 `DeleteLetter` 随 `TypoCorrection` 开启；`TypoCorrectionTwoEdit` 为 opt-in（默认关闭），启用后可得到 `nnihooma → 你好吗`、`shhangnni → 上你`。默认固定集保持 Top-1 55/66、Top-5 58/66、MRR 0.8535、护栏 0。
-- opt-in 英文透传：`EnglishPassthrough`（默认关闭）仅对非完整拼音音节序列的纯小写 ASCII，精确命中英文词典时置 Top-1（如 `hello`、`ok`、`thanks`）；任意 ASCII 仍使用 `keyboard-us`，不支持中英混输。
-- 上下文/历史实验：冻结探针与 harness A/B 显示 0.3/0.4 权重无增量收益，context/carry 模式会触发护栏回退；**新增 HistoryWeight hook/配置判定为 No-Go**，保留现有 history/context 行为。
-- 私有 30 条 held-out 验收延后到维护者提供私有集；不提交伪造 held-out。见 [held-out 状态](docs/research/2026-12-24-pinyin-m3.3-heldout.md)。
-
-## 拼音 0.4.4
-
-- 拼音模糊设置新增区域预设（[实测结果](docs/research/2026-12-24-pinyin-fuzzy-presets.md)）：川渝/两湖/江浙沪/闽台/广东。预设只覆盖 10 个区域开关，不动 `L_R`、`U_OU`、`V_U` 及非区域选项；提供“自定义”和“清除区域模糊音”，默认配置不变。由于 `L_N` 本身是模糊音，包含它的预设会让部分精确输入的排序变化（例如 `jinni` → 经历、`nhao` → 良好），这是用户主动启用预设后的预期取舍，不影响默认模式。
-- 纠错候选在注释中显示通用后缀 `?`（如 `爱上你?`）；已有完整拼音注释合并为 `? (full pinyin)`（音节以 libime 的撇号分隔）。候选文本、选择和提交不变，标记跟随 `TypoCorrection` 开关。
-- 基线维护：宿主评测已与当前 `PartialFinal=false` 默认一致；固定集为 66 条/9 类，默认模式 Top-1 55/66、Top-5 58/66、护栏 0 违规。
-
-## 拼音 0.4.2
-
-- 离线编辑级错音纠错（新增 `TypoCorrection` 模糊音选项，默认开启）：连续重复字母折叠（`aishangnni` → 爱上你）、漏打插入、相邻换位、QWERTY 邻键与元音替换；原始精确候选优先，可在拼音模糊设置中关闭。
-- 固定输入集与宿主评测：[docs/research/2026-12-23-pinyin-fixed-input-set.md](docs/research/2026-12-23-pinyin-fixed-input-set.md)。错音纠错将 Top-1 从 42/66 提升到 55/66，Top-5 从 49/66 提升到 58/66。
-- 随包 `qingjian.dict` 仍为 v0.4.1 的 zero 权重资产（SHA-256 `21d33ad0…`）；转换脚本支持实验性 `log` 权重，但全量加权在固定集上退化，因此不默认随包。详见 [docs/qingjian-dictionary.md](docs/qingjian-dictionary.md)。
-- CI 在源码清单、合并清单与最终 APK 上检查离线权限；Release 说明中英双语。
-- `versionCode` 随 `VERSION` 自动推导，同时支持 3 段与 4 段版本（例如 0.4.12 → 基础 401,200 / arm64 4,012,002，0.4.12.1 → 基础 401,201 / arm64 4,012,012），每次发布构建都会推进；公式与发布规划器、F-Droid 工作流一致。
-
-## BibiKeyboard 分支 — P2 语音/AIDL 加固（0.3.0）
-
-本分支针对 BiBi 的语音 `RecognitionService` / AIDL 引擎。`0.3.0` 版本
-在真机已确认的 0.2.2 行为（SpeechRecognizer 复用、音频静音时回退 AIDL、
-拼音输入正常）之上加入 P2 加固：
-
-- **SpeechRecognizer 生命周期**：启动新会话前先执行 250 ms 的抢占排空
-  （preempt drain）；drain waiter 绑定 token/requestId 并带 fail-closed 超时；
-  同一目标启动失败时复用同一个 recognizer；并只针对
-  BUSY/server-disconnected/audio 错误执行取消（绝不递归触发
-  `ERROR_CLIENT`）。
-- **外部 AIDL 生命周期**：5 s 的 pending-bind 超时；在
-  editor/input-view/service 生命周期事件中执行清理；对 bind 与
-  result/error 回调执行 generation 校验；并提供专门的启动失败提示文案。
-- **路由**：按当前活动引擎限定 holding 范围；在路由切换 / 无可用路由 /
-  input view 隐藏时清理 pending 的主 AIDL bind，同时保留终态后的
-  纠错观察（post-final correction observation）。
-
-发布说明：[docs/releases/v0.3.0.md](docs/releases/v0.3.0.md) ·
-[CHANGELOG.md](CHANGELOG.md) · [PR #8](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/pull/8)。
-发布用 APK 仅由 CI 构建。P2 的时序/生命周期路径仍需在真机上手动验证；
-已知限制请参阅发布说明。
+从 [Releases](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases) 下载最新的 arm64-v8a 测试 APK，或查看 [发布页](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases)。
 
 ## 项目状态
 
@@ -139,27 +47,17 @@
 - 符号与 Emoji 选择器
 - 插件系统，可从其他已安装的 APK 加载附加组件
 - 使用物理键盘时显示悬浮候选词面板
+- 常用语面板、本地加密分组与 Monica AIDL 密码桥
+- 语音输入兼容与拼音纠错增强
 
 ### 计划中的功能
 
 - 可自定义的键盘布局
 - 更多输入法（通过插件）
 
-### 常用语隐私（已随 v0.4.7 发布）
-
-- 常用语（含加密分组）仅保存在本机，不导出；`phrasedb` 数据库文件（`phrasedb`、`phrasedb-wal`、`phrasedb-shm`、`phrasedb-journal`）已从 Android 自动备份和设备迁移中排除。
-- Monica 密码桥需要单独构建并显式授权的 Monica fork，不支持官方 Monica；这些功能不新增网络权限。
-
-### 常用语验证状态（已随 v0.4.7 发布）
-
-- 常用语与 Monica 桥客户端已随 [v0.4.7](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/tag/v0.4.7) 发布。云端 CI 覆盖常用语数据、加密、会话、面板与 IME 测试，以及 Monica 桥客户端测试。BiometricPrompt/Keystore、Binder 桥、Monica 迁移与输入焦点恢复的真机检查尚未执行；详见[验收记录](docs/research/2026-12-24-common-phrases-monica-acceptance.md)。
-- 面板内解锁键盘默认显示数字页（首次进入与重置后）；字母页（Shift 切换大小写）与符号页仍可切换，密码字符集、自动解锁与两轮设置确认不变。布局/静态测试覆盖默认页；仍需云端构建与真机键盘检查。
-- 在焦点恢复 spike 通过前，面板自动恢复保持关闭（`PHRASE_INPUT_VIEW_RESTORE_ENABLED=false`）；完成 Monica 授权/搜索后需手动重新打开键盘/面板。
-- 使用官方 Monica 的加密备份迁移时，v1 仅导入本地密码库，KeePass、MDBX、Bitwarden 条目不迁移。fork 保留官方包名但使用不同签名密钥，不是官方 Monica 发布版本。
-
 ### 第三方声明
 
-- `libs/monica-bridge-api` 是固定在 `Iksutuy/monica-bridge-api` commit `8caa6f4` 的 git submodule，采用 MIT License；归属与完整许可证文本见 [NOTICE](NOTICE)。本仓库的 `LICENSE` 仍为 LGPL-2.1。
+- `libs/monica-bridge-api` 是固定在 `Iksutuy/monica-bridge-api` 的 git submodule，采用 MIT License；归属与完整许可证文本见 [NOTICE](NOTICE)。本仓库的 `LICENSE` 为 LGPL-2.1。
 
 ## 截图
 
@@ -183,8 +81,8 @@ Matrix 房间：https://matrix.to/#/#fcitx5-android:mozilla.org
 
 ### 依赖
 
-- Android SDK Platform 与 Build-Tools 35。
-- Android NDK（Side by side）25 与 CMake 3.22.1，可通过 Android Studio 中的 SDK Manager 或 `sdkmanager` 命令行安装。
+- Android SDK Platform 与 Build-Tools 36。
+- Android NDK（Side by side）28.0.13004108 与 CMake 3.31.6，可通过 Android Studio 中的 SDK Manager 或 `sdkmanager` 命令行安装。
 - [KDE/extra-cmake-modules](https://github.com/KDE/extra-cmake-modules)
 - GNU Gettext >= 0.20（用于提供 `msgfmt` 可执行文件；如果确实只能使用 gettext <= 0.19，请安装 `appstream`。）
 
@@ -206,7 +104,7 @@ Matrix 房间：https://matrix.to/#/#fcitx5-android:mozilla.org
 首先，克隆本仓库并拉取所有子模块：
 
 ```shell
-git clone git@github.com:fcitx5-android/fcitx5-android.git
+git clone git@github.com:Iksutuy/fcitx5-android-bibi-keyboard.git
 git submodule update --init --recursive
 ```
 

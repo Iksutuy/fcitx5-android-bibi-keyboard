@@ -1,169 +1,63 @@
 # fcitx5-android
 
-[Fcitx5](https://github.com/fcitx/fcitx5) input method framework and engines ported to Android.
+Android port of the [Fcitx5](https://github.com/fcitx/fcitx5) input method framework and engine.
 
-English | [简体中文](README_ZH.md)
+[English](README.md) | [简体中文](README_ZH.md)
 
-## BibiKeyboard fork — what pain points does this fork solve?
+## BibiKeyboard fork
 
-This fork ([Iksutuy/fcitx5-android-bibi-keyboard](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard)) keeps upstream Fcitx5-Android and adds the speech/AIDL behavior needed when Fcitx is used together with BiBi Keyboard on Android/MIUI. It targets three real-device pain points:
+This fork builds on Fcitx5 for Android for daily input with BiBi Keyboard and Xiaomi HyperOS, adding:
 
-1. **Background microphone silently muted by Android/MIUI AppOps**: when BiBi is backgrounded and becomes idle, the system can silence its `AudioRecord` under the while-in-use `RECORD_AUDIO` AppOps policy (`App op 27 missing`, `AudioRecordImpl mute`). A SpeechRecognizer session then gets no audible audio, so holding Space in Fcitx shows no waveform and produces no text. The 0.2.2 fix detects a ready-but-silent SpeechRecognizer session and falls back to the AIDL voice engine (in place while the key is still held, otherwise on the next press); the companion BiBi fork keeps its microphone foreground service alive while Background/Enhanced keep-alive is enabled.
-2. **SpeechRecognizer/AIDL lifecycle races**: rapid press/release/re-press, cancelled sessions that never terminate, stale terminal callbacks releasing a new waiter, pending AIDL binds that never connect, late partial/final/error callbacks editing or unbinding a new session, and route changes leaving a dead session holding the key gesture. Release 0.3.0 adds a tokenized 250 ms preempt drain with fail-closed timeout, a 5 s pending-bind timeout with lifecycle cleanup, callback generation/SID/editor/connection guards, and active-engine-scoped holding/routing cleanup.
-3. **Voice fallback and Pinyin regression risk**: the fork preserves the device-confirmed 0.2.2 behavior (SpeechRecognizer reuse, muted-audio AIDL fallback, working Pinyin input) and extracts pure gates/tests so error-cancel policy, stale callbacks, drain-waiter ownership, and route cleanup do not regress.
+- **Common phrases panel**: manage, search and fill common phrases from inside the keyboard, with groups and quick selection.
+- **Local encrypted groups**: keep common phrases in on-device encrypted groups with fingerprint or custom-password unlock, an in-panel secure keyboard (opens on digits, with letters/symbols pages), automatic submit on a correct password, and an unlock-until-screen-off option; unlock behavior and auto-lock timing live on a dedicated settings page.
+- **Monica password bridge**: connects the Monica password vault to the common phrases panel over AIDL. It requires the Monica fork and does not modify official Monica.
+- **Voice input compatibility**: fallback and hardening for Android/MIUI background microphone restrictions and SpeechRecognizer/AIDL lifecycle races.
+- **Pinyin and upstream sync**: offline pinyin typo correction, regional fuzzy presets and optional learning, while tracking upstream Fcitx5 for Android.
 
-Scope and verification: 0.3.0 was validated with 65 focused JVM tests (0 failures/errors), all PR #8 CI checks, and the CI-only arm64-v8a APK (versionName 0.3.0, test signer, all 24 native libraries identical to CI 0.2.2). Do **not** use a local release APK: an earlier local native rebuild of 0.2.2 crashed at startup, so the release artifact must come from CI. Device timing/lifecycle paths of the P2 hardening still require manual verification; see [docs/releases/v0.3.0.md](docs/releases/v0.3.0.md), [CHANGELOG.md](CHANGELOG.md), [PR #8](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/pull/8) and [PR #9](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/pull/9).
-
-Upstream sync: this fork now tracks both official `fcitx5-android/fcitx5-android` and `BryceWG/fcitx5-android-bibi-keyboard`; the current audit, fork-only invariants, conflict hotspots and merge procedure are documented in [UPSTREAM_SYNC.md](UPSTREAM_SYNC.md).
+Common phrases and encrypted data stay on-device; `phrasedb` and unlock metadata are excluded from Android auto backup and device transfer. The Monica bridge adds no network permission.
 
 ## Download
 
-v0.4.7 is the release line for `master` (v0.4.6 is the previous release):
-
-- **[v0.4.7 — Fcitx5-BibiKeyboard-0.4.7-test-arm64-v8a.apk](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/download/v0.4.7/Fcitx5-BibiKeyboard-0.4.7-test-arm64-v8a.apk)** (arm64-v8a, test-signed)
-- [Release page](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/tag/v0.4.7)
-
-`master` keeps the v0.4.x feature baseline: Fcitx5-android plus the BibiKeyboard voice/AIDL fixes, bundled Qingjian dictionary and offline Pinyin typo correction. The Qingjian-integrated 0.5.x line lives on the [`fcitx5-qingjian`](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/tree/fcitx5-qingjian) branch; see its [English README](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/blob/fcitx5-qingjian/README.md) or [简体中文 README](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/blob/fcitx5-qingjian/README_ZH.md) for the v0.5.8 release and model documentation.
-
-Only GitHub Releases are maintained for this fork. Use the asset linked above; local unsigned release builds are not supported.
-
-## Release notes format
-
-Release notes are generated by `scripts/auto_release.py` and stored under `docs/releases/`. They are grouped by `Added / 新增`, `Changed / 变更`, `Fixed / 修复` (other conventional types such as docs/build/CI/tests/maintenance follow when present), keep the commit link, and render every Chinese `ZH:` paragraph as its own bullet:
-
-```markdown
-## Added / 新增
-
-- <English conventional-commit summary> ([<short hash>](<commit-url>))
-  - 中文：<first ZH paragraph>
-  - 中文：<second ZH paragraph>
-
-## Changed / 变更
-## Fixed / 修复
-```
-
-Write one `ZH:` line per user-visible point (indented continuation lines stay in the same bullet) so release notes stay readable instead of one long Chinese line.
-
-## Versioning
-
-`VERSION` accepts three-segment `X.Y.Z` and four-segment `X.Y.Z.M` micro versions. The auto-release planner maps conventional commits as follows:
-
-- `fix:` / `perf:` → micro bump (`0.4.12` → `0.4.12.1`, `0.4.12.1` → `0.4.12.2`; the micro segment is added when absent);
-- `feat:` → patch bump (`0.4.12.1` → `0.4.13`, dropping the micro segment);
-- breaking changes (`!` or `BREAKING CHANGE:`) → major, or minor while major is 0 (0.x), capped by `bumpCeiling`; this fork pins `versionLine` `0.4` and `bumpCeiling` `patch`, so feature and breaking commits stay on `0.4.x`;
-- `docs`/`chore`/`ci`/`test`/`refactor`/`build` alone do not trigger a release.
-
-Tags, `VERSION`, `CHANGELOG.md`, `docs/releases/vX.Y.Z.md`/`vX.Y.Z.M.md` and the auto-release workflow paths accept both 3- and 4-segment versions; old 3-segment tags and history remain readable. Android `versionCode` is `major * 10,000,000 + minor * 100,000 + patch * 100 + micro` (micro defaults to 0), then `* 10 + abi_id` for the APK:
-
-| Version | Base versionCode | arm64-v8a APK |
-| --- | --- | --- |
-| `0.4.12` | 401,200 | 4,012,002 |
-| `0.4.12.1` | 401,201 | 4,012,012 |
-| `0.4.13` | 401,300 | 4,013,002 |
-| `0.5.0` | 500,000 | 5,000,002 |
-| `1.0.0` | 10,000,000 | 100,000,002 |
-
-This mapping is monotonic across 3- and 4-segment releases, exceeds legacy codes (0.4.12 was base 103,012 / arm64 1,030,122), and keeps the final Int code in range (minor 00–99, patch 000–999, micro 00–99).
-
-## Pinyin 0.4.6
-
-- Opt-in learning memory: `SelectionMemory` and `TypoAliasMemory` (both default off) remember repeated selections/corrections; Android backup excludes all four learning files and the dictionary page has an independent "Clear learning data" action.
-- Experimental typo correction: single-edit `DeleteLetter` now follows `TypoCorrection`; `TypoCorrectionTwoEdit` is opt-in (default off) and enables two-edit candidates such as `nnihooma → 你好吗` and `shhangnni → 上你`. Default fixed set remains Top-1 55/66, Top-5 58/66, MRR 0.8535, guardrail 0.
-- Opt-in English passthrough: `EnglishPassthrough` (default off) promotes an exact English dictionary word to Top-1 only for lower-case ASCII input that is not a complete pinyin syllable sequence (e.g. `hello`, `ok`, `thanks`); arbitrary ASCII still uses `keyboard-us`, and mixed input is not supported.
-- Context/history experiment: frozen probe scenarios and harness A/B show no incremental benefit from tuning `HistoryWeight` 0.3/0.4 and context/carry modes trigger a guardrail regression; **No-Go for a new HistoryWeight hook/config**, existing history/context behavior is retained.
-- Private held-out 30-case acceptance is deferred until the maintainer provides the private set; no fake held-out is committed. See [held-out status](docs/research/2026-12-24-pinyin-m3.3-heldout.md).
-
-## Pinyin 0.4.4
-
-- Regional fuzzy-pinyin presets in Pinyin fuzzy settings ([measured results](docs/research/2026-12-24-pinyin-fuzzy-presets.md)): 川渝/两湖/江浙沪/闽台/广东. A preset overwrites only the 10 regional switches (and leaves `L_R`, `U_OU`, `V_U` and non-regional options untouched); "Custom" and "Clear regional fuzzy" are available, and the default remains unchanged. Because `L_N` is intentionally fuzzy, presets that include it can rank ambiguous exact inputs differently (for example `jinni` → 经历, `nhao` → 良好); this is an opt-in tradeoff, not the default.
-- Typo-corrected candidates now show a trailing `?` in the candidate comment (for example `爱上你?`); an existing full-pinyin comment is merged as `? (full pinyin)` (libime apostrophe-separated syllables). Candidate text, selection and submission are unchanged, and the marker follows `TypoCorrection`.
-- Baseline maintenance: the host benchmark now matches the current `PartialFinal=false` default; fixed set is 66 cases / 9 categories, with Top-1 55/66, Top-5 58/66 and 0 guardrail violations in default mode.
-
-## Pinyin 0.4.2
-
-- Offline edit-level typo correction (new `TypoCorrection` fuzzy option, enabled by default): repeated-letter collapse (`aishangnni` → 爱上你), missing-letter insertion, adjacent swap, QWERTY neighbor-key and vowel substitution; exact input remains first and the option can be disabled in Pinyin fuzzy settings.
-- Fixed input set and host benchmark: [docs/research/2026-12-23-pinyin-fixed-input-set.md](docs/research/2026-12-23-pinyin-fixed-input-set.md). Typo correction improves Top-1 from 42/66 to 55/66 and Top-5 from 49/66 to 58/66.
-- The bundled `qingjian.dict` remains the zero-weight v0.4.1 asset (SHA-256 `21d33ad0…`); the frequency converter supports an experimental `log` mode, but full weighting regressed the fixed set, so it is not shipped by default. See [docs/qingjian-dictionary.md](docs/qingjian-dictionary.md).
-- Source/merged-manifest and final-APK offline permission gates run in CI; Release notes are bilingual Chinese/English.
-- `versionCode` is derived from `VERSION` and accepts both 3- and 4-segment versions (for example 0.4.12 → base 401,200 / arm64 4,012,002, 0.4.12.1 → base 401,201 / arm64 4,012,012), so every release build advances it; the formula matches the release planner and F-Droid workflow.
-
-## BibiKeyboard fork — P2 speech/AIDL hardening + official upstream sync (0.4.0)
-
-This fork targets BiBi's voice `RecognitionService` / AIDL engine. Release
-`0.3.0` adds P2 hardening on top of the device-confirmed 0.2.2 behavior
-(SpeechRecognizer reuse, muted-audio AIDL fallback, working Pinyin input):
-
-- **SpeechRecognizer lifecycle**: 250 ms preempt drain before starting a new
-  session, token/requestId-bound drain waiter with fail-closed timeout, reuse
-  of the same recognizer on same-target start failure, and targeted
-  BUSY/server-disconnected/audio error cancellation (never recursive
-  `ERROR_CLIENT`).
-- **External AIDL lifecycle**: 5 s pending-bind timeout, cleanup on
-  editor/input-view/service lifecycle events, generation checks for bind and
-  result/error callbacks, and dedicated start-failure strings.
-- **Routing**: active-engine-scoped holding, pending primary AIDL bind cleanup
-  on route switch / no available route / input view hidden, while preserving
-  post-final correction observation.
-
-Release notes: [docs/releases/v0.3.0.md](docs/releases/v0.3.0.md) ·
-[CHANGELOG.md](CHANGELOG.md) · [PR #8](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/pull/8).
-Release APKs are built by CI only. P2 timing/lifecycle paths still require
-manual device verification; see the release notes for known limitations.
-
-Release `0.4.0` additionally syncs official `fcitx5-android/fcitx5-android`
-master `43ce62a6` (PR #11) with all app fixes/small features, updated
-fcitx5/libime/chinese-addons/prebuilt submodules, and the toolchain upgrade
-AGP 9.5.3 / Kotlin 2.4.21 / Gradle 9.9.3 while keeping every fork
-voice/AIDL/P2 customization. See [docs/releases/v0.4.0.md](docs/releases/v0.4.0.md).
+Get the latest arm64-v8a test APK from [Releases](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases).
 
 ## Project status
 
-### Supported Languages
+### Supported languages
 
-- English (with spell check)
+- English (with spell checking)
 - Chinese
-  - Pinyin, Shuangpin, Wubi, Cangjie and custom tables (built-in, powered by [fcitx5-chinese-addons](https://github.com/fcitx/fcitx5-chinese-addons))
-  - Zhuyin/Bopomofo (via [Chewing Plugin](./plugin/chewing))
-  - Jyutping (via [Jyutping Plugin](./plugin/jyutping/), powered by [libime-jyutping](https://github.com/fcitx/libime-jyutping))
-- Vietnamese (via [UniKey Plugin](./plugin/unikey), supports Telex, VNI and VIQR)
-- Japanese (via [Anthy Plugin](./plugin/anthy))
-- Korean (via [Hangul Plugin](./plugin/hangul))
-- Sinhala (via [Sayura Plugin](./plugin/sayura))
-- Thai (via [Thai Plugin](./plugin/thai))
-- Generic (via [RIME Plugin](./plugin/rime), supports importing custom schemas)
+  - Pinyin, Shuangpin, Wubi, Cangjie and custom tables (built in via [fcitx5-chinese-addons](https://github.com/fcitx/fcitx5-chinese-addons))
+  - Zhuyin/Bopomofo (via [Chewing plugin](./plugin/chewing))
+  - Jyutping (via [Jyutping plugin](./plugin/jyutping/), powered by [libime-jyutping](https://github.com/fcitx/libime-jyutping))
+- Vietnamese (via [UniKey plugin](./plugin/unikey), Telex, VNI and VIQR)
+- Japanese (via [Anthy plugin](./plugin/anthy))
+- Korean (via [Hangul plugin](./plugin/hangul))
+- Sinhala (via [Sayura plugin](./plugin/sayura))
+- Thai (via [Thai plugin](./plugin/thai))
+- Rime (via [Rime plugin](./plugin/rime), custom schemas supported)
 
-### Implemented Features
+### Implemented features
 
-- Virtual Keyboard (layout not customizable yet)
+- Virtual keyboard (layout customization pending)
 - Expandable candidate view
 - Clipboard management (plain text only)
-- Theming (custom color scheme, background image and dynamic color aka monet color after Android 12)
-- Popup preview on key press
-- Long press popup keyboard for convenient symbol input
-- Symbol and Emoji picker
-- Plugin System for loading addons from other installed apk
-- Floating candidates panel when using physical keyboard
+- Themes (custom colors, background images and Android 12+ Monet dynamic color)
+- Key press popups
+- Long-press symbol picker
+- Symbol and emoji pickers
+- Plugin system for loading add-ons from other installed APKs
+- Floating candidate panel with a physical keyboard
+- Common phrases panel, local encrypted groups and the Monica AIDL password bridge
+- Voice input compatibility and pinyin typo-correction enhancements
 
-### Planned Features
+### Planned features
 
-- Customizable keyboard layout
-- More input methods (via plugin)
+- Customizable keyboard layouts
+- More input methods via plugins
 
-### Common phrases privacy (released in v0.4.7)
+### Third-party notice
 
-- Common phrases, including the encrypted group, are stored only on this device and are not exported. The `phrasedb` database files (`phrasedb`, `phrasedb-wal`, `phrasedb-shm`, `phrasedb-journal`) are excluded from Android auto backup and device transfer.
-- The Monica password bridge requires a separately built and explicitly authorized Monica fork; upstream Monica is not supported. No network permission is added for these features.
-
-### Common phrases verification status (released in v0.4.7)
-
-- Common phrases and the Monica bridge client shipped in [v0.4.7](https://github.com/Iksutuy/fcitx5-android-bibi-keyboard/releases/tag/v0.4.7). Cloud CI covers the phrase data/encryption/session/panel/IME tests and the Monica bridge client tests. Real-device checks for BiometricPrompt/Keystore, the Binder bridge, Monica migration and input focus recovery have not been run yet; see the [acceptance record](docs/research/2026-12-24-common-phrases-monica-acceptance.md).
-- The in-panel unlock keyboard opens on the digits page by default (including after reset); the letters (Shift for uppercase) and symbols pages remain switchable, and the password charset, auto-unlock and two-round setup confirmation are unchanged. Layout/static tests cover the default page; cloud builds and real-device keyboard checks are still required.
-- Automatic phrase panel restore stays disabled (`PHRASE_INPUT_VIEW_RESTORE_ENABLED=false`) until the focus-restore spike passes; after Monica authorization/search the keyboard/panel must be reopened manually.
-- Migrating from official Monica with its encrypted backup imports only the local vault; KeePass, MDBX and Bitwarden entries are not migrated in v1. The fork keeps the official package name but uses a different signing key and is not an official Monica release.
-
-### Third-party notices
-
-- `libs/monica-bridge-api` is a git submodule pinned to `Iksutuy/monica-bridge-api` commit `8caa6f4` and is licensed under the MIT License. See [NOTICE](NOTICE) for attribution and the full license text; the repository's own `LICENSE` remains LGPL-2.1.
+- `libs/monica-bridge-api` is a git submodule pinned to `Iksutuy/monica-bridge-api`, licensed under MIT; attribution and the full license text are in [NOTICE](NOTICE). This repository's `LICENSE` remains LGPL-2.1.
 
 ## Screenshots
 
@@ -187,8 +81,8 @@ Discuss on Telegram: [@fcitx5_android_group](https://t.me/fcitx5_android_group) 
 
 ### Dependencies
 
-- Android SDK Platform & Build-Tools 35.
-- Android NDK (Side by side) 25 & CMake 3.22.1, they can be installed using SDK Manager in Android Studio or `sdkmanager` command line.
+- Android SDK Platform & Build-Tools 36.
+- Android NDK (Side by side) 28.0.13004108 & CMake 3.31.6, they can be installed using SDK Manager in Android Studio or `sdkmanager` command line.
 - [KDE/extra-cmake-modules](https://github.com/KDE/extra-cmake-modules)
 - GNU Gettext >= 0.20 (for `msgfmt` binary; or install `appstream` if you really have to use gettext <= 0.19.)
 
@@ -210,7 +104,7 @@ Discuss on Telegram: [@fcitx5_android_group](https://t.me/fcitx5_android_group) 
 First, clone this repository and fetch all submodules:
 
 ```shell
-git clone git@github.com:fcitx5-android/fcitx5-android.git
+git clone git@github.com:Iksutuy/fcitx5-android-bibi-keyboard.git
 git submodule update --init --recursive
 ```
 
