@@ -555,7 +555,7 @@ class PhraseVaultManager(
                     vault.touch(groupId)
                 }
                 passwordThrottle.recordSuccess(groupId)
-                recordPasswordLengthBestEffort(groupId, password.size)
+                recordPasswordLengthBestEffort(groupId, passwordCodePointLength(password))
             }
         } finally {
             password.fill('\u0000')
@@ -609,6 +609,9 @@ class PhraseVaultManager(
                     iterations = passwordIterations,
                     keyVersion = keyVersion,
                 )
+                // 密码包装已落库即同步长度元数据（在取消/锁定检查之前）：后续即使取消，包装与长度
+                // 也保持一致；记录失败会尽力清理旧值，不残留过期长度。
+                recordPasswordLengthBestEffort(groupId, passwordCodePointLength(password))
                 // 写库后、提交会话前再次检查取消/锁定；取消时密码包装可留待下次解锁，但不得建立会话。
                 currentCoroutineContext().ensureActive()
                 ensureEpochCurrent(epochAtStart)
@@ -620,7 +623,6 @@ class PhraseVaultManager(
                     vault.touch(groupId)
                 }
                 passwordThrottle.recordSuccess(groupId)
-                recordPasswordLengthBestEffort(groupId, password.size)
             }
         } finally {
             password.fill('\u0000')
@@ -678,12 +680,14 @@ class PhraseVaultManager(
                     iterations = passwordIterations,
                     expectedKeyVersion = secret.keyVersion,
                 )
+                // 新密码包装已落库即同步长度元数据（在取消/锁定检查之前）：即使随后取消，旧长度也
+                // 不会残留；记录失败会尽力清理旧值，避免自动提交按错误长度触发。
+                recordPasswordLengthBestEffort(groupId, passwordCodePointLength(password))
                 currentCoroutineContext().ensureActive()
                 ensureEpochCurrent(epochAtStart)
                 if (vault.isUnlocked(groupId)) {
                     vault.touch(groupId)
                 }
-                recordPasswordLengthBestEffort(groupId, password.size)
             }
         } finally {
             password.fill('\u0000')
@@ -723,16 +727,35 @@ class PhraseVaultManager(
     }
 
     /**
+     * 计算与 [PhrasePasswordPolicy] 一致的密码长度（Unicode 码点数，而非 UTF-16 Char 数）。
+     *
+     * 面板安全键盘仅产生 ASCII（Char 数与码点数相同），但完整解锁页/管理页允许补充平面字符；
+     * 统一按码点计数可避免含 emoji 的密码在面板自动提交时使用错误长度。
+     *
+     * @param password 密码字符数组（不修改内容）。
+     * @return Unicode 码点数。
+     */
+    private fun passwordCodePointLength(password: CharArray): Int =
+        Character.codePointCount(password, 0, password.size)
+
+    /**
      * 尽力记录密码长度 UX 元数据；元数据仅影响自动提交时机，写入失败不得改变解锁/设置密码结果。
      *
+     * 写入失败时尽力清理该分组的旧长度：旧值可能来自上一版密码，保留会让自动提交在错误长度
+     * 触发；清理后至多退化为手动提交，直到下次成功解锁/设置密码重新记录。
+     *
      * @param groupId 加密分组 id。
-     * @param length 已通过策略校验的密码长度。
+     * @param length 已通过策略校验的密码长度（Unicode 码点数）。
      */
     private fun recordPasswordLengthBestEffort(groupId: Long, length: Int) {
         try {
             passwordLengthStore.record(groupId, length)
         } catch (_: RuntimeException) {
-            // 元数据缺失/写入失败只退化为手动提交，不影响已完成的密码验证或密码包装写入。
+            try {
+                passwordLengthStore.clear(groupId)
+            } catch (_: RuntimeException) {
+                // 元数据清理也失败时无法进一步处理；残留长度仅影响自动提交时机，无法绕过密码验证。
+            }
         }
     }
 

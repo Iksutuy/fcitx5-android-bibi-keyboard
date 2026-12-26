@@ -10,9 +10,10 @@ import org.fcitx.fcitx5.android.data.phrase.PhraseLimits
 /**
  * 备用密码长度的非敏感 UX 元数据存储（仅用于面板内自动提交时机，不参与任何认证）。
  *
- * 只保存 4–64 的密码字符数，**不保存密码、密码哈希、盐、密钥或密文**。元数据缺失、越界或
- * 类型异常时统一返回 null（退化为手动点“解锁”）；即使被改写为其他合法长度，最坏也只是提前
- * 触发一次真实的 KDF/AES-GCM 校验并受现有失败次数/冷却约束，无法绕过密码验证。
+ * 只保存 4–64 的密码 Unicode 码点数，**不保存密码、密码哈希、盐、密钥或密文**。元数据缺失、
+ * 越界或类型异常时统一返回 null（退化为手动点“解锁”）。即使被改写为其他合法长度，最坏是
+ * 在错误时机（例如偏短的前缀）触发**一次**真实 KDF/AES-GCM 校验并累计一次失败；失败后自动
+ * 提交会被解除并切回手动提示，不会循环自动提交；仍受失败次数/冷却约束，无法绕过密码验证。
  */
 interface PhrasePasswordLengthStore {
     /**
@@ -27,7 +28,7 @@ interface PhrasePasswordLengthStore {
      * 记录（或更新）分组的备用密码长度。
      *
      * @param groupId 加密分组 id；非正数不写入。
-     * @param length 密码字符数；不在 4–64 范围内时清理该分组旧值（不写入非法长度）。
+     * @param length 密码 Unicode 码点数；不在 4–64 范围内时清理该分组旧值（不写入非法长度）。
      */
     fun record(groupId: Long, length: Int)
 

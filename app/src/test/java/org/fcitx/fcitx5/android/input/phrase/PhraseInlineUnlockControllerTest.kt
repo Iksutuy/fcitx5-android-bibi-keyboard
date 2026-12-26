@@ -597,6 +597,8 @@ class PhraseInlineUnlockControllerTest {
         assertFalse(state.submitting)
         assertEquals(0, state.inputLength)
         assertEquals(PhraseInlineUnlockFailure.WrongPasswordRemaining(4), state.failure)
+        assertNull("failure must disarm known-length auto submit", state.expectedPasswordLength)
+        assertFalse("failure must switch to manual hint", state.autoSubmitArmed)
     }
 
     /** 旧密码未知长度：不自动提交、不触发失败；手动“解锁”仍可用。 */
@@ -799,5 +801,118 @@ class PhraseInlineUnlockControllerTest {
         assertTrue(throttledState.cooldownRemainingMs > 0L)
         assertFalse(throttled.input('a'))
         assertNull(throttled.autoSubmitIfLengthReached())
+    }
+
+    /**
+     * 元数据偏短（实际 8 位、记录 4）：只自动提交一次错误前缀；失败后解除自动提交，手动输入完整
+     * 8 位密码可成功，不会反复在 4 位处自动提交并累计失败/冷却。
+     */
+    @Test
+    fun `short metadata auto submits once fails then disarms for manual full password`() {
+        val controller = PhraseInlineUnlockController()
+        openReady(controller, expectedPasswordLength = 4)
+
+        "abcd".forEach { assertTrue(controller.input(it)) }
+        val autoSubmit = controller.autoSubmitIfLengthReached()
+        assertNotNull("short metadata must auto submit once at its recorded length", autoSubmit)
+        autoSubmit!!
+        assertEquals("abcd", String(autoSubmit.password))
+        autoSubmit.password.fill('\u0000')
+
+        assertTrue(
+            controller.completeFailure(
+                1L,
+                autoSubmit.attemptId,
+                PhraseInlineUnlockFailure.WrongPasswordRemaining(4),
+            )
+        )
+        var state = controller.state() as PhraseInlineUnlockState.Ready
+        assertNull("failed auto submit must disarm stale short length", state.expectedPasswordLength)
+        assertFalse(state.autoSubmitArmed)
+        assertEquals(PhraseInlineUnlockFailure.WrongPasswordRemaining(4), state.failure)
+
+        val fullPassword = "abcdefgh"
+        fullPassword.forEach { char ->
+            assertTrue(controller.input(char))
+            assertNull("disarmed session must never auto submit again", controller.autoSubmitIfLengthReached())
+        }
+        state = controller.state() as PhraseInlineUnlockState.Ready
+        assertEquals(fullPassword.length, state.inputLength)
+        assertNull("typing the full password after disarm must clear the failure", state.failure)
+
+        val manual = controller.submit()
+        assertNotNull("manual submit must accept the full password after disarm", manual)
+        manual!!
+        assertEquals(fullPassword, String(manual.password))
+        manual.password.fill('\u0000')
+    }
+
+    /** 元数据偏长：手动在非元数据长度提交时立即解除自动提交，避免继续提示“将自动解锁”。 */
+    @Test
+    fun `long metadata disarms auto submit on manual length mismatch`() {
+        val controller = PhraseInlineUnlockController()
+        openReady(controller, expectedPasswordLength = 10)
+
+        "abcdefgh".forEach { char ->
+            assertTrue(controller.input(char))
+            assertNull("actual password shorter than metadata must not auto submit", controller.autoSubmitIfLengthReached())
+        }
+        assertTrue((controller.state() as PhraseInlineUnlockState.Ready).autoSubmitArmed)
+
+        val manual = controller.submit()
+        assertNotNull("manual submit must still be allowed", manual)
+        manual!!
+        assertEquals("abcdefgh", String(manual.password))
+        manual.password.fill('\u0000')
+        val state = controller.state() as PhraseInlineUnlockState.Ready
+        assertTrue(state.submitting)
+        assertNull("manual mismatch must disarm without waiting for failure", state.expectedPasswordLength)
+        assertFalse(state.autoSubmitArmed)
+    }
+
+    /** 退格可在达到已知长度前改错；到达边界后正常触发一次自动提交。 */
+    @Test
+    fun `backspace before known length boundary still triggers auto submit at exact length`() {
+        val controller = PhraseInlineUnlockController()
+        openReady(controller, expectedPasswordLength = 5)
+
+        "abcd".forEach { char ->
+            assertTrue(controller.input(char))
+            assertNull(controller.autoSubmitIfLengthReached())
+        }
+        assertTrue(controller.backspace())
+        assertEquals(3, (controller.state() as PhraseInlineUnlockState.Ready).inputLength)
+        assertNull(controller.autoSubmitIfLengthReached())
+
+        assertTrue(controller.input('e'))
+        assertNull("one char below the boundary must not auto submit", controller.autoSubmitIfLengthReached())
+        assertTrue(controller.input('f'))
+        val submit = controller.autoSubmitIfLengthReached()
+        assertNotNull("edited password reaching exact length must auto submit once", submit)
+        submit!!
+        assertEquals("abcef", String(submit.password))
+        submit.password.fill('\u0000')
+    }
+
+    /** 取消会清空缓冲与自动提交上下文；重新打开后必须重新输入并重新武装。 */
+    @Test
+    fun `cancel clears partial input and armed auto submit state`() {
+        val controller = PhraseInlineUnlockController()
+        openReady(controller, expectedPasswordLength = 4)
+        "abc".forEach { assertTrue(controller.input(it)) }
+        assertEquals(1L, controller.cancel())
+        assertEquals(PhraseInlineUnlockState.Idle, controller.state())
+        assertNull(controller.autoSubmitIfLengthReached())
+        assertFalse(controller.input('d'))
+
+        val token = controller.open(1L)
+        assertTrue(controller.ready(token, 1L, PhraseInlineUnlockMode.PASSWORD, expectedPasswordLength = 4))
+        val reopened = controller.state() as PhraseInlineUnlockState.Ready
+        assertEquals(0, reopened.inputLength)
+        assertTrue(reopened.autoSubmitArmed)
+        "abc".forEach { char ->
+            assertTrue(controller.input(char))
+            assertNull(controller.autoSubmitIfLengthReached())
+        }
     }
 }

@@ -1034,13 +1034,18 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
      *
      * 两条输入路径（屏幕安全键盘 `onCharacter` 与物理键盘 `PhraseInlineHardwareAction.Input`）都
      * 收敛到本方法，因此自动提交行为一致；前缀输入只更新掩码并重置无操作超时，不渲染错误/不触发
-     * vault 校验。自动提交进入 `submitting` 后由状态机拒绝继续输入与重复提交。
+     * vault 校验。自动提交进入 `submitting` 后由状态机拒绝继续输入与重复提交。自动提交前确认
+     * `vaultManager` 已就绪，避免状态机消费缓冲后没有可调用的 vault 管理器。
      *
      * @param char 待追加字符；空白/控制字符/提交中/冷却中会被状态机拒绝。
      */
     private fun onInlineCharacter(char: Char) {
         if (!inlineUnlock.input(char)) return
-        val autoSubmit = inlineUnlock.autoSubmitIfLengthReached()
+        val autoSubmit = if (vaultManager != null) {
+            inlineUnlock.autoSubmitIfLengthReached()
+        } else {
+            null
+        }
         if (autoSubmit != null) {
             submitInlineUnlock(autoSubmit)
             return

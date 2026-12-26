@@ -28,6 +28,9 @@ import org.fcitx.fcitx5.android.data.phrase.PhrasePasswordWrap
 import org.fcitx.fcitx5.android.data.phrase.PhraseRepository
 import org.fcitx.fcitx5.android.data.phrase.db.PhraseEntryEntity
 import org.fcitx.fcitx5.android.data.phrase.db.PhraseGroupEntity
+import org.fcitx.fcitx5.android.input.phrase.PhraseInlineUnlockController
+import org.fcitx.fcitx5.android.input.phrase.PhraseInlineUnlockFailure
+import org.fcitx.fcitx5.android.input.phrase.PhraseInlineUnlockMode
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1414,6 +1417,11 @@ class PhraseVaultManagerTest {
         assertFalse(manager.isUnlocked(1L))
         assertNull(vault.get(1L))
         assertNotNull(repository.getGroupSecret(1L).passwordWrap)
+        assertEquals(
+            "length metadata must be recorded with the persisted password wrap even on cancellation",
+            4,
+            manager.passwordLengthHint(1L),
+        )
 
         unlockWithPassword(1L, "1234")
         assertTrue(manager.isUnlocked(1L))
@@ -1558,6 +1566,172 @@ class PhraseVaultManagerTest {
         manager.clearPasswordFallback(1L)
         assertNull("removing the backup password must clear its length metadata", manager.passwordLengthHint(1L))
     }
+
+    /**
+     * I1：元数据偏短（实际 8 位、记录 4）时自动提交只计一次失败；失败后控制器解除自动提交，
+     * 手动输入完整 8 位密码成功并由管理器重新记录真实长度（自愈），不会循环自动提交前缀。
+     */
+    @Test
+    fun autoSubmitWithShortMetadataCountsOneFailureThenDisarmsAndSelfHeals() = runBlocking {
+        repository.addEncryptedGroup(1L)
+        initializeWithPassword(1L, "12345678")
+        // 模拟过期/偏短元数据：实际密码 8 位，元数据错误记录为 4。
+        passwordLengthStore.record(1L, 4)
+        manager.lock(1L)
+
+        val controller = PhraseInlineUnlockController()
+        val token = controller.open(1L)
+        assertTrue(
+            controller.ready(
+                token,
+                1L,
+                PhraseInlineUnlockMode.PASSWORD,
+                expectedPasswordLength = manager.passwordLengthHint(1L),
+            )
+        )
+        "1234".forEach { assertTrue(controller.input(it)) }
+        val autoSubmit = controller.autoSubmitIfLengthReached()
+        assertNotNull("known short length must auto submit once", autoSubmit)
+        autoSubmit!!
+        val autoFailure = runCatching {
+            manager.unlockWithPassword(1L, autoSubmit.password)
+        }.exceptionOrNull()
+        autoSubmit.password.fill('\u0000')
+        assertTrue(autoFailure is PhraseVaultException)
+        assertEquals(PhraseVaultError.WRONG_PASSWORD, (autoFailure as PhraseVaultException).error)
+        assertEquals(
+            "auto submit attempt must count exactly one failure",
+            1,
+            manager.passwordThrottleState(1L).failedAttempts,
+        )
+        assertFalse(manager.isUnlocked(1L))
+
+        assertTrue(
+            controller.completeFailure(
+                1L,
+                autoSubmit.attemptId,
+                PhraseInlineUnlockFailure.WrongPasswordRemaining(4),
+            )
+        )
+        assertNull("failed auto submit must disarm short metadata", controller.autoSubmitIfLengthReached())
+
+        // 失败后手动输入完整 8 位密码：中途（含 4 位）不再自动提交，手动提交成功并自愈长度。
+        "12345678".forEach { char ->
+            assertTrue(controller.input(char))
+            assertNull(
+                "disarmed short metadata must not auto submit again",
+                controller.autoSubmitIfLengthReached(),
+            )
+        }
+        val manual = controller.submit()
+        assertNotNull("manual submit must accept the full 8-character password", manual)
+        manual!!
+        manager.unlockWithPassword(1L, manual.password)
+        manual.password.fill('\u0000')
+        assertTrue(controller.completeSuccess(1L, manual.attemptId))
+        assertTrue(manager.isUnlocked(1L))
+        assertEquals(
+            "successful manual unlock must self-heal the recorded length",
+            8,
+            manager.passwordLengthHint(1L),
+        )
+    }
+
+    /**
+     * I2：改密写库后取消（ensureActive 之前）也必须记录新长度，不能残留旧长度；新密码实际可用。
+     */
+    @Test
+    fun cancelAfterSetPasswordWriteStillRecordsNewLength() = runBlocking {
+        repository.addEncryptedGroup(1L)
+        unlock(1L)
+        manager.addEncryptedEntry(1L, "标题", "内容")
+        val first = "1234".toCharArray()
+        try {
+            manager.setPasswordFallback(1L, first)
+        } finally {
+            assertPasswordCleared(first)
+        }
+        assertEquals(4, manager.passwordLengthHint(1L))
+
+        val enteredGate = CompletableDeferred<Unit>()
+        val releaseGate = CompletableDeferred<Unit>()
+        repository.afterSavePasswordWrapGate = {
+            withContext(NonCancellable) {
+                enteredGate.complete(Unit)
+                releaseGate.await()
+            }
+        }
+        val changed = "123456".toCharArray()
+        val job = launch(Dispatchers.Default) {
+            runCatching { manager.setPasswordFallback(1L, changed) }
+        }
+        enteredGate.await()
+        job.cancel()
+        releaseGate.complete(Unit)
+        job.join()
+        repository.afterSavePasswordWrapGate = null
+
+        assertPasswordCleared(changed)
+        assertEquals(
+            "new length must be recorded right after the password wrap write, before cancellation check",
+            6,
+            manager.passwordLengthHint(1L),
+        )
+        manager.lock(1L)
+        unlockWithPasswordExpecting(PhraseVaultError.WRONG_PASSWORD, "1234")
+        unlockWithPassword(1L, "123456")
+        assertTrue(manager.isUnlocked(1L))
+    }
+
+    /** I2：长度元数据记录失败时尽力清理旧值，避免旧长度残留并触发错误自动提交。 */
+    @Test
+    fun recordFailureClearsStaleLengthMetadata() = runBlocking {
+        repository.addEncryptedGroup(1L)
+        unlock(1L)
+        manager.addEncryptedEntry(1L, "标题", "内容")
+        val first = "1234".toCharArray()
+        try {
+            manager.setPasswordFallback(1L, first)
+        } finally {
+            assertPasswordCleared(first)
+        }
+        assertEquals(4, manager.passwordLengthHint(1L))
+
+        passwordLengthStore.failRecord = true
+        val changed = "123456".toCharArray()
+        try {
+            manager.setPasswordFallback(1L, changed)
+        } finally {
+            assertPasswordCleared(changed)
+        }
+        assertNull("failed record must clear stale old length", manager.passwordLengthHint(1L))
+
+        passwordLengthStore.failRecord = false
+        manager.lock(1L)
+        unlockWithPassword(1L, "123456")
+        assertEquals(6, manager.passwordLengthHint(1L))
+
+        // 初始化路径同样：记录失败时清理旧元数据，下次成功解锁后再记录。
+        repository.addEncryptedGroup(2L)
+        passwordLengthStore.record(2L, 8)
+        passwordLengthStore.failRecord = true
+        initializeWithPassword(2L, "123456")
+        assertNull("failed initialize record must clear stale length", manager.passwordLengthHint(2L))
+        passwordLengthStore.failRecord = false
+        manager.lock(2L)
+        unlockWithPassword(2L, "123456")
+        assertEquals(6, manager.passwordLengthHint(2L))
+    }
+
+    /** 长度元数据按 Unicode 码点计数，与密码策略一致（emoji 等补充平面字符按 1 个码点）。 */
+    @Test
+    fun passwordLengthHintCountsUnicodeCodePoints() = runBlocking {
+        repository.addEncryptedGroup(1L)
+        val emojiPassword = "\uD83D\uDE00".repeat(4)
+        assertEquals(8, emojiPassword.length)
+        initializeWithPassword(1L, emojiPassword)
+        assertEquals(4, manager.passwordLengthHint(1L))
+    }
 }
 
 /** 测试用内存密码长度 UX 元数据存储；不触碰 SharedPreferences，记录写入/清理结果。 */
@@ -1565,11 +1739,15 @@ private class FakePhrasePasswordLengthStore : PhrasePasswordLengthStore {
     /** 分组 id -> 长度。 */
     private val lengths = mutableMapOf<Long, Int>()
 
+    /** 是否让 [record] 抛异常，用于验证写入失败时清理旧值。 */
+    var failRecord: Boolean = false
+
     /** 读取已记录长度；未知返回 null。 */
     override fun lengthOf(groupId: Long): Int? = lengths[groupId]
 
-    /** 记录/覆盖长度。 */
+    /** 记录/覆盖长度；[failRecord] 为 true 时模拟存储失败且不改变旧值。 */
     override fun record(groupId: Long, length: Int) {
+        if (failRecord) throw IllegalStateException("length record failure")
         lengths[groupId] = length
     }
 

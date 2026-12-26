@@ -94,8 +94,9 @@ sealed interface PhraseInlineUnlockState {
      *   `CONFIGURED_FINGERPRINT`（mode=PASSWORD）在运行时也为 true。`CONFIGURED_PASSWORD_ONLY` /
      *   `SETUP_PASSWORD` 为 false，但仍可经“完整解锁页”出口使用系统验证。
      * @property expectedPasswordLength 已知备用密码长度（4–64，非敏感 UX 元数据）；仅 PASSWORD
-     *   模式生效，用于输入达到该长度时自动提交一次。null 表示旧密码未知长度或元数据无效，退化
-     *   为手动点击“解锁”；不参与 KDF/AES-GCM 验证。
+     *   模式生效，用于输入达到该长度时自动提交一次。null 表示旧密码未知长度、元数据无效、手动
+     *   提交长度不匹配或最近一次提交失败（自动提交已被解除），退化为手动点击“解锁”；不参与
+     *   KDF/AES-GCM 验证。
      */
     data class Ready(
         override val groupId: Long,
@@ -222,9 +223,10 @@ object PhraseInlineUnlockPolicy {
      *
      * 仅 [PhraseInlineUnlockMode.PASSWORD] 且长度在 4–64 内时返回该长度；缺失、越界或模式不匹配
      * 时返回 null（退化为手动提交，不自动提交）。长度不参与密码校验，错误元数据不会绕过 KDF。
+     * 长度口径与密码策略一致，为 Unicode 码点数（面板安全键盘仅 ASCII，Char 数与码点数相同）。
      *
      * @param mode 面板内解锁模式。
-     * @param length 读取到的长度元数据；未知为 null。
+     * @param length 读取到的长度元数据（Unicode 码点数）；未知为 null。
      * @return 自动提交可用的长度；不可用时 null。
      */
     fun autoSubmitLengthFor(mode: PhraseInlineUnlockMode, length: Int?): Int? =
@@ -560,12 +562,13 @@ class PhraseInlineUnlockController {
      *   一致则用第二轮内容作为密码并进入提交。
      *
      * PASSWORD 模式或 SETUP 第二轮一致后：复制密码、立即清空缓冲并进入 submitting 状态，返回的
-     * attemptId 用于隔离迟到结果。
+     * attemptId 用于隔离迟到结果。PASSWORD 模式下若手动提交的缓冲长度与已知长度元数据不一致，
+     * 会先解除自动提交（expectedPasswordLength 置空），避免过期/偏长元数据继续提示自动解锁。
      *
      * @return 待提交密码副本；需要确认/校验失败/不可提交时返回 null。
      */
     fun submit(): PhraseInlineUnlockSubmit? {
-        val ready = current as? PhraseInlineUnlockState.Ready ?: return null
+        var ready = current as? PhraseInlineUnlockState.Ready ?: return null
         if (!ready.passwordEntryEnabled || ready.submitting || ready.cooldownRemainingMs > 0L) {
             return null
         }
@@ -580,6 +583,14 @@ class PhraseInlineUnlockController {
             }
 
             PhrasePasswordValidation.Valid -> Unit
+        }
+        // 手动在非元数据长度提交：长度元数据可能过期/偏长/偏短，立即解除自动提交，避免 UI 继续
+        // 提示“将自动解锁”。自动提交路径只会在缓冲长度恰好等于元数据长度时进入，天然不触发。
+        if (ready.mode == PhraseInlineUnlockMode.PASSWORD &&
+            ready.expectedPasswordLength != null &&
+            buffer.size != ready.expectedPasswordLength
+        ) {
+            ready = ready.copy(expectedPasswordLength = null)
         }
         if (ready.mode == PhraseInlineUnlockMode.SETUP_PASSWORD) {
             if (!ready.confirming) {
@@ -653,7 +664,9 @@ class PhraseInlineUnlockController {
      * - 首轮 SETUP、旧密码无长度元数据、仅指纹模式一律返回 null（仍由用户手动点“解锁”/“下一步”）。
      *
      * 达到长度前的前缀不会调用 [submit]，不会设置失败提示或计一次失败。触发后交给 [submit]
-     * 进入 `submitting`/清空缓冲；因此重复调用本方法或继续输入都不会再次提交。
+     * 进入 `submitting`/清空缓冲；因此重复调用本方法或继续输入都不会再次提交。提交失败后
+     * [completeFailure] 会解除自动提交（元数据偏短时不会反复自动提交错误前缀），手动提交长度与
+     * 元数据不一致时 [submit] 也会解除；成功解锁后由 vault 重新记录长度自愈。
      *
      * @return 自动生成的待提交密码；未触发或自动比较不一致时返回 null。
      */
@@ -701,6 +714,10 @@ class PhraseInlineUnlockController {
     /**
      * 标记当前提交失败并显示错误；缓冲保持为空（密码未保留）。
      *
+     * 任何提交失败都会解除已知长度的自动提交（将 [PhraseInlineUnlockState.Ready.expectedPasswordLength]
+     * 置空）：偏短/过期元数据导致自动提交错误前缀后，不会在缓冲清空后再次达到该长度又自动提交，
+     * 用户可继续输入完整密码手动解锁；成功解锁后由 `PhraseVaultManager` 重新记录真实长度自愈。
+     *
      * @param groupId 提交时的分组 id。
      * @param attemptId [submit] 返回的代次。
      * @param failure 失败类别。
@@ -722,6 +739,7 @@ class PhraseInlineUnlockController {
             confirming = false,
             failure = failure,
             cooldownRemainingMs = cooldownRemainingMs.coerceAtLeast(0L),
+            expectedPasswordLength = null,
         )
         return true
     }

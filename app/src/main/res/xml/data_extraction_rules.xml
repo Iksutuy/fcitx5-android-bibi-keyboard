@@ -67,6 +67,9 @@
         <exclude
             domain="sharedpref"
             path="monica_bridge_settings.xml" />
+        <exclude
+            domain="sharedpref"
+            path="phrase_unlock_metadata.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude
@@ -135,5 +138,8 @@
         <exclude
             domain="sharedpref"
             path="monica_bridge_settings.xml" />
+        <exclude
+            domain="sharedpref"
+            path="phrase_unlock_metadata.xml" />
     </device-transfer>
 </data-extraction-rules>

@@ -4,6 +4,7 @@
  */
 package org.fcitx.fcitx5.android.input.phrase
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -843,6 +844,10 @@ class PhraseInlineUnlockWiringTest {
         assertFalse("password length read must not start activity", opening.contains("startActivity"))
 
         val character = blockBetween(window, "private fun onInlineCharacter", "private fun onInlineBackspace")
+        assertTrue(
+            "auto submit must check vaultManager availability first",
+            character.contains("vaultManager != null"),
+        )
         assertTrue("character input must check auto submit", character.contains("inlineUnlock.autoSubmitIfLengthReached()"))
         assertTrue("auto submit must use the existing submit path", character.contains("submitInlineUnlock(autoSubmit)"))
         assertFalse("auto submit must not bypass the state machine", character.contains("unlockWithPassword("))
@@ -868,6 +873,15 @@ class PhraseInlineUnlockWiringTest {
         assertTrue(controller.contains("val autoSubmitArmed: Boolean"))
         assertTrue("controller must accept known length metadata", controller.contains("expectedPasswordLength: Int? = null"))
         assertTrue("auto submit must reuse submit()", controller.contains("return submit()"))
+        val failure = blockBetween(controller, "fun completeFailure(", "fun setCooldown(")
+        assertTrue(
+            "submission failure must disarm auto submit to break short-metadata loops",
+            failure.contains("expectedPasswordLength = null"),
+        )
+        assertTrue(
+            "manual submit at a length different from metadata must disarm auto submit",
+            controller.contains("buffer.size != ready.expectedPasswordLength"),
+        )
 
         val inlineUi = repoText(inlineUiPath)
         assertTrue("UI must differentiate auto/manual password hints", inlineUi.contains("state.autoSubmitArmed"))
@@ -879,7 +893,8 @@ class PhraseInlineUnlockWiringTest {
 
         val vaultManager = repoText(vaultManagerPath)
         assertTrue(vaultManager.contains("fun passwordLengthHint(groupId: Long): Int?"))
-        assertTrue(vaultManager.contains("recordPasswordLengthBestEffort(groupId, password.size)"))
+        assertTrue(vaultManager.contains("recordPasswordLengthBestEffort(groupId, passwordCodePointLength(password))"))
+        assertTrue("length must use Unicode code points like the password policy", vaultManager.contains("Character.codePointCount("))
         assertTrue(vaultManager.contains("passwordLengthStore.record(groupId, length)"))
         assertTrue(vaultManager.contains("passwordLengthStore.clear(groupId)"))
         assertTrue(
@@ -897,5 +912,18 @@ class PhraseInlineUnlockWiringTest {
             store.contains("preferences.all[keyOf(groupId)] as? Int"),
         )
         assertFalse("metadata store must not persist passwords", store.contains("putString("))
+
+        // 长度元数据不得随全文备份/设备迁移恢复（与 phrasedb 一样排除）。
+        val fullBackup = repoText("app/src/main/res/xml/full_backup_content.xml")
+        assertTrue(
+            "full backup must exclude phrase_unlock_metadata.xml",
+            fullBackup.contains("phrase_unlock_metadata.xml"),
+        )
+        val extractionRules = repoText("app/src/main/res/xml/data_extraction_rules.xml")
+        assertEquals(
+            "cloud backup and device transfer must both exclude phrase_unlock_metadata.xml",
+            2,
+            Regex("phrase_unlock_metadata\\.xml").findAll(extractionRules).count(),
+        )
     }
 }
