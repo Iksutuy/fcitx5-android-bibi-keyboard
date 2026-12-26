@@ -11,7 +11,7 @@ enum class PhraseUnlockKeyboardMode {
     /** 字母页（配合 Shift 输入大小写 A–Z）。 */
     Letters,
 
-    /** 数字与常用符号页。 */
+    /** 数字与常用符号页（默认页）。 */
     Digits,
 
     /** 其余符号页。 */
@@ -64,10 +64,18 @@ sealed interface PhraseUnlockKey {
  * 面板内安全键盘布局（纯 JVM）。
  *
  * 三页覆盖全部 94 个可打印非空白 ASCII 字符：字母页通过 Shift 覆盖大小写 A–Z，数字页与
- * 符号页覆盖 0–9 与全部 32 个 ASCII 标点。每页都含退格、取消、确认与切页键，避免用户陷入
- * 无法退格/取消的状态；不产生空白、控制字符或非 ASCII 字符。
+ * 符号页覆盖 0–9 与全部 32 个 ASCII 标点。默认页为数字页（见 [DEFAULT_MODE]），进入解锁
+ * 界面与重置后直接显示数字页，仍可通过切页键进入字母页或符号页。每页都含退格、取消、确认
+ * 与切页键，避免用户陷入无法退格/取消的状态；不产生空白、控制字符或非 ASCII 字符。
  */
 object PhraseUnlockKeyboardLayout {
+
+    /**
+     * 默认字符页：进入解锁界面与 reset() 后展示的页面。
+     *
+     * 密码界面用户要求默认数字页；字母页与符号页仍可通过切页键进入。
+     */
+    val DEFAULT_MODE: PhraseUnlockKeyboardMode = PhraseUnlockKeyboardMode.Digits
 
     /** 生成字符键列表；提供 [shifted] 时为每个字符建立 Shift 映射。 */
     private fun glyphs(normal: String, shifted: String? = null): List<PhraseUnlockKey.Glyph> =

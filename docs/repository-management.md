@@ -37,30 +37,48 @@ or force-push `master`; merge `upstream/master` forward.
 
 ## Versioning and releases
 
-- `VERSION` is the fork version (`X.Y.Z`), independent from upstream's
-  `0.1.3-2` tag; the first fork release is `0.2.0`.
+- `VERSION` is the fork version (`X.Y.Z` or four-segment `X.Y.Z.M` micro
+  version), independent from upstream's `0.1.3-2` tag; the first fork release
+  is `0.2.0`.
 - `buildVersionName` uses `VERSION` first; the Android build therefore reports
   `0.2.0` (no git-describe suffix) for release builds. Local builds without a
   `VERSION` file fall back to the upstream `git describe` behavior.
-- `CHANGELOG.md` follows Keep a Changelog; `docs/releases/vX.Y.Z.md` is the
-  GitHub Release body. Release notes group entries under `Added / 新增`,
-  `Changed / 变更`, `Fixed / 修复` (then other conventional types), keep the
-  commit link, and render each `ZH:` paragraph as its own nested bullet; write
-  one `ZH:` line per user-visible point (see the template in `README.md`).
+- `CHANGELOG.md` follows Keep a Changelog; `docs/releases/vX.Y.Z.md` (or
+  `docs/releases/vX.Y.Z.M.md` for a micro release) is the GitHub Release body.
+  Release notes group entries under `Added / 新增`, `Changed / 变更`,
+  `Fixed / 修复` (then other conventional types), keep the commit link, and
+  render each `ZH:` paragraph as its own nested bullet; write one `ZH:` line per
+  user-visible point (see the template in `README.md`).
 - `scripts/auto_release.py` determines the bump from conventional commits since
-  the last fork release tag (`vX.Y.Z`):
-  - `feat` → minor; `fix`/`perf` → patch; breaking → major (minor while 0.x);
+  the last fork release tag (`vX.Y.Z` or `vX.Y.Z.M`):
+  - `fix`/`perf` → micro (`0.4.12` → `0.4.12.1`; `0.4.12.1` → `0.4.12.2`);
+  - `feat` → patch (`0.4.12.1` → `0.4.13`, dropping the micro segment);
+  - breaking → major (minor while 0.x), capped by `bumpCeiling`; this fork
+    pins `versionLine` `0.4` and `bumpCeiling` `patch`, so `feat` and breaking
+    changes stay on `0.4.x` while fixes ship as micro releases;
   - `docs`/`chore`/`ci`/`test`/`refactor`/`build` alone do not release;
   - before the first fork tag, the base is the nearest upstream tag (`0.1.3-2`)
-    and the target is the version in `VERSION` (currently `0.2.0`).
+    and the target is the version in `VERSION` (currently `0.4.12`).
+- Tags, `VERSION`, `CHANGELOG.md`, `docs/releases/v...md`, the auto-release
+  workflow paths and the manual `release_version` input accept both three- and
+  four-segment versions; old three-segment tags/history stay readable.
+- Android `versionCode` is derived from `VERSION` (or the build version name)
+  as `major * 10_000_000 + minor * 100_000 + patch * 100 + micro` (micro
+  defaults to 0), then multiplied by 10 and offset by ABI id for the final APK
+  code. For example `0.4.12` → base `401,200` (`4,012,002` arm64-v8a),
+  `0.4.12.1` → base `401,201` (`4,012,012` arm64-v8a), and `0.4.13` →
+  `4,013,002`. This is monotonic across three- and four-segment versions and
+  above the legacy codes (`0.4.12` was base `103,012` / arm64 `1,030,122`);
+  minor 00–99, patch 000–999 and micro 00–99 are supported, and the final code
+  stays within a signed 32-bit int.
 - `.github/workflows/auto-release.yml` runs on push to `master`:
-  1. bumps `VERSION`, `CHANGELOG.md`, and `docs/releases/vX.Y.Z.md`;
+  1. bumps `VERSION`, `CHANGELOG.md`, and `docs/releases/vX.Y.Z(.M).md`;
   2. builds a signed `arm64-v8a` release APK (`BUILD_ABI=arm64-v8a`);
-  3. commits `chore(release): vX.Y.Z`, tags `vX.Y.Z`, pushes, and publishes a
-     GitHub Release with the APK attached.
+  3. commits `chore(release): vX.Y.Z(.M)`, tags `vX.Y.Z(.M)`, pushes, and
+     publishes a GitHub Release with the APK attached.
 - Manual re-release of an existing version: run **Auto Release** with
-  `release_version` set (for example `0.2.0`); it rebuilds and updates the tag
-  and release without re-bumping.
+  `release_version` set (for example `0.2.0` or `0.4.12.1`); it rebuilds and
+  updates the tag and release without re-bumping.
 
 ### Required repository secrets
 

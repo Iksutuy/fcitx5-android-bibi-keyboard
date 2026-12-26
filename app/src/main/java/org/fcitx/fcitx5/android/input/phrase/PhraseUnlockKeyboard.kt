@@ -31,7 +31,8 @@ import splitties.views.dsl.core.Ui
  *
  * 自适应：根视图在尺寸变化（IME 键盘高度设置、旋转、分屏）时重新计算 [PhraseUnlockKeyboardMetrics]，
  * 行高、字号、内边距、圆角与间距按比例缩放并带可读最小值；按键文字使用 [AutoScaleTextView]
- * 等比缩放以适配较长的功能键文案，避免字符被裁切。
+ * 等比缩放以适配较长的功能键文案，避免字符被裁切。初始页与 reset() 均回到
+ * [PhraseUnlockKeyboardLayout.DEFAULT_MODE]（数字页），字母/符号页通过切页键切换。
  *
  * @param ctx 上下文。
  * @param theme 当前主题（背景、按键、强调色与文字色）。
@@ -54,8 +55,8 @@ class PhraseUnlockKeyboard(
         const val DISABLED_ALPHA = 0.4f
     }
 
-    /** 当前字符页。 */
-    private var mode: PhraseUnlockKeyboardMode = PhraseUnlockKeyboardMode.Letters
+    /** 当前字符页（默认数字页，由布局常量统一约定）。 */
+    private var mode: PhraseUnlockKeyboardMode = PhraseUnlockKeyboardLayout.DEFAULT_MODE
 
     /**
      * 当前字符页的实际按键行数（字母/数字页 4 行，符号页 3 行）。
@@ -129,10 +130,10 @@ class PhraseUnlockKeyboard(
         rebuild()
     }
 
-    /** 回到字母页并取消 Shift（进入新的解锁页/切换分组时调用）。 */
+    /** 回到默认数字页并取消 Shift（进入新的解锁页/切换分组时调用）。 */
     fun reset() {
-        val modeChanged = mode != PhraseUnlockKeyboardMode.Letters
-        mode = PhraseUnlockKeyboardMode.Letters
+        val modeChanged = mode != PhraseUnlockKeyboardLayout.DEFAULT_MODE
+        mode = PhraseUnlockKeyboardLayout.DEFAULT_MODE
         shifted = false
         rebuild()
         if (modeChanged) {

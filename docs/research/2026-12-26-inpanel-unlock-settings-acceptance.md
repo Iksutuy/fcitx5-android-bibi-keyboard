@@ -15,7 +15,7 @@
 - **指纹入口（I3）**：`PhraseInlineUnlockPolicy.showsFingerprint(PhrasePasswordFallbackState)` 定义 `CONFIGURED_FINGERPRINT` 与 `NOT_CONFIGURED_FINGERPRINT` 均显示指纹次要按钮；`Ready.fingerprintAvailable` 由窗口按 fallback 传入，密码仍是面板内主路径（密码模式仍可输入/提交）。
 - **完整解锁页出口（I4）**：非 Idle（Opening/Failed/Ready）始终显示“使用完整解锁页”按钮；点击清空缓冲、退出内联状态并启动既有透明 `PhraseUnlockActivity`，用于非 ASCII 密码/需要系统完整解锁的场景。SETUP 提示明确面板键盘仅支持可打印 ASCII，其他字符请使用完整解锁页。密码提交路径本身不启动 Activity，仅指纹/完整解锁页两个次要出口显式启动。
 - **安全键盘**：`PhraseUnlockKeyboard` + 纯布局 `PhraseUnlockKeyboardLayout`，自包含于 IME 面板：
-  - 字母（Shift 切换大小写）/数字/符号三页切换、退格、取消、确认；
+  - 默认数字页（初始进入与 `reset()` 后显示 `PhraseUnlockKeyboardLayout.DEFAULT_MODE` = Digits）；仍可切到字母（Shift 切换大小写）/符号页；退格、取消、确认；字符集、自动解锁与两轮确认不变；
   - 覆盖全部 94 个可打印非空白 ASCII 字符（`PhraseUnlockKeyboardLayout.typeableChars()` 与 `33..126` 测试断言一致），不产生空白/控制字符；
   - 按键只回调 `PhraseWindow` → `PhraseInlineUnlockController`，不写 `InputConnection`/不提交文本到当前应用/不拉起系统输入法；
   - 颜色全部取自 `Theme`（`keyboardColor`/`keyBackgroundColor`/`keyTextColor`/`altKey*`/`accentKey*`/`keyPressHighlightColor`/`dividerColor` 边框），圆角/间距/字号为常量，文案全部为双语资源；错误提示使用 `popupBackgroundColor`/`popupTextColor` 主题配对保证对比度。
