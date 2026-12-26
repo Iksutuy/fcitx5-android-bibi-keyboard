@@ -90,6 +90,9 @@ class PhraseSessionControllerTest {
         var current: PhraseTarget? = null
         var externalAuthActive: Boolean = false
         var autoLockTimeout: PhraseAutoLockTimeout = PhraseAutoLockTimeout.ONE_MINUTE
+
+        /** 夹具默认记录的锁定/清理原因，便于直到熄屏模式与超时回归断言。 */
+        val reasons = mutableListOf<PhraseLockReason>()
         val controller = PhraseSessionController(
             clock = { clock.nowMs },
             pendingFill = pending,
@@ -100,6 +103,10 @@ class PhraseSessionControllerTest {
             shouldPreserveRestoreTarget = { externalAuthActive },
             autoLockTimeoutProvider = { autoLockTimeout },
         )
+
+        init {
+            controller.addLockListener(this) { reason -> reasons += reason }
+        }
     }
 
     /** 构造 Password 字段 key。 */
