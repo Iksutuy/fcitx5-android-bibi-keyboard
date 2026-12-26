@@ -5,7 +5,9 @@
 package org.fcitx.fcitx5.android.input.phrase
 
 import android.content.Intent
+import android.view.KeyEvent
 import android.view.View
+import android.view.WindowManager
 import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.snackbar.Snackbar
@@ -18,13 +20,17 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.monica.MonicaBridgeSession
+import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.data.phrase.PhraseEntry
 import org.fcitx.fcitx5.android.data.phrase.PhraseGroup
 import org.fcitx.fcitx5.android.data.phrase.PhraseRepository
 import org.fcitx.fcitx5.android.data.phrase.crypto.PhraseCryptoException
+import org.fcitx.fcitx5.android.data.phrase.crypto.PhraseVaultError
 import org.fcitx.fcitx5.android.data.phrase.crypto.PhraseVaultManager
+import org.fcitx.fcitx5.android.data.phrase.crypto.PhraseVaultPolicy
 import org.fcitx.fcitx5.android.data.phrase.db.PhraseRepositories
 import org.fcitx.fcitx5.android.input.FcitxInputMethodService
 import org.fcitx.fcitx5.android.input.dependency.inputMethodService
@@ -49,11 +55,21 @@ import timber.log.Timber
  *   再由 [FcitxInputMethodService.commitPhrase] 校验目标/消费 handle 后提交；weak secret 弹出显式
  *   确认（显示目标应用与条目标题）；返回 false 时提示“请先聚焦输入框”；不写剪贴板；
  * - 加密组条目点击前重新校验解锁会话并 `touch` 续期，过期则回到锁定态，绝不提交残留明文；
- * - 面板关闭（[onDetached]）时调用 `cancelUnlock()`/`lockAll()` 立即锁定加密分组并清空明文引用；
+ * - 面板关闭（[onDetached]）时取消所有在途解锁/校验协程并清零密码缓冲，再按设置
+ *   `lockOnPanelClose`（默认开启）决定是否调用 `cancelUnlock()`/`lockAll()` 立即锁定；关闭该开关
+ *   时仅清理 UI/待填充状态，会话交给自动锁定 TTL、锁屏/后台/服务销毁强制锁定；
  * - Task 4 接线：标题栏扩展提供管理/搜索/新增入口（`PhraseManageActivity`/`PhraseSearchActivity`/
- *   `PhraseEditActivity`），锁定分组 tab 与锁定态解锁按钮拉起 `PhraseUnlockActivity`，条目长按
- *   提供编辑/删除（删除需确认）；所有 Activity 启动前登记 `PhraseUiController` 待恢复分组并调用
- *   [PhraseSessionController.onInternalActivityLaunched] 记录宿主目标；
+ *   `PhraseEditActivity`），条目长按提供编辑/删除（删除需确认）；所有 Activity 启动前登记
+ *   `PhraseUiController` 待恢复分组并调用 [PhraseSessionController.onInternalActivityLaunched] 记录
+ *   宿主目标；
+ * - 面板内解锁（用户已批准的改进）：锁定分组 tab 与锁定态解锁按钮进入 [PhraseInlineUnlockController]
+ *   驱动的页内解锁，不弹 AlertDialog/不收起输入法；密码由 [PhraseUnlockKeyboard] 输入到固定缓冲
+ *   （可打印非空白 ASCII；空组需二次输入确认），成功经既有 `unlockWithPassword`/
+ *   `initializeWithPassword` 校验后刷新条目。`CONFIGURED_FINGERPRINT` 与 `FINGERPRINT_ONLY` 提供
+ *   指纹次要按钮，所有模式提供“完整解锁页”次要出口：二者显式启动既有透明 `PhraseUnlockActivity`
+ *   （系统 BiometricPrompt/系统键盘非 ASCII 密码只能经 Activity 完成）；面板内密码提交路径不启动
+ *   Activity。内联解锁期间 IME 服务消费全部物理按键（ASCII/退格/Enter 路由到本状态机，绝不
+ *   转发宿主应用），IME 窗口开启 `FLAG_SECURE`，退出/卸载时清零密码缓冲；
  * - 旧窗口 detach 与 Activity 流程协调：Activity 运行中或仍有待恢复请求时跳过面板 detach 的
  *   `cancelUnlock()/lockAll()`，避免取消进行中的 pending handle 或清掉刚解锁的会话；返回后面板
  *   消费待恢复分组与搜索选中条目；正常关闭面板仍会锁定。键盘隐藏/锁屏/后台/超时的全局锁定由
@@ -95,11 +111,35 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
                 onAdd = { launchEdit() },
             )
             setOnUnlockClickListener { onUnlockRequested() }
+            // 面板内解锁：安全键盘与页内按钮只驱动本地状态机，不启动 Activity/AlertDialog。
+            unlockUi.setListeners(
+                onCharacter = { char -> onInlineCharacter(char) },
+                onBackspace = { onInlineBackspace() },
+                onSubmit = { submitInlineUnlock() },
+                onCancel = { cancelInlineUnlock() },
+                onFingerprint = { onInlineFingerprintRequested() },
+                onFullUnlock = { onInlineFullUnlockRequested() },
+            )
         }
     }
 
     /** 当前显示在 IME 窗口上的对话框（条目长按菜单/删除确认）；卸载时关闭，避免泄漏明文标题。 */
     private var activeDialog: AlertDialog? = null
+
+    /** 面板内解锁状态机（密码缓冲、本地校验、提交代次与迟到结果隔离）。 */
+    private val inlineUnlock = PhraseInlineUnlockController()
+
+    /** 读取分组解锁方式（密码包装/节流状态）的协程。 */
+    private var inlineUnlockJob: Job? = null
+
+    /** 面板内密码校验协程。 */
+    private var inlineSubmitJob: Job? = null
+
+    /** 密码冷却剩余时间轮询协程。 */
+    private var inlineCooldownJob: Job? = null
+
+    /** 面板内解锁无操作超时清理协程。 */
+    private var inlineIdleTimeoutJob: Job? = null
 
     private var repository: PhraseRepository? = null
     private var vaultManager: PhraseVaultManager? = null
@@ -146,9 +186,19 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
      * 每次挂载使用新的窗口实例；旧窗口的 [onDetached] 已取消其协程，不会与本窗口并发渲染。
      */
     override fun onAttached() {
+        // 新窗口挂载前无条件清理可能遗留的物理键盘桥、旧窗口解锁状态与 IME 窗口 FLAG_SECURE，
+        // 不依赖旧窗口 onDetached（InputView 卸载/替换/配置/主题变化不会调用它）。
+        service.cleanupPhraseInlineUnlockForViewLifecycle()
         adapter.submitEntries(emptyList())
         // 会话控制器锁定事件：同步清空适配器/条目/对话框明文，不在这里调用 lockAll。
         sessionController.addLockListener(this) { onSessionLocked() }
+        // 物理键盘路由：内联解锁激活时由 IME 服务拦截并消费所有硬件按键，绝不转发给宿主应用；
+        // 注册生命周期释放回调，供 InputView/Service 清理不经过 onDetached 的路径。
+        PhraseInlineUnlockHardwareInput.register(
+            owner = this,
+            handler = { event -> handleInlineHardwareKey(event) },
+            onRelease = { releaseFromInputViewLifecycle() },
+        )
         // Activity 返回后的恢复请求：只含分组 id/来源，选中对应分组并刷新；无请求时沿用进程内选中组。
         val restore = PhraseUiController.consumeRestore()
         val restoredGroupId = restore?.groupId
@@ -188,12 +238,14 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
     }
 
     /**
-     * 窗口卸载时取消所有协程、清空明文引用，并立即锁定全部加密分组。
+     * 窗口卸载时取消所有协程、清空明文引用，并按设置决定是否立即锁定全部加密分组。
      *
-     * 先取消协程再清空适配器/状态，避免锁定后仍有在途解密结果渲染；随后调用
-     * [PhraseVaultManager.cancelUnlock] 丢弃进行中的解锁 Cipher 与 pending handle，并调用
-     * [PhraseVaultManager.lockAll] 丢弃全部 DEK 会话。键盘隐藏、锁屏、屏幕关闭、切换应用等
-     * 全局生命周期事件以及进程内 `PendingPhraseFill` 等待填充状态仍由 Task 5 的会话控制器补充。
+     * 先取消协程（含面板内解锁的读取/提交/冷却/超时协程）并清零密码缓冲，再清空适配器/状态，
+     * 避免锁定后仍有在途解密结果渲染；随后调用 [PhraseVaultManager.cancelUnlock] 丢弃进行中的
+     * 解锁 Cipher 与 pending handle。设置页“关闭常用语面板后立即锁定”开启（默认）时调用
+     * [PhraseVaultManager.lockAll] 丢弃全部 DEK 会话；关闭时只清理 UI/待填充状态，会话交给
+     * 自动锁定 TTL 与锁屏/后台/服务销毁强制锁定。键盘隐藏、锁屏、屏幕关闭、切换应用等全局生命
+     * 周期事件以及进程内 `PendingPhraseFill` 等待填充状态仍由 Task 5 的会话控制器补充。
      *
      * Activity 流程保护：Task 4 从面板启动 Activity 时，旧窗口会在 IME 隐藏时 detach；若此时
      * 直接 `cancelUnlock()/lockAll()`，会取消 `PhraseUnlockActivity` 刚准备的 pending handle，或
@@ -203,6 +255,9 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
      */
     override fun onDetached() {
         service.phraseSessionController.removeLockListener(this)
+        PhraseInlineUnlockHardwareInput.unregister(this)
+        // 面板内解锁：无论面板以何种原因卸载，先取消所有在途协程并清零密码缓冲。
+        abandonInlineUnlock(lockGroup = false)
         groupsJob?.cancel()
         groupsJob = null
         entriesJob?.cancel()
@@ -225,15 +280,26 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         val internalFlowActive = PhraseUiController.isActivityFlowActive() ||
             (PhraseUiController.peekRestore() != null &&
                 service.phraseSessionController.isRestoreProtectionActive())
+        // 关闭面板立即锁定遵循设置页开关（默认开启）；内部 Activity 流程始终保护。
+        val lockVaultOnClose = PhraseInlineUnlockPolicy.shouldLockVaultOnPanelClose(
+            lockOnPanelClose = AppPrefs.getInstance().phrase.lockOnPanelClose.getValue(),
+            internalFlowActive = internalFlowActive,
+        )
         if (!internalFlowActive) {
             val manager = vaultManager
             if (manager != null) {
                 manager.cancelUnlock()
-                manager.lockAll()
+                if (lockVaultOnClose) {
+                    manager.lockAll()
+                }
             }
-            // 单一收敛路径：调用方已锁 vault（manager != null）时不再重复 vault.lockAll；
-            // 仍清理 pending/选择/恢复并通知其它监听器（onPanelClosed 会重查内部流程守卫）。
-            service.phraseSessionController.onPanelClosed(vaultLocked = manager != null)
+            // 单一收敛路径：lockVault=true 且调用方已锁 vault（manager != null）时不再重复
+            // vault.lockAll；lockVault=false 时仅清理 UI 状态，vault 会话交给 TTL/锁屏/后台/服务
+            // 销毁。两种模式都清理 pending/选择/恢复并通知监听器（onPanelClosed 会重查内部流程守卫）。
+            service.phraseSessionController.onPanelClosed(
+                vaultLocked = manager != null,
+                lockVault = lockVaultOnClose,
+            )
         } else if (selectionInFlight) {
             // 旧窗口在内部流程中卸载且仍在消费搜索结果：旧恢复请求已被本窗口消费，新窗口不会
             // 再恢复，清掉选择/pending，避免迟到请求残留。
@@ -244,6 +310,35 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         }
         snackbarInstance?.dismiss()
         snackbarInstance = null
+    }
+
+    /**
+     * 由 IME/InputView 生命周期清理调用（[onDetached] 不会在 InputView 卸载/替换、配置/主题变化、
+     * Service 销毁时被调用）：注销锁监听、取消全部协程、清空解锁状态与密码缓冲（锁定正在解锁的
+     * 分组以丢弃在途尝试）、关闭对话框并清空内存明文引用。不执行面板关闭的 vault 锁定策略，
+     * 该策略仍由正常窗口切换的 [onDetached] 与 SessionController 生命周期负责。
+     */
+    private fun releaseFromInputViewLifecycle() {
+        service.phraseSessionController.removeLockListener(this)
+        abandonInlineUnlock(lockGroup = true)
+        groupsJob?.cancel()
+        groupsJob = null
+        entriesJob?.cancel()
+        entriesJob = null
+        lockWatchJob?.cancel()
+        lockWatchJob = null
+        selectionJob?.cancel()
+        selectionJob = null
+        groups = emptyList()
+        selectedGroupId = null
+        loadedGroupId = null
+        entries = emptyList()
+        vaultLocked = false
+        panelError = null
+        dismissActiveDialog()
+        snackbarInstance?.dismiss()
+        snackbarInstance = null
+        adapter.submitEntries(emptyList())
     }
 
     /**
@@ -607,6 +702,8 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
      * 视图一致）。监听器在主线程回调，窗口已 detach 时会先移除监听器，不会触碰已销毁视图。
      */
     private fun onSessionLocked() {
+        // 全局/外部锁定事件：清空面板内未提交的密码字符并退出解锁态。
+        abandonInlineUnlock(lockGroup = false)
         entriesJob?.cancel()
         entriesJob = null
         lockWatchJob?.cancel()
@@ -754,22 +851,33 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
     }
 
     /**
-     * 分组 tab 点击处理：先选中并刷新；未解锁的固定加密组同时拉起解锁页。
+     * 分组 tab 点击处理：先选中并刷新；未解锁的固定加密组同时进入面板内解锁（不启动 Activity）。
      *
-     * 已解锁加密组与普通组只切换分组；锁定组先展示锁定态再拉起 `PhraseUnlockActivity`，
-     * 启动前登记待恢复分组，返回后面板重新选中该组并刷新。
+     * 已解锁加密组与普通组只切换分组；锁定组进入面板内解锁页（不启动 Activity、不收起输入法）；
+     * 指纹按钮在 `CONFIGURED_FINGERPRINT`/`FINGERPRINT_ONLY` 显示，非 Idle 均提供“完整解锁页”
+     * 出口，二者复用既有透明解锁 Activity。
      *
      * @param group 被点击的分组。
      */
     private fun onGroupTabClicked(group: PhraseGroup) {
+        // 切换到其他分组前放弃当前面板内解锁并清零密码缓冲（同组重复点击不清空输入）。
+        if (selectedGroupId != group.id) {
+            abandonInlineUnlock(lockGroup = true)
+        }
         selectGroup(group.id)
         val manager = vaultManager ?: return
         if (group.encrypted && !manager.isUnlocked(group.id)) {
-            launchUnlock(group.id)
+            // 密码路径完全留在 IME 面板内：不启动 Activity/AlertDialog、不收起输入法。
+            openInlineUnlock(group.id)
         }
     }
 
-    /** 锁定态“解锁”按钮：对当前选中的加密分组发起解锁；分组不匹配时仅刷新。 */
+    /**
+     * 锁定态“解锁”按钮：对当前选中的加密分组进入面板内解锁；不匹配时仅刷新。
+     *
+     * 已有密码包装→面板内输入密码解锁；空组无包装→面板内两轮输入设置备用密码并解锁；仅指纹包装
+     * 且已有条目→面板内提示指纹/完整解锁页（经既有透明 Activity 走系统认证）。
+     */
     private fun onUnlockRequested() {
         val group = currentSnapshot().selectedGroup ?: return
         if (!group.encrypted) return
@@ -777,7 +885,369 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
             refresh()
             return
         }
-        launchUnlock(group.id)
+        openInlineUnlock(group.id)
+    }
+
+    // ---- 面板内解锁（密码路径不离开 IME） ----
+
+    /**
+     * 进入面板内解锁：查询密码包装/节流状态后渲染解锁页。
+     *
+     * 同一分组的 Opening/Ready 状态重复触发不重置输入；切换分组或先前失败时重新读取。
+     * 查询结果带 token 校验，取消/切换/卸载后的迟到结果不会覆盖当前状态。
+     *
+     * @param groupId 目标加密分组 id（必须为已选中的锁定加密分组）。
+     */
+    private fun openInlineUnlock(groupId: Long) {
+        val manager = vaultManager ?: return
+        val group = groups.firstOrNull { it.id == groupId } ?: return
+        if (!group.encrypted || manager.isUnlocked(groupId)) return
+        val current = inlineUnlock.state()
+        if (current.groupId == groupId &&
+            (current is PhraseInlineUnlockState.Opening || current is PhraseInlineUnlockState.Ready)
+        ) {
+            render()
+            return
+        }
+        val token = inlineUnlock.open(groupId)
+        inlineUnlockJob?.cancel()
+        inlineCooldownJob?.cancel()
+        inlineCooldownJob = null
+        inlineIdleTimeoutJob?.cancel()
+        inlineIdleTimeoutJob = null
+        render()
+        inlineUnlockJob = service.lifecycleScope.launch {
+            try {
+                // Opening 读取加超时兜底：挂起/异常不会让解锁页永久停在“正在检查解锁方式”。
+                val fallback = withTimeoutOrNull(PhraseInlineUnlockPolicy.INLINE_LOOKUP_TIMEOUT_MS) {
+                    withContext(Dispatchers.IO) { manager.passwordFallbackState(groupId) }
+                }
+                if (!isActive) return@launch
+                if (fallback == null) {
+                    if (inlineUnlock.failOpen(token, groupId, PhraseInlineUnlockFailure.Timeout)) {
+                        restartInlineIdleTimer()
+                        render()
+                    }
+                    return@launch
+                }
+                if (selectedGroupId != groupId || loadedGroupId != groupId) {
+                    // 分组切换/窗口卸载后早退：只取消本次 Opening token，不覆盖新一轮状态/不锁 vault。
+                    if (inlineUnlock.cancelOpening(token, groupId)) {
+                        render()
+                    }
+                    return@launch
+                }
+                if (manager.isUnlocked(groupId)) {
+                    // 已被外部流程（完整解锁页/指纹 Activity 等）解锁：退出 Opening 并加载明文条目。
+                    if (inlineUnlock.cancelOpening(token, groupId)) {
+                        render()
+                        refresh()
+                    }
+                    return@launch
+                }
+                val mode = PhraseInlineUnlockPolicy.modeFor(fallback)
+                val throttle = manager.passwordThrottleState(groupId)
+                val cooldown = if (mode == PhraseInlineUnlockMode.PASSWORD && throttle.isCoolingDown) {
+                    throttle.remainingCooldownMs.coerceAtLeast(1L)
+                } else {
+                    0L
+                }
+                val failure = if (cooldown > 0L) {
+                    PhraseInlineUnlockFailure.Cooldown(cooldown)
+                } else {
+                    null
+                }
+                if (!inlineUnlock.ready(
+                        token = token,
+                        groupId = groupId,
+                        mode = mode,
+                        failure = failure,
+                        cooldownRemainingMs = cooldown,
+                        fingerprintAvailable = PhraseInlineUnlockPolicy.showsFingerprint(fallback),
+                    )
+                ) {
+                    return@launch
+                }
+                if (cooldown > 0L) startInlineCooldownWatcher(groupId)
+                restartInlineIdleTimer()
+                render()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                val failed = inlineUnlock.failOpen(
+                    token = token,
+                    groupId = groupId,
+                    failure = PhraseInlineUnlockFailure.Vault(PhraseVaultPolicy.mapUnlockFailure(e)),
+                )
+                if (!failed) return@launch
+                restartInlineIdleTimer()
+                render()
+            }
+        }
+    }
+
+    /**
+     * 安全键盘字符键：写入面板内密码缓冲（不经过输入连接），并重置无操作超时。
+     *
+     * @param char 待追加字符；空白/控制字符会被状态机拒绝。
+     */
+    private fun onInlineCharacter(char: Char) {
+        if (!inlineUnlock.input(char)) return
+        restartInlineIdleTimer()
+        render()
+    }
+
+    /** 安全键盘退格键：删除缓冲最后一个字符并重置无操作超时。 */
+    private fun onInlineBackspace() {
+        if (!inlineUnlock.backspace()) return
+        restartInlineIdleTimer()
+        render()
+    }
+
+    /**
+     * 提交面板内解锁：本地校验由状态机完成，vault 校验在 IO 线程执行。
+     *
+     * 密码只保存在局部数组与 vault 调用内，finally 清零；结果按 attemptId/分组校验，取消或
+     * 切换分组后的迟到成功会被丢弃并立即锁定该分组，绝不建立会话或刷新界面。
+     */
+    private fun submitInlineUnlock() {
+        val manager = vaultManager ?: return
+        val submit = inlineUnlock.submit()
+        if (submit == null) {
+            // 首轮确认/本地校验失败仍停留在解锁页：重置空闲超时并渲染错误/确认提示。
+            if (inlineUnlock.isActive()) restartInlineIdleTimer()
+            render()
+            return
+        }
+        inlineIdleTimeoutJob?.cancel()
+        inlineIdleTimeoutJob = null
+        render()
+        inlineSubmitJob?.cancel()
+        inlineSubmitJob = service.lifecycleScope.launch {
+            val password = submit.password
+            try {
+                when (submit.mode) {
+                    PhraseInlineUnlockMode.PASSWORD -> withContext(Dispatchers.IO) {
+                        manager.unlockWithPassword(submit.groupId, password)
+                    }
+
+                    PhraseInlineUnlockMode.SETUP_PASSWORD -> withContext(Dispatchers.IO) {
+                        manager.initializeWithPassword(submit.groupId, password)
+                    }
+
+                    // 仅指纹模式不允许密码提交（状态机 submit() 已拒绝）；此处兜底不做任何事。
+                    PhraseInlineUnlockMode.FINGERPRINT_ONLY -> return@launch
+                }
+                if (!isActive) return@launch
+                val stillSelected = selectedGroupId == submit.groupId && loadedGroupId == submit.groupId
+                if (!stillSelected || !manager.isUnlocked(submit.groupId)) {
+                    // 迟到结果：状态机不接受则直接丢弃会话，绝不刷新界面。
+                    inlineUnlock.completeSuccess(submit.groupId, submit.attemptId)
+                    manager.lock(submit.groupId)
+                    if (isActive) render()
+                    return@launch
+                }
+                if (!inlineUnlock.completeSuccess(submit.groupId, submit.attemptId)) {
+                    // 取消/切换后状态机已代次失效：立即丢弃刚建立的会话。
+                    manager.lock(submit.groupId)
+                    return@launch
+                }
+                vaultLocked = false
+                refresh()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (!isActive) return@launch
+                val vaultError = PhraseVaultPolicy.mapUnlockFailure(e)
+                var cooldownMs = 0L
+                val failure: PhraseInlineUnlockFailure = when (vaultError) {
+                    PhraseVaultError.WRONG_PASSWORD -> {
+                        val throttle = manager.passwordThrottleState(submit.groupId)
+                        if (throttle.isCoolingDown) {
+                            cooldownMs = throttle.remainingCooldownMs.coerceAtLeast(1L)
+                            PhraseInlineUnlockFailure.Cooldown(cooldownMs)
+                        } else if (throttle.remainingAttempts > 0) {
+                            PhraseInlineUnlockFailure.WrongPasswordRemaining(throttle.remainingAttempts)
+                        } else {
+                            PhraseInlineUnlockFailure.WrongPassword
+                        }
+                    }
+
+                    PhraseVaultError.PASSWORD_COOLDOWN -> {
+                        cooldownMs = manager.passwordThrottleState(submit.groupId)
+                            .remainingCooldownMs.coerceAtLeast(1L)
+                        PhraseInlineUnlockFailure.Cooldown(cooldownMs)
+                    }
+
+                    else -> PhraseInlineUnlockFailure.Vault(vaultError)
+                }
+                if (!inlineUnlock.completeFailure(
+                        groupId = submit.groupId,
+                        attemptId = submit.attemptId,
+                        failure = failure,
+                        cooldownRemainingMs = cooldownMs,
+                    )
+                ) {
+                    return@launch
+                }
+                if (cooldownMs > 0L) startInlineCooldownWatcher(submit.groupId)
+                restartInlineIdleTimer()
+                render()
+            } finally {
+                password.fill('\u0000')
+            }
+        }
+    }
+
+    /**
+     * 取消面板内解锁：清零密码缓冲、取消所有在途协程，并立即锁定该分组（递增 lockEpoch，
+     * 使在途 unlockWithPassword/initializeWithPassword 失败或丢弃结果）。
+     */
+    private fun cancelInlineUnlock() {
+        abandonInlineUnlock(lockGroup = true)
+        render()
+    }
+
+    /**
+     * 面板内指纹次要按钮：`fingerprintAvailable` 为 true 时可用（`CONFIGURED_FINGERPRINT` 与
+     * `FINGERPRINT_ONLY`，由 `passwordFallbackState` 推导）。
+     *
+     * 先清零缓冲并退出面板内状态机，再复用既有透明 `PhraseUnlockActivity`（系统 BiometricPrompt
+     * 只能经 Activity 弹出）；仅作为次要入口，密码提交路径不调用本方法。
+     */
+    private fun onInlineFingerprintRequested() {
+        val ready = inlineUnlock.state() as? PhraseInlineUnlockState.Ready ?: return
+        if (!ready.fingerprintAvailable) return
+        val groupId = ready.groupId
+        abandonInlineUnlock(lockGroup = true)
+        render()
+        launchUnlock(groupId)
+    }
+
+    /**
+     * “完整解锁页”次要出口：为已有非 ASCII 密码/需要系统完整解锁的用户提供明确路径。
+     *
+     * 点击后清零缓冲、退出面板内状态机并启动既有透明 `PhraseUnlockActivity`（完整页支持系统
+     * 键盘输入非 ASCII 等密码策略允许字符与生物识别）；键盘/密码提交流程本身仍不启动 Activity。
+     */
+    private fun onInlineFullUnlockRequested() {
+        val groupId = inlineUnlock.state().groupId ?: return
+        abandonInlineUnlock(lockGroup = true)
+        render()
+        launchUnlock(groupId)
+    }
+
+    /**
+     * 物理键盘按键处理（由 `FcitxInputMethodService` 在 `onKeyDown/onKeyUp` 最前面派发）。
+     *
+     * 内联解锁激活时消费所有按键并返回 true，绝不转发给宿主应用/InputConnection；仅在首次
+     * ACTION_DOWN（`repeatCount == 0`）且密码输入可用时把可打印非空白 ASCII、退格、Enter 路由到
+     * 状态机，其余按键（修饰键/空白/非 ASCII/仅指纹或 Opening/Failed 状态）只消费不产生动作。
+     * 长按 repeat 与迟到 key-up 由 [PhraseInlineUnlockHardwareInput] 的已消费 keyCode 跟踪直接
+     * 消费，不会再次进入本方法，也不会重复输入/重复提交或转发给宿主应用。
+     *
+     * @param event 物理按键事件。
+     * @return true 表示事件已由解锁页消费；false 表示未激活，交回原引擎路径。
+     */
+    private fun handleInlineHardwareKey(event: KeyEvent): Boolean {
+        val state = inlineUnlock.state()
+        if (state == PhraseInlineUnlockState.Idle) return false
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            val ready = state as? PhraseInlineUnlockState.Ready
+            val action = PhraseInlineUnlockHardwareInputPolicy.resolve(
+                isActionDown = true,
+                isBackspaceKey = event.keyCode == KeyEvent.KEYCODE_DEL ||
+                    event.keyCode == KeyEvent.KEYCODE_FORWARD_DEL,
+                isSubmitKey = event.keyCode == KeyEvent.KEYCODE_ENTER ||
+                    event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER,
+                unicodeChar = event.unicodeChar,
+                passwordEntryEnabled = ready?.passwordEntryEnabled == true,
+            )
+            when (action) {
+                is PhraseInlineHardwareAction.Input -> onInlineCharacter(action.char)
+                PhraseInlineHardwareAction.Backspace -> onInlineBackspace()
+                PhraseInlineHardwareAction.Submit -> submitInlineUnlock()
+                PhraseInlineHardwareAction.Consume -> Unit
+            }
+        }
+        return true
+    }
+
+    /**
+     * 轮询密码节流状态并更新冷却倒计时/错误提示。
+     *
+     * @param groupId 正在节流的分组 id。
+     */
+    private fun startInlineCooldownWatcher(groupId: Long) {
+        inlineCooldownJob?.cancel()
+        inlineCooldownJob = service.lifecycleScope.launch {
+            val manager = vaultManager ?: return@launch
+            while (isActive) {
+                val ready = inlineUnlock.state() as? PhraseInlineUnlockState.Ready ?: return@launch
+                if (ready.groupId != groupId) return@launch
+                val remaining = manager.passwordThrottleState(groupId).remainingCooldownMs
+                if (!inlineUnlock.setCooldown(groupId, remaining)) return@launch
+                render()
+                if (remaining <= 0L) return@launch
+                delay(minOf(remaining, VAULT_LOCK_POLL_INTERVAL_MS))
+            }
+        }
+    }
+
+    /** 重启面板内解锁无操作超时：超时后清零密码缓冲、退出解锁态并锁定该分组。 */
+    private fun restartInlineIdleTimer() {
+        inlineIdleTimeoutJob?.cancel()
+        inlineIdleTimeoutJob = null
+        if (!inlineUnlock.isActive()) return
+        val groupId = inlineUnlock.state().groupId ?: return
+        inlineIdleTimeoutJob = service.lifecycleScope.launch {
+            delay(PhraseInlineUnlockPolicy.INLINE_IDLE_TIMEOUT_MS)
+            val state = inlineUnlock.state()
+            if (!inlineUnlock.isActive() || state.groupId != groupId) return@launch
+            abandonInlineUnlock(lockGroup = true)
+            render()
+        }
+    }
+
+    /**
+     * 放弃面板内解锁：取消全部相关协程、清零密码缓冲并退出解锁态。
+     *
+     * @param lockGroup true 时调用 [PhraseVaultManager.lock] 锁定被放弃的分组（取消/超时/切换
+     *   分组/指纹入口）；卸载时由调用方统一决定是否 `lockAll()`，传 false 避免重复锁定。
+     */
+    private fun abandonInlineUnlock(lockGroup: Boolean) {
+        inlineUnlockJob?.cancel()
+        inlineUnlockJob = null
+        inlineSubmitJob?.cancel()
+        inlineSubmitJob = null
+        inlineCooldownJob?.cancel()
+        inlineCooldownJob = null
+        inlineIdleTimeoutJob?.cancel()
+        inlineIdleTimeoutJob = null
+        val groupId = inlineUnlock.cancel()
+        if (lockGroup && groupId != null) {
+            vaultManager?.lock(groupId)
+        }
+        updateInlineUnlockWindowSecurity(false)
+    }
+
+    /**
+     * 内联解锁激活期间为 IME 窗口设置 `FLAG_SECURE`，退出/卸载时无条件清除，降低系统截屏/录屏
+     * 捕获解锁页（掩码/错误提示/键盘）的风险。仅影响 Fcitx IME 窗口自身，不改变其他窗口策略；
+     * 进程内内存残余/系统级截屏属平台限制。
+     *
+     * 不依赖窗口内布尔标记：Service 级清理与 InputView 卸载/替换也会无条件清除 FLAG_SECURE，
+     * 避免旧窗口的标记状态导致新窗口无法清除遗留 flag。
+     *
+     * @param active true 表示内联解锁处于 Opening/Ready/Failed；false 表示 Idle/已卸载。
+     */
+    private fun updateInlineUnlockWindowSecurity(active: Boolean) {
+        val window = service.window?.window ?: return
+        if (active) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
     }
 
     /**
@@ -795,9 +1265,12 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
     }
 
     /**
-     * 拉起解锁页并登记待恢复分组。
+     * 拉起既有透明解锁 Activity 并登记待恢复分组（仅指纹/完整解锁页次要出口使用）。
      *
-     * 从 Service 上下文启动 Activity，必须携带 `FLAG_ACTIVITY_NEW_TASK`；不传任何明文/密钥。
+     * 面板内密码提交路径不走此方法：它只由 [onInlineFingerprintRequested]（系统 BiometricPrompt
+     * 只能经 Activity 弹出）与 [onInlineFullUnlockRequested]（非 ASCII 密码/完整解锁页出口）调用；
+     * 该入口不携带任何明文/密钥。从 Service 上下文启动 Activity，必须携带
+     * `FLAG_ACTIVITY_NEW_TASK`。
      *
      * @param groupId 目标加密分组 id。
      */
@@ -999,6 +1472,28 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
             selectedGroupId = snapshot.selectedGroup?.id
         }
         ui.groupTabs.setGroups(snapshot.groups, snapshot.selectedGroup?.id)
+        // 面板内解锁优先于列表/锁定页：仅当分组仍选中、仍为加密组且仍锁定时显示解锁页；
+        // 分组被删除、切换、外部解锁或管理器不可用时立即放弃并清零密码缓冲。
+        val inlineState = inlineUnlock.state()
+        // 内联解锁活跃时开启 IME 窗口 FLAG_SECURE；Idle/放弃时清除。
+        updateInlineUnlockWindowSecurity(inlineState != PhraseInlineUnlockState.Idle)
+        if (inlineState != PhraseInlineUnlockState.Idle) {
+            val groupId = inlineState.groupId
+            val group = groupId?.let { id -> groups.firstOrNull { it.id == id } }
+            val manager = vaultManager
+            val inlineValid = group != null &&
+                group.encrypted &&
+                manager != null &&
+                !manager.isUnlocked(group.id) &&
+                selectedGroupId == group.id &&
+                loadedGroupId == group.id
+            if (inlineValid) {
+                ui.showInlineUnlock(inlineState, group.name)
+                adapter.submitEntries(emptyList())
+                return
+            }
+            abandonInlineUnlock(lockGroup = false)
+        }
         ui.showState(snapshot.state)
         val state = snapshot.state
         if (state is PhrasePanelState.Content) {

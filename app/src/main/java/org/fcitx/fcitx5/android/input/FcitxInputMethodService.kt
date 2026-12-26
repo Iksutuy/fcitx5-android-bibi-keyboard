@@ -81,6 +81,7 @@ import org.fcitx.fcitx5.android.input.phrase.PhraseAppBackgroundObserver
 import org.fcitx.fcitx5.android.input.phrase.PhraseEditorKey
 import org.fcitx.fcitx5.android.input.phrase.PhraseFillRequest
 import org.fcitx.fcitx5.android.input.phrase.PhraseFillTakeResult
+import org.fcitx.fcitx5.android.input.phrase.PhraseInlineUnlockHardwareInput
 import org.fcitx.fcitx5.android.input.phrase.PhraseKeyboardHideAction
 import org.fcitx.fcitx5.android.input.phrase.PhraseKeyboardHidePolicy
 import org.fcitx.fcitx5.android.input.phrase.PhraseLockReason
@@ -188,7 +189,8 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
      * 常用语填充目标绑定、Activity 恢复与加密会话生命周期控制器。
      *
      * 首次访问时创建（不在 `Application.onCreate`/direct-boot 提前初始化）；时钟使用单调
-     * `SystemClock.elapsedRealtime`，与 `PhraseVault` 的 60 秒 TTL 对齐。Activity、面板与服务
+     * `SystemClock.elapsedRealtime`，与 `PhraseVault` 的动态 TTL（设置页“解锁后自动锁定”，
+     * 默认 60 秒）及 `max(60s, auto-lock TTL)` 的恢复保护 TTL 对齐。Activity、面板与服务
      * 共享同一实例，不持有明文/DEK。
      */
     internal val phraseSessionController: PhraseSessionController by lazy {
@@ -211,6 +213,12 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
                 }
             },
             shouldPreserveRestoreTarget = { MonicaBridgeSession.isExternalAuthorizationActive() },
+            // 恢复保护 TTL 跟随设置页“解锁后自动锁定”：至少 60 秒，5/15 分钟设置下同步延长。
+            restoreTtlMsProvider = {
+                PhraseSessionController.restoreTtlMsFor(
+                    AppPrefs.getInstance().phrase.autoLockTimeout.getValue().timeoutMs
+                )
+            },
         )
     }
 
@@ -284,7 +292,26 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         prefs.advanced.ignoreSystemWindowInsets,
     )
 
+    /**
+     * 清理面板内解锁在 IME 视图/服务生命周期边界的进程级状态。
+     *
+     * 由 `InputView.onDetachedFromWindow`、[replaceInputView]、[onDestroy] 以及新 `PhraseWindow`
+     * 挂载时调用；不依赖旧 `PhraseWindow.onDetached`（InputView 卸载/替换/配置/主题变化不会触发它）。
+     * - 无条件清空物理按键桥并调用当前窗口注册的释放回调（取消解锁协程、清零密码缓冲并锁组）；
+     * - 无条件清除 IME 窗口 `FLAG_SECURE`，不依赖某个窗口实例自己的布尔标记。
+     *
+     * @param sourceInputView 调用方 InputView；仅当它仍是当前 [inputView] 时执行，避免迟到的旧视图
+     *   `onDetachedFromWindow` 清掉新视图刚注册的桥/状态。null 表示强制清理（替换/销毁/新窗口挂载）。
+     */
+    internal fun cleanupPhraseInlineUnlockForViewLifecycle(sourceInputView: InputView? = null) {
+        if (sourceInputView != null && inputView !== sourceInputView) return
+        PhraseInlineUnlockHardwareInput.releaseActive()
+        window.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
+
     private fun replaceInputView(theme: Theme): InputView {
+        // 替换视图前无条件清理旧 InputView 可能遗留的按键桥、内联解锁状态与 FLAG_SECURE。
+        cleanupPhraseInlineUnlockForViewLifecycle()
         val newInputView = InputView(this, fcitx, theme)
         setInputView(newInputView)
         inputDeviceMgr.setInputView(newInputView)
@@ -1024,6 +1051,8 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        // 面板内解锁激活时：物理键盘按键全部由解锁页消费，绝不转发到宿主应用/InputConnection。
+        if (PhraseInlineUnlockHardwareInput.dispatch(event)) return true
         // request to show floating CandidatesView when pressing physical keyboard
         if (inputDeviceMgr.evaluateOnKeyDown(event, this)) {
             postFcitxJob {
@@ -1035,6 +1064,8 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        // 解锁页激活时同样消费抬起事件，避免任何按键进入 Fcitx 引擎/宿主应用。
+        if (PhraseInlineUnlockHardwareInput.dispatch(event)) return true
         return forwardKeyEvent(event) || super.onKeyUp(keyCode, event)
     }
 
@@ -1487,6 +1518,9 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     override fun onDestroy() {
+        // InputView/Service 销毁路径不保证经过 PhraseWindow.onDetached：先无条件清理按键桥、
+        // 内联解锁状态与 IME 窗口 FLAG_SECURE。
+        cleanupPhraseInlineUnlockForViewLifecycle()
         // IME 服务销毁：无条件清空会话/待填充/恢复状态，并反注册本服务的生命周期钩子。
         phraseSessionController.onServiceDestroyed()
         unregisterPhraseSessionHooks()
@@ -1528,7 +1562,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         const val DefaultHighlightColor = 0x008577  // material_deep_teal_500
         const val DeleteSurroundingFlag = "org.fcitx.fcitx5.android.DELETE_SURROUNDING"
 
-        /** 常用语加密会话超时检查间隔（毫秒）；用于 60 秒无操作超时与过期 pending 清理。 */
+        /** 常用语加密会话超时检查间隔（毫秒）；用于动态 TTL（默认 60 秒）过期与过期 pending 清理。 */
         private const val PHRASE_TIMEOUT_TICK_MS = 1_000L
     }
 }

@@ -525,6 +525,33 @@
     <string name="phrase_unlock_error_password_invalid_character">Password contains invalid characters.</string>
     <string name="phrase_unlock_error_password_cooldown">Too many attempts. Try again later.</string>
     <string name="phrase_unlock_error_password_not_configured">No backup password is set for this group.</string>
+    <!-- In-panel unlock and phrase unlock settings -->
+    <string name="phrase_unlock_settings_title">Phrase unlock</string>
+    <string name="phrase_auto_lock_timeout_title">Auto-lock after unlock</string>
+    <string name="phrase_auto_lock_30s">30 seconds</string>
+    <string name="phrase_auto_lock_1m">1 minute</string>
+    <string name="phrase_auto_lock_5m">5 minutes</string>
+    <string name="phrase_auto_lock_15m">15 minutes</string>
+    <string name="phrase_lock_on_panel_close_title">Lock immediately when closing the phrases panel</string>
+    <string name="phrase_lock_on_panel_close_summary">When off, unlocked groups stay unlocked until the auto-lock time is reached.</string>
+    <string name="phrase_unlock_security_section">Security</string>
+    <string name="phrase_manage_password_title">Manage backup password</string>
+    <string name="phrase_manage_password_summary">Open phrase management to set or change the backup password of an encrypted group.</string>
+    <string name="phrase_fixed_lock_title">Lock on screen off or app switch</string>
+    <string name="phrase_fixed_lock_summary">Always on. For safety this cannot be turned off.</string>
+    <string name="phrase_inline_unlock_opening">Checking unlock options…</string>
+    <string name="phrase_inline_unlock_use_fingerprint">Use fingerprint to unlock</string>
+    <string name="phrase_inline_setup_ascii_hint">This encrypted group is empty. Set a 4–64 character backup password without spaces; the panel keyboard supports ASCII characters only (use the full unlock page for other characters).</string>
+    <string name="phrase_inline_use_full_unlock">Use full unlock page</string>
+    <string name="phrase_inline_mask_ellipsis">…</string>
+    <string name="phrase_inline_verifying">Verifying…</string>
+    <string name="phrase_inline_next">Next</string>
+    <string name="phrase_inline_unlock_timeout">Checking unlock options timed out. Try again or use the full unlock page.</string>
+    <string name="phrase_inline_key_letters">ABC</string>
+    <string name="phrase_inline_key_digits">123</string>
+    <string name="phrase_inline_key_symbols">#+=</string>
+    <string name="phrase_inline_key_shift">⇧</string>
+    <string name="phrase_inline_key_backspace">⌫</string>
     <!-- Monica password bridge -->
     <string name="monica_bridge_settings_title">Monica password bridge</string>
     <string name="monica_bridge_auth_host_label">Monica authorization</string>

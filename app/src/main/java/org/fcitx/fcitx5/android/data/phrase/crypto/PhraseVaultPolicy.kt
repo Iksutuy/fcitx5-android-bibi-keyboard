@@ -143,7 +143,7 @@ enum class PhraseVaultError {
     /** prepare 与 complete 之间数据库状态/密钥版本发生变化，或解锁期间发生锁定。 */
     STATE_CHANGED,
 
-    /** 加密分组当前未解锁（或 60 秒会话已过期），拒绝访问/写入加密条目。 */
+    /** 加密分组当前未解锁（或解锁会话已过期；TTL 默认 60 秒，实际由设置动态决定），拒绝访问/写入加密条目。 */
     NOT_UNLOCKED,
 
     /** 目标分组不存在。 */
@@ -201,7 +201,10 @@ class PhraseVaultException(
  * - 错误映射不包含敏感数据，未知错误一律归为 [PhraseVaultError.INTERNAL_ERROR]。
  */
 object PhraseVaultPolicy {
-    /** 解锁会话无操作超时（60 秒）；`touch` 可续期。 */
+    /**
+     * 解锁会话无操作超时的默认值（60 秒）；实际 TTL 由设置页“解锁后自动锁定”动态决定，
+     * 见 `PhraseVault.timeoutMsProvider`。`touch` 可续期。
+     */
     const val SESSION_TIMEOUT_MS: Long = 60_000L
 
     /** pending 解锁 handle 的有效期（60 秒）；超时后必须重新 prepare 并认证。 */

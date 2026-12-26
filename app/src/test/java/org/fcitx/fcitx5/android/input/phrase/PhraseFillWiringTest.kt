@@ -129,9 +129,38 @@ class PhraseFillWiringTest {
         val window = repoText(
             "app/src/main/java/org/fcitx/fcitx5/android/input/phrase/PhraseWindow.kt"
         )
+        val policyIndex = window.indexOf(
+            "val lockVaultOnClose = PhraseInlineUnlockPolicy.shouldLockVaultOnPanelClose("
+        )
+        assertTrue(
+            "PhraseWindow must decide panel-close locking via PhraseInlineUnlockPolicy",
+            policyIndex >= 0,
+        )
+        assertTrue(
+            "PhraseWindow must feed the lock-on-panel-close setting into the policy",
+            window.contains("AppPrefs.getInstance().phrase.lockOnPanelClose.getValue()"),
+        )
+        val panelCloseIndex = window.indexOf("service.phraseSessionController.onPanelClosed(")
         assertTrue(
             "PhraseWindow must own the single panel-close lock path",
-            window.contains("onPanelClosed(vaultLocked = manager != null)"),
+            panelCloseIndex > policyIndex,
+        )
+        val panelCloseEnd = window.indexOf(")", panelCloseIndex)
+        assertTrue("PhraseWindow.onPanelClosed call must be complete", panelCloseEnd > panelCloseIndex)
+        val panelCloseCall = window.substring(panelCloseIndex, panelCloseEnd)
+        assertTrue(
+            "panel close must pass the already-locked vault hint",
+            panelCloseCall.contains("vaultLocked = manager != null"),
+        )
+        assertTrue(
+            "panel close must pass the policy decision as lockVault",
+            panelCloseCall.contains("lockVault = lockVaultOnClose"),
+        )
+        val lockAllIndex = window.indexOf("manager.lockAll()")
+        assertTrue(
+            "lockAll must be gated by the policy decision",
+            lockAllIndex > policyIndex &&
+                window.substring(policyIndex, lockAllIndex).contains("if (lockVaultOnClose)"),
         )
         val bar = repoText(
             "app/src/main/java/org/fcitx/fcitx5/android/input/bar/KawaiiBarComponent.kt"

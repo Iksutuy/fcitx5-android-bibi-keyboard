@@ -394,6 +394,10 @@ class InputView(
     }
 
     override fun onDetachedFromWindow() {
+        // InputView 卸载/替换不会触发当前 PhraseWindow.onDetached：由 Service 级清理释放物理键盘桥、
+        // 内联解锁状态与 IME 窗口 FLAG_SECURE；传入 this 仅在它仍是当前 inputView 时生效，
+        // 避免迟到的旧视图清理误伤新视图刚注册的状态。
+        service.cleanupPhraseInlineUnlockForViewLifecycle(this)
         advancedPrefs.unregisterOnChangeListener(onKeyboardSizeChangeListener)
         keyboardPrefs.unregisterOnChangeListener(onKeyboardSizeChangeListener)
         // clear DynamicScope, implies that InputView should not be attached again after detached.

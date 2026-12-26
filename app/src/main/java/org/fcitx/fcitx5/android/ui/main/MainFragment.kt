@@ -120,6 +120,11 @@ class MainFragment : PaddingPreferenceFragment() {
                     SettingsRoute.MonicaBridge
                 )
                 addDestinationPreference(
+                    R.string.phrase_unlock_settings_title,
+                    R.drawable.ic_phrase_24,
+                    SettingsRoute.PhraseUnlock
+                )
+                addDestinationPreference(
                     R.string.advanced,
                     R.drawable.ic_baseline_more_horiz_24,
                     SettingsRoute.Advanced
