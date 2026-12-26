@@ -66,4 +66,7 @@
     <exclude
         domain="sharedpref"
         path="monica_bridge_settings.xml" />
+    <exclude
+        domain="sharedpref"
+        path="phrase_unlock_metadata.xml" />
 </full-backup-content>

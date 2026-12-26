@@ -548,6 +548,9 @@
     <string name="phrase_inline_mask_ellipsis">…</string>
     <string name="phrase_inline_verifying">Verifying…</string>
     <string name="phrase_inline_next">Next</string>
+    <string name="phrase_inline_password_auto_hint">Enter your backup password. Unlocking starts automatically once the full password is typed; you can also tap Unlock.</string>
+    <string name="phrase_inline_password_manual_hint">Enter your backup password and tap Unlock. After the first successful unlock, the password will unlock automatically next time.</string>
+    <string name="phrase_inline_setup_confirm_hint">Re-enter the backup password. A matching entry unlocks automatically.</string>
     <string name="phrase_inline_unlock_timeout">Checking unlock options timed out. Try again or use the full unlock page.</string>
     <string name="phrase_inline_key_letters">ABC</string>
     <string name="phrase_inline_key_digits">123</string>

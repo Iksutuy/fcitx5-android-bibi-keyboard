@@ -68,7 +68,11 @@ import timber.log.Timber
  * - 面板内解锁（用户已批准的改进）：锁定分组 tab 与锁定态解锁按钮进入 [PhraseInlineUnlockController]
  *   驱动的页内解锁，不弹 AlertDialog/不收起输入法；密码由 [PhraseUnlockKeyboard] 输入到固定缓冲
  *   （可打印非空白 ASCII；空组需二次输入确认），成功经既有 `unlockWithPassword`/
- *   `initializeWithPassword` 校验后刷新条目。`CONFIGURED_FINGERPRINT` 与 `FINGERPRINT_ONLY` 提供
+ *   `initializeWithPassword` 校验后刷新条目。已知备用密码长度（非敏感 UX 元数据）时，输入达到
+ *   该长度即自动提交一次（屏幕安全键盘与物理键盘共用 `onInlineCharacter` 路径）；旧密码无元
+ *   数据时首次仍需手动“解锁”，成功解锁后由 `PhraseVaultManager` 记录长度，下次自动解锁；空组
+ *   SETUP 第二轮达到首轮长度时自动比较并提交，首轮仍由用户手动点“下一步”。
+ *   `CONFIGURED_FINGERPRINT` 与 `FINGERPRINT_ONLY` 提供
  *   指纹次要按钮，所有模式提供“完整解锁页”次要出口：二者显式启动既有透明 `PhraseUnlockActivity`
  *   （系统 BiometricPrompt/系统键盘非 ASCII 密码只能经 Activity 完成）；面板内密码提交路径不启动
  *   Activity。内联解锁期间 IME 服务消费全部物理按键（ASCII/退格/Enter 路由到本状态机，绝不
@@ -922,10 +926,12 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
     // ---- 面板内解锁（密码路径不离开 IME） ----
 
     /**
-     * 进入面板内解锁：查询密码包装/节流状态后渲染解锁页。
+     * 进入面板内解锁：查询密码包装/节流状态与密码长度元数据后渲染解锁页。
      *
      * 同一分组的 Opening/Ready 状态重复触发不重置输入；切换分组或先前失败时重新读取。
-     * 查询结果带 token 校验，取消/切换/卸载后的迟到结果不会覆盖当前状态。
+     * 查询结果带 token 校验，取消/切换/卸载后的迟到结果不会覆盖当前状态。密码长度元数据（非敏感
+     * UX 字段）与包装状态一起在 IO 线程读取，缺失/读取异常时降级为 null（不自动提交），不阻塞
+     * 解锁页。
      *
      * @param groupId 目标加密分组 id（必须为已选中的锁定加密分组）。
      */
@@ -950,11 +956,13 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         inlineUnlockJob = service.lifecycleScope.launch {
             try {
                 // Opening 读取加超时兜底：挂起/异常不会让解锁页永久停在“正在检查解锁方式”。
-                val fallback = withTimeoutOrNull(PhraseInlineUnlockPolicy.INLINE_LOOKUP_TIMEOUT_MS) {
-                    withContext(Dispatchers.IO) { manager.passwordFallbackState(groupId) }
+                val lookup = withTimeoutOrNull(PhraseInlineUnlockPolicy.INLINE_LOOKUP_TIMEOUT_MS) {
+                    withContext(Dispatchers.IO) {
+                        manager.passwordFallbackState(groupId) to manager.passwordLengthHint(groupId)
+                    }
                 }
                 if (!isActive) return@launch
-                if (fallback == null) {
+                if (lookup == null) {
                     if (inlineUnlock.failOpen(token, groupId, PhraseInlineUnlockFailure.Timeout)) {
                         restartInlineIdleTimer()
                         render()
@@ -976,6 +984,8 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
                     }
                     return@launch
                 }
+                val fallback = lookup.first
+                val passwordLengthHint = lookup.second
                 val mode = PhraseInlineUnlockPolicy.modeFor(fallback)
                 val throttle = manager.passwordThrottleState(groupId)
                 val cooldown = if (mode == PhraseInlineUnlockMode.PASSWORD && throttle.isCoolingDown) {
@@ -995,6 +1005,7 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
                         failure = failure,
                         cooldownRemainingMs = cooldown,
                         fingerprintAvailable = PhraseInlineUnlockPolicy.showsFingerprint(fallback),
+                        expectedPasswordLength = passwordLengthHint,
                     )
                 ) {
                     return@launch
@@ -1018,12 +1029,27 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
     }
 
     /**
-     * 安全键盘字符键：写入面板内密码缓冲（不经过输入连接），并重置无操作超时。
+     * 安全键盘/物理键盘字符键：写入面板内密码缓冲（不经过输入连接），并在输入达到已知密码长度
+     * （或 SETUP 第二轮达到首轮长度）时自动提交一次。
      *
-     * @param char 待追加字符；空白/控制字符会被状态机拒绝。
+     * 两条输入路径（屏幕安全键盘 `onCharacter` 与物理键盘 `PhraseInlineHardwareAction.Input`）都
+     * 收敛到本方法，因此自动提交行为一致；前缀输入只更新掩码并重置无操作超时，不渲染错误/不触发
+     * vault 校验。自动提交进入 `submitting` 后由状态机拒绝继续输入与重复提交。自动提交前确认
+     * `vaultManager` 已就绪，避免状态机消费缓冲后没有可调用的 vault 管理器。
+     *
+     * @param char 待追加字符；空白/控制字符/提交中/冷却中会被状态机拒绝。
      */
     private fun onInlineCharacter(char: Char) {
         if (!inlineUnlock.input(char)) return
+        val autoSubmit = if (vaultManager != null) {
+            inlineUnlock.autoSubmitIfLengthReached()
+        } else {
+            null
+        }
+        if (autoSubmit != null) {
+            submitInlineUnlock(autoSubmit)
+            return
+        }
         restartInlineIdleTimer()
         render()
     }
@@ -1036,14 +1062,27 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
     }
 
     /**
-     * 提交面板内解锁：本地校验由状态机完成，vault 校验在 IO 线程执行。
+     * 手动提交入口（“解锁”按钮/物理 Enter）：由状态机对当前缓冲执行 `submit()`。
+     *
+     * 保留手动按钮作为无障碍与旧密码（无长度元数据）兜底；正确密码已知长度时通常已由
+     * [onInlineCharacter] 自动提交，此时状态机处于 submitting，`submit()` 返回 null，不会重复提交。
+     * 若 vault 尚未就绪则不消费缓冲，保持原有早退语义。
+     */
+    private fun submitInlineUnlock() {
+        if (vaultManager == null) return
+        submitInlineUnlock(inlineUnlock.submit())
+    }
+
+    /**
+     * 执行一次面板内提交：自动提交传入状态机已生成的提交，手动路径传入 `submit()` 结果。
      *
      * 密码只保存在局部数组与 vault 调用内，finally 清零；结果按 attemptId/分组校验，取消或
      * 切换分组后的迟到成功会被丢弃并立即锁定该分组，绝不建立会话或刷新界面。
+     *
+     * @param submit 状态机生成的待提交密码；null 表示首轮确认/本地校验失败或无需提交。
      */
-    private fun submitInlineUnlock() {
+    private fun submitInlineUnlock(submit: PhraseInlineUnlockSubmit?) {
         val manager = vaultManager ?: return
-        val submit = inlineUnlock.submit()
         if (submit == null) {
             // 首轮确认/本地校验失败仍停留在解锁页：重置空闲超时并渲染错误/确认提示。
             if (inlineUnlock.isActive()) restartInlineIdleTimer()
