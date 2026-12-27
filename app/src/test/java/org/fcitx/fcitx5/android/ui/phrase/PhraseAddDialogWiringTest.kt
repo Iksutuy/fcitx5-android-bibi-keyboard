@@ -112,6 +112,15 @@ class PhraseAddDialogWiringTest {
             "configureDialogLayout must set window size after content view",
             methodBody(source, "private fun configureDialogLayout()").contains("window.setLayout("),
         )
+        // Critical：必须保留 FrameLayout 生成的 LayoutParams 类型，不能替换成通用 ViewGroup.LayoutParams。
+        val layoutConfig = methodBody(source, "private fun configureDialogLayout()")
+        assertTrue(layoutConfig.contains("binding.phraseEditRoot.layoutParams.apply {"))
+        assertTrue(layoutConfig.contains("binding.phraseEditScroll.layoutParams.apply {"))
+        assertFalse(
+            "must not replace FrameLayout.LayoutParams with generic ViewGroup.LayoutParams",
+            layoutConfig.contains("binding.phraseEditRoot.layoutParams = ViewGroup.LayoutParams(") ||
+                layoutConfig.contains("binding.phraseEditScroll.layoutParams = ViewGroup.LayoutParams("),
+        )
         // 窗口获得焦点时重试 showSoftInput，覆盖部分 ROM 首次 post 被忽略的情况。
         assertTrue(source.contains("override fun onWindowFocusChanged(hasFocus: Boolean)"))
         assertTrue(source.contains("imm.showSoftInput(target, InputMethodManager.SHOW_IMPLICIT)"))

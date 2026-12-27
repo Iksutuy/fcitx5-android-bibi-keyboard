@@ -550,7 +550,10 @@ class PhraseSearchActivity : AppCompatActivity() {
             for (index in 0 until list.childCount) {
                 val child = list.getChildAt(index)
                 child.findViewById<TextView>(R.id.result_title).text = ""
-                child.findViewById<TextView>(R.id.result_summary).text = ""
+                child.findViewById<TextView>(R.id.result_summary).apply {
+                    text = ""
+                    contentDescription = null
+                }
                 child.findViewById<TextView>(R.id.result_group).text = ""
             }
         }

@@ -149,8 +149,8 @@ class PhraseEntryUi(override val ctx: Context, private val theme: Theme) : Ui {
         /** 展开态操作按钮垂直内边距（dp）。 */
         private const val ACTION_VERTICAL_PADDING_DP = 8
 
-        /** 展开态操作按钮最小触控高度（dp）：满足 32–40dp 以上的可点区域要求。 */
-        private const val ACTION_MIN_HEIGHT_DP = 36
+        /** 展开态操作按钮最小触控高度（dp）：满足 48dp 可点区域要求。 */
+        private const val ACTION_MIN_HEIGHT_DP = 48
 
         /** 展开态操作按钮圆角（dp）。 */
         private const val ACTION_CORNER_RADIUS_DP = 6
@@ -286,7 +286,7 @@ class PhraseEntryUi(override val ctx: Context, private val theme: Theme) : Ui {
         titleView.ellipsize = if (expanded) null else TextUtils.TruncateAt.END
         summaryView.maxLines = if (expanded) Int.MAX_VALUE else COLLAPSED_MAX_LINES
         summaryView.ellipsize = if (expanded) null else TextUtils.TruncateAt.END
-        val collapsedHeight = ctx.dp(COLLAPSED_MIN_HEIGHT_DP)
+        val collapsedHeight = collapsedHeightPx()
         root.minimumHeight = if (expanded) 0 else collapsedHeight
         val params = root.layoutParams ?: ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -300,6 +300,18 @@ class PhraseEntryUi(override val ctx: Context, private val theme: Theme) : Ui {
             null
         }
         actionRow.visibility = if (expanded) View.VISIBLE else View.GONE
+    }
+
+    /**
+     * 计算折叠态高度：至少 56dp，并按系统 fontScale 等比放大，避免大字体时固定高度裁切文字；
+     * 同一 fontScale 下所有条目高度一致（空标题/空内容也不塌陷）。
+     *
+     * @return 折叠态高度（像素）。
+     */
+    private fun collapsedHeightPx(): Int {
+        val base = ctx.dp(COLLAPSED_MIN_HEIGHT_DP)
+        val fontScale = ctx.resources.configuration.fontScale
+        return maxOf(base, (base * fontScale).toInt())
     }
 
     /**

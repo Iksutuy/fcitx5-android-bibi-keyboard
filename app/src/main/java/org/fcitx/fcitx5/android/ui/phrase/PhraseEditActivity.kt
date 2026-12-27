@@ -283,14 +283,16 @@ class PhraseEditActivity : AppCompatActivity() {
      */
     private fun configureDialogLayout() {
         val margin = dpToPx(DIALOG_CARD_MARGIN_DP)
-        binding.phraseEditRoot.layoutParams = ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        )
-        binding.phraseEditScroll.layoutParams = ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        )
+        // 保留父容器生成的 LayoutParams 类型（FrameLayout.LayoutParams），只修改宽高；
+        // 不能替换成通用 ViewGroup.LayoutParams，否则 FrameLayout 首次 layout 会 ClassCastException。
+        binding.phraseEditRoot.layoutParams.apply {
+            width = ViewGroup.LayoutParams.MATCH_PARENT
+            height = ViewGroup.LayoutParams.WRAP_CONTENT
+        }
+        binding.phraseEditScroll.layoutParams.apply {
+            width = ViewGroup.LayoutParams.MATCH_PARENT
+            height = ViewGroup.LayoutParams.WRAP_CONTENT
+        }
         binding.phraseEditScroll.isFillViewport = false
         (binding.phraseEditCard.layoutParams as? ViewGroup.MarginLayoutParams)?.let { params ->
             params.setMargins(margin, margin, margin, margin)

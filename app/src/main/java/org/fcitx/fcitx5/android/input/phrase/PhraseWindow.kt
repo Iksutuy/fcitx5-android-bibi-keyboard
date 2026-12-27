@@ -1616,8 +1616,11 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         // 面板内解锁优先于列表/锁定页：仅当分组仍选中、仍为加密组且仍锁定时显示解锁页；
         // 分组被删除、切换、外部解锁或管理器不可用时立即放弃并清零密码缓冲。
         val inlineState = inlineUnlock.state()
-        // 内联解锁活跃或展开加密条目全文时开启 IME 窗口 FLAG_SECURE；其余状态按当前展开态重算。
-        updatePhraseWindowSecurity(inlineState != PhraseInlineUnlockState.Idle)
+        // 初始只按内联解锁状态“加保护”，不在重绑列表前清除 FLAG_SECURE：
+        // 收起/切换分组时先完成折叠文本重绑，再由渲染末尾按实际展开态重算清除，避免短暂无保护帧。
+        if (inlineState != PhraseInlineUnlockState.Idle) {
+            updatePhraseWindowSecurity(inlineUnlockActive = true)
+        }
         if (inlineState != PhraseInlineUnlockState.Idle) {
             val groupId = inlineState.groupId
             val group = groupId?.let { id -> groups.firstOrNull { it.id == id } }

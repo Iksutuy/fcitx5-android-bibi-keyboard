@@ -24,7 +24,8 @@
 - 浮窗模式注册 `ThemeManager.OnThemeChangeListener`，主题切换后重刷配色（`onDestroy` 注销）；主题重渲下拉适配器时按当前 `selectedGroupId`/`entryGroupId` 恢复选中项，不回到第一项。
 - 取消/返回不保存：沿用现有取消按钮/系统返回与 `onStop` 清空字段；保存后关闭浮窗自身。**注意（I2）**：`PHRASE_INPUT_VIEW_RESTORE_ENABLED=false` 下不会自动重新挂载常用语面板，因此保存后**不会自动回到并刷新面板**；保存成功只写入 `PhraseUiController.selectGroup`/`requestRestore`（仅 id），用户**下一次手动打开面板**时由 `PhraseWindow.onAttached` 消费 restore 并刷新对应分组。取消/返回亦不保存，待恢复请求保留到下次手动打开面板消费。未改动全局恢复 flag 以保持焦点策略。
 - `FLAG_SECURE`、`excludeFromRecents`、不把明文写入 Intent/日志/剪贴板/结果 extra 等安全约束保持；草稿 holder 与加密组解锁流程未改。
-- **面板 IME 窗口截屏保护（C1）**：`PhraseWindow.updatePhraseWindowSecurity()` 统一维护 IME 窗口 `FLAG_SECURE`——内联解锁活跃（Opening/Ready/Failed）**或**面板中明确长按展开加密条目全文（`isEncryptedEntryExpanded()`）期间开启；收起展开条目/切换分组/锁定/清空/`onDetached`/InputView 生命周期释放时，按“非内联解锁”的当前展开态重新计算并清除（仅影响 Fcitx IME 窗口自身，不改变其他窗口策略）。
+- **面板 IME 窗口截屏保护（C1）**：`PhraseWindow.updatePhraseWindowSecurity()` 统一维护 IME 窗口 `FLAG_SECURE`——内联解锁活跃（Opening/Ready/Failed）**或**面板中明确长按展开加密条目全文（`isEncryptedEntryExpanded()`）期间开启；收起展开条目/切换分组/锁定/清空/`onDetached`/InputView 生命周期释放时，按“非内联解锁”的当前展开态重新计算并清除（仅影响 Fcitx IME 窗口自身，不改变其他窗口策略）。渲染顺序为“先按内联解锁加保护，再重绑折叠列表，最后按实际展开态重算清除”，收起时先清空/重绑全文再清 `FLAG_SECURE`，避免短暂无保护帧。
+- **浮窗布局类型（Critical 复审）**：`configureDialogLayout()` 保留父容器生成的 `FrameLayout.LayoutParams` 对象，仅修改 `width/height`，不得替换为通用 `ViewGroup.LayoutParams`（否则 FrameLayout 首次 layout 会 `ClassCastException`）；已在静态测试中断言该约束。
 - 加密组未解锁时仍在保存前走现有解锁流程（浮窗 `onStop` 清空字段、草稿进 `PhraseEditDraftHolder`，解锁成功回填后重试保存）。
 
 ## 二、面板条目单行/加密预览遮罩
@@ -40,7 +41,7 @@
 
 ## 三、条目统一尺寸、长按展开与间距
 
-- `PhraseEntryUi`：折叠态条目由 `bind()` 显式写入 `LayoutParams.height = 56dp`（展开态恢复 `WRAP_CONTENT`），并设置 `minimumHeight = 56dp`、标题/摘要均 `maxLines=1`、`minLines=1`、`ellipsize=END`；大字体/空标题/空内容下折叠高度保持一致（可能按固定高度裁切，不再因内容高低差）；`PhraseAdapter.onCreateViewHolder` 固定 `MATCH_PARENT x WRAP_CONTENT`。展开态操作按钮最小触控高度 `36dp`（≥32–40dp）。
+- `PhraseEntryUi`：折叠态条目由 `bind()` 显式写入 `LayoutParams.height`（基准 56dp，按系统 `fontScale` 等比放大，取 `maxOf(56dp, 56dp*fontScale)` 避免大字体裁切；展开态恢复 `WRAP_CONTENT`），并设置 `minimumHeight` 同步为折叠高度、标题/摘要均 `maxLines=1`、`minLines=1`、`ellipsize=END`；同一 fontScale 下空标题/空内容折叠高度一致；`PhraseAdapter.onCreateViewHolder` 固定 `MATCH_PARENT x WRAP_CONTENT`。展开态操作按钮最小触控高度 `48dp`。
 - 长按条目：`PhraseWindow.onEntryLongPress` 校验分组/加密组解锁并 `touch` 后切换 `expandedEntryId`（一次只展开一个，再长按可收起）；展开态显示完整标题 + 完整内容（按 Unicode 码点/原样全文）以及“编辑 / 删除 / 收起”操作行。
 - 编辑/删除能力保留：展开态编辑调用既有 `launchEditEntry`；删除调用既有 `confirmDeleteEntry` 二次确认；点“收起”或点击展开态条目主体仅收起；点击折叠条目仍执行填充，不会误触展开。
 - 切换分组/锁定/非内容态/内联解锁/清空适配器/面板 detach 时重置 `expandedEntryId=null`，适配器清空已绑定文本与操作监听，避免明文残留。
@@ -59,5 +60,5 @@
 
 - **加密内容折叠态最多展示前 2 个 Unicode 码点**（若内容本身 ≤2 码点则全遮罩）；这是为了在列表中区分条目而保留的最小前缀，仍可能泄露极短前缀信息；敏感内容请避免放在开头。加密折叠态在面板、管理页、搜索页均设置“加密内容已隐藏 / Encrypted content hidden”无障碍说明。长按展开加密条目的完整内容属于用户主动动作，展开期间明文驻留内存与视图，面板展开期间 IME 窗口开启 `FLAG_SECURE`，收起/切换分组/锁定/清空/面板 detach 会清空；但进程内存残余、系统截屏/录屏（仅 IME 窗口 `FLAG_SECURE`，宿主应用窗口与其他路径仍受平台限制）仍属平台限制。
 - **加密标题未遮罩（I4 已接受残余）**：折叠态与展开态均完整显示条目标题；若用户把秘密写在标题中可能直接可见，**不声称标题已保护**。现有数据模型标题/内容分离，建议敏感信息放在内容中；后续如需可再评估标题折叠遮罩方案。
-- 管理页/搜索页不提供长按展开，完整内容需进入既有编辑页；搜索页对加密分支仅展示前 2 码点+省略号，不泄露全文；管理/搜索的加密摘要同样设置“内容已隐藏”说明。
+- 管理页/搜索页不提供长按展开，完整内容需进入既有编辑页；搜索页对加密分支仅展示前 2 码点+省略号，不泄露全文；管理/搜索的加密摘要同样设置“内容已隐藏”说明，并在清空/复用时清除 `contentDescription`。
 - **真机未验证**：浮窗在真实键盘上方的位置/高度/各 ROM `adjustResize` 行为（未注册额外 IME insets 监听）、键盘弹出时机与中文 Fcitx 输入（含 `onWindowFocusChanged` 重试）、主题切换实时响应/下拉选中项、安全区/导航栏/横屏、长按手势与展开后滚动、RecyclerView 实际间距/裁剪/固定 56dp 高度在大字体下表现、加密组解锁返回浮窗状态、面板展开加密条目期间 IME 窗口 `FLAG_SECURE` 截屏保护；待云端 CI 与真机手工验收。

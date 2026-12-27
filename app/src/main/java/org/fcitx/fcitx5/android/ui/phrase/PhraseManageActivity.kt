@@ -480,7 +480,10 @@ class PhraseManageActivity : AppCompatActivity() {
             for (index in 0 until list.childCount) {
                 val child = list.getChildAt(index)
                 child.findViewById<TextView>(R.id.entry_title).text = ""
-                child.findViewById<TextView>(R.id.entry_summary).text = ""
+                child.findViewById<TextView>(R.id.entry_summary).apply {
+                    text = ""
+                    contentDescription = null
+                }
                 child.findViewById<Button>(R.id.entry_edit_button).setOnClickListener(null)
                 child.findViewById<Button>(R.id.entry_delete_button).setOnClickListener(null)
             }

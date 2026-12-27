@@ -52,7 +52,7 @@ class PhraseEntryExpandWiringTest {
         )
         assertTrue(source.contains("COLLAPSED_MAX_LINES = 1"))
         assertTrue(source.contains("COLLAPSED_MIN_HEIGHT_DP = 56"))
-        assertTrue(source.contains("ACTION_MIN_HEIGHT_DP = 36"))
+        assertTrue(source.contains("ACTION_MIN_HEIGHT_DP = 48"))
         assertTrue(source.contains("minimumHeight = ctx.dp(ACTION_MIN_HEIGHT_DP)"))
         assertTrue(source.contains("minimumHeight = ctx.dp(COLLAPSED_MIN_HEIGHT_DP)"))
         assertTrue(source.contains("titleView.minLines = COLLAPSED_MAX_LINES"))
@@ -60,7 +60,9 @@ class PhraseEntryExpandWiringTest {
         assertTrue(source.contains("titleView.maxLines = if (expanded) Int.MAX_VALUE else COLLAPSED_MAX_LINES"))
         assertTrue(source.contains("summaryView.maxLines = if (expanded) Int.MAX_VALUE else COLLAPSED_MAX_LINES"))
         assertTrue(source.contains("summaryView.ellipsize = if (expanded) null else TextUtils.TruncateAt.END"))
-        // I3：折叠态显式写入 LayoutParams.height=56dp，展开态恢复 WRAP_CONTENT。
+        // I3：折叠态显式写入 LayoutParams.height（基准 56dp 按 fontScale 放大），展开态恢复 WRAP_CONTENT。
+        assertTrue(source.contains("private fun collapsedHeightPx(): Int"))
+        assertTrue(source.contains("cfg.fontScale") || source.contains("configuration.fontScale"))
         assertTrue(source.contains("params.height = if (expanded) ViewGroup.LayoutParams.WRAP_CONTENT else collapsedHeight"))
         assertTrue(source.contains("root.layoutParams = params"))
         assertTrue(source.contains("R.string.phrase_collapse"))
@@ -148,7 +150,7 @@ class PhraseEntryExpandWiringTest {
         assertTrue(source.contains("window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)"))
         assertTrue(source.contains("group.encrypted && loadedGroupId == group.id && entries.any { it.id == expanded }"))
         val render = methodBody(source, "private fun render()")
-        assertTrue(render.contains("updatePhraseWindowSecurity(inlineState != PhraseInlineUnlockState.Idle)"))
+        assertTrue(render.contains("if (inlineState != PhraseInlineUnlockState.Idle) {"))
         assertTrue(render.contains("updatePhraseWindowSecurity(inlineUnlockActive = true)"))
         assertTrue(render.contains("updatePhraseWindowSecurity()"))
         val abandon = methodBody(source, "private fun abandonInlineUnlock(lockGroup: Boolean)")
