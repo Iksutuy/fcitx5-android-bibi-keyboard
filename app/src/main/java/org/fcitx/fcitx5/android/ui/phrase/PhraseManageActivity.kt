@@ -541,7 +541,6 @@ class PhraseManageActivity : AppCompatActivity() {
             groupId = groupId,
             entryId = null,
             source = PhraseActivitySource.MANAGE,
-            dialogMode = false,
         )
         pendingChildResult = true
         editLauncher.launch(intent)
@@ -566,7 +565,6 @@ class PhraseManageActivity : AppCompatActivity() {
             groupId = group.id,
             entryId = entry.id,
             source = PhraseActivitySource.MANAGE,
-            dialogMode = false,
         )
         pendingChildResult = true
         editLauncher.launch(intent)

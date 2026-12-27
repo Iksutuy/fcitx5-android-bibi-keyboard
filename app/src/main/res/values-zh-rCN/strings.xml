@@ -401,6 +401,8 @@
     <string name="phrase_edit_new_title">新增常用语</string>
     <string name="phrase_edit">编辑</string>
     <string name="phrase_delete">删除</string>
+    <string name="phrase_add_unlock_required">请先解锁加密分组后再新增常用语</string>
+    <string name="phrase_add_saving">保存中…</string>
     <string name="phrase_save">保存</string>
     <string name="phrase_cancel">取消</string>
     <string name="phrase_create">创建</string>

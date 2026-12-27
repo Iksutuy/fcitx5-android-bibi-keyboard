@@ -467,6 +467,8 @@ class KawaiiBarComponent : UniqueViewComponent<KawaiiBarComponent, FrameLayout>(
     }
 
     override fun onWindowAttached(window: InputWindow) {
+        // 新增常用语浮层只依附 Fcitx 键盘窗口：切到剪贴板/表情/状态等其他窗口时立即清理浮层。
+        service.onPhraseAddOverlayHostWindowChanged(window is KeyboardWindow)
         when (window) {
             is InputWindow.ExtendedInputWindow<*> -> {
                 titleUi.setTitle(window.title)

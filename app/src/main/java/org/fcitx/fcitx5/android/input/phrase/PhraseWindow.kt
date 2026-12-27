@@ -61,10 +61,11 @@ import timber.log.Timber
  *   （默认开启）与自动锁定模式决定是否 `lockAll()`：选择“直到熄屏”（默认）或关闭该开关时仅
  *   清理 UI/待填充状态，不锁定 vault 会话；只有其他超时模式且开关开启时才立即 `lockAll()`；
  *   锁屏/熄屏/服务销毁仍无条件锁定；
- * - Task 4 接线：标题栏扩展提供管理/搜索/新增入口（`PhraseManageActivity`/`PhraseSearchActivity`/
- *   `PhraseEditActivity`），条目长按提供编辑/删除（删除需确认）；所有 Activity 启动前登记
- *   `PhraseUiController` 待恢复分组并调用 [PhraseSessionController.onInternalActivityLaunched] 记录
- *   宿主目标；
+ * - Task 4 接线：标题栏扩展提供管理/搜索入口（`PhraseManageActivity`/`PhraseSearchActivity`）与
+ *   IME 内新增浮层入口（`PhraseAddOverlayInput` + `InputView` 键盘上方卡片，不启动 Activity）；
+ *   条目长按提供编辑/删除（删除需确认，编辑仍走既有 `PhraseEditActivity`）；启动内部 Activity 前
+ *   登记 `PhraseUiController` 待恢复分组并调用 [PhraseSessionController.onInternalActivityLaunched]
+ *   记录宿主目标；
  * - 面板内解锁（用户已批准的改进）：锁定分组 tab 与锁定态解锁按钮进入 [PhraseInlineUnlockController]
  *   驱动的页内解锁，不弹 AlertDialog/不收起输入法；密码由 [PhraseUnlockKeyboard] 输入到固定缓冲
  *   （可打印非空白 ASCII；空组需二次输入确认），成功经既有 `unlockWithPassword`/
@@ -120,7 +121,7 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
             setOnExtensionClickListeners(
                 onManage = { launchManage() },
                 onSearch = { launchSearch() },
-                onAdd = { launchEdit() },
+                onAdd = { openAddOverlay() },
             )
             setOnUnlockClickListener { onUnlockRequested() }
             // 面板内解锁：安全键盘与页内按钮只驱动本地状态机，不启动 Activity/AlertDialog。
@@ -190,8 +191,9 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
     /**
      * 标题栏扩展：管理、搜索、新增三个真实按钮（`+` 在最右侧）。
      *
-     * 按钮点击由 [PhraseUi.setOnExtensionClickListeners] 注入：分别拉起 `PhraseManageActivity`、
-     * `PhraseSearchActivity`、`PhraseEditActivity`，启动前登记待恢复分组。
+     * 按钮点击由 [PhraseUi.setOnExtensionClickListeners] 注入：管理/搜索分别拉起
+     * `PhraseManageActivity`/`PhraseSearchActivity`（启动前登记待恢复分组）；新增直接打开 IME 内
+     * 浮层，不启动 Activity。
      */
     override fun onCreateBarExtension(): View = ui.extension
 
@@ -296,9 +298,10 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         dismissActiveDialog()
         adapter.submitEntries(emptyList())
         updatePhraseWindowSecurity(inlineUnlockActive = false)
-        // Activity 流程进行中，或存在未过期/未返回的恢复目标时才跳过面板关闭锁定；过期 restore
-        // 不再无限期保护，按正常关闭处理。
+        // Activity 流程、IME 内新增浮层流程进行中，或存在未过期/未返回的恢复目标时才跳过面板
+        // 关闭锁定；过期 restore 不再无限期保护，按正常关闭处理。
         val internalFlowActive = PhraseUiController.isActivityFlowActive() ||
+            PhraseUiController.isPhraseAddOverlayFlowActive() ||
             (PhraseUiController.peekRestore() != null &&
                 service.phraseSessionController.isRestoreProtectionActive())
         // 关闭面板立即锁定遵循设置页开关（默认开启），但“直到熄屏”模式禁用/忽略该开关；
@@ -1329,7 +1332,8 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         inlineUnlockActive: Boolean = inlineUnlock.state() != PhraseInlineUnlockState.Idle,
     ) {
         val window = service.window?.window ?: return
-        val secure = inlineUnlockActive || isEncryptedEntryExpanded()
+        val secure = inlineUnlockActive || isEncryptedEntryExpanded() ||
+            PhraseAddOverlayInput.isActive()
         if (secure) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         } else {
@@ -1396,24 +1400,32 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
     }
 
     /**
-     * 打开新增浮窗（预选当前分组；加密组未解锁时在保存前由编辑页拉起解锁）。
+     * 在 IME 窗口内打开新增常用语浮层（预选当前分组；不启动任何 Activity/Dialog）。
      *
-     * `dialogMode = true` 让 `PhraseEditActivity` 使用底部浮窗主题与窗口参数，在键盘上方
-     * 弹出而不跳转整页；仍复用同一套校验、保存、草稿与解锁流程。
-     *
-     * 注意：`PHRASE_INPUT_VIEW_RESTORE_ENABLED=false` 时保存/取消不会自动重新挂载面板；保存成功
-     * 写入的 `selectGroup`/`requestRestore` 会在用户下一次手动打开面板时消费并刷新当前分组。
+     * 浮层由 `InputView` 挂在 Fcitx 键盘上方并切回键盘窗口，`FcitxInputMethodService` 在
+     * `handleFcitxEvent` 最前面拦截提交文本/退格/Return 写入草稿，拼音候选与宿主输入连接隔离。
+     * 目标分组为未解锁的加密组时先走既有面板内联解锁并提示；保存/取消由浮层关闭后立即重新挂载
+     * 面板刷新条目。编辑已有条目仍走 [launchEditEntry] 的既有编辑页。
      */
-    private fun launchEdit() {
-        PhraseUiController.requestRestore(selectedGroupId, PhraseActivitySource.PANEL)
-        val intent = PhraseActivityContract.editIntent(
-            context = service,
-            groupId = selectedGroupId,
-            entryId = null,
-            source = PhraseActivitySource.PANEL,
-            dialogMode = true,
-        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        launchPhraseActivity(intent)
+    private fun openAddOverlay() {
+        val group = currentSnapshot().selectedGroup
+        if (group == null) {
+            showSnackbar(R.string.phrase_error_group_not_found, Snackbar.LENGTH_SHORT)
+            return
+        }
+        val manager = vaultManager
+        if (group.encrypted) {
+            if (manager == null || !manager.isUnlocked(group.id)) {
+                showSnackbar(R.string.phrase_add_unlock_required, Snackbar.LENGTH_SHORT)
+                openInlineUnlock(group.id)
+                return
+            }
+            manager.touch(group.id)
+        }
+        val opened = service.openPhraseAddOverlay(groupId = group.id, groups = groups)
+        if (!opened) {
+            showSnackbar(R.string.phrase_error_internal, Snackbar.LENGTH_SHORT)
+        }
     }
 
     /**
@@ -1437,7 +1449,6 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
             groupId = group.id,
             entryId = entry.id,
             source = PhraseActivitySource.PANEL,
-            dialogMode = false,
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         launchPhraseActivity(intent)
     }

@@ -10,19 +10,36 @@ import android.content.res.Configuration
 import android.graphics.Point
 import android.os.Build
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InlineSuggestionsResponse
+import android.widget.FrameLayout
 import android.widget.ImageView
 import androidx.annotation.Keep
 import androidx.annotation.RequiresApi
 import androidx.core.view.updateLayoutParams
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.fcitx.fcitx5.android.core.CapabilityFlags
 import org.fcitx.fcitx5.android.core.FcitxEvent
 import org.fcitx.fcitx5.android.daemon.FcitxConnection
 import org.fcitx.fcitx5.android.daemon.launchOnReady
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.data.prefs.ManagedPreferenceProvider
+import org.fcitx.fcitx5.android.data.phrase.PhraseException
+import org.fcitx.fcitx5.android.data.phrase.PhraseGroup
+import org.fcitx.fcitx5.android.data.phrase.crypto.PhraseVaultError
+import org.fcitx.fcitx5.android.data.phrase.crypto.PhraseVaultException
+import org.fcitx.fcitx5.android.data.phrase.crypto.PhraseVaultManager
+import org.fcitx.fcitx5.android.data.phrase.db.PhraseRepositories
 import org.fcitx.fcitx5.android.data.theme.Theme
 import org.fcitx.fcitx5.android.data.theme.ThemeManager
 import org.fcitx.fcitx5.android.input.bar.KawaiiBarComponent
@@ -35,6 +52,13 @@ import org.fcitx.fcitx5.android.input.keyboard.CommonKeyActionListener
 import org.fcitx.fcitx5.android.input.keyboard.KeyboardHeightPercentBase.DisplayMetrics
 import org.fcitx.fcitx5.android.input.keyboard.KeyboardHeightPercentBase.RealSize
 import org.fcitx.fcitx5.android.input.keyboard.KeyboardWindow
+import org.fcitx.fcitx5.android.input.phrase.PhraseAddError
+import org.fcitx.fcitx5.android.input.phrase.PhraseAddField
+import org.fcitx.fcitx5.android.input.phrase.PhraseAddOverlayController
+import org.fcitx.fcitx5.android.input.phrase.PhraseAddOverlayInput
+import org.fcitx.fcitx5.android.input.phrase.PhraseAddOverlayUi
+import org.fcitx.fcitx5.android.input.phrase.PhraseAddSavePlan
+import org.fcitx.fcitx5.android.input.phrase.PhraseLockReason
 import org.fcitx.fcitx5.android.input.phrase.PhraseWindow
 import org.fcitx.fcitx5.android.input.picker.emojiPicker
 import org.fcitx.fcitx5.android.input.picker.emoticonPicker
@@ -42,6 +66,7 @@ import org.fcitx.fcitx5.android.input.picker.symbolPicker
 import org.fcitx.fcitx5.android.input.popup.PopupComponent
 import org.fcitx.fcitx5.android.input.preedit.PreeditComponent
 import org.fcitx.fcitx5.android.input.wm.InputWindowManager
+import org.fcitx.fcitx5.android.ui.phrase.PhraseUiController
 import org.fcitx.fcitx5.android.utils.unset
 import org.fcitx.fcitx5.android.utils.windowManager
 import org.mechdancer.dependency.DynamicScope
@@ -111,6 +136,76 @@ class InputView(
     private val symbolPicker = symbolPicker()
     private val emojiPicker = emojiPicker()
     private val emoticonPicker = emoticonPicker()
+
+    /** 新增常用语浮层宿主：挂在工具栏与 Fcitx 键盘之间，隐藏时高度为 0（不改变原布局）。 */
+    private val phraseAddOverlayHost = FrameLayout(service).apply {
+        clipChildren = true
+    }
+
+    /** 新增常用语浮层的纯 JVM 状态/草稿（只在内存，关闭/锁定/生命周期清理时清空）。 */
+    private val phraseAddOverlayController = PhraseAddOverlayController()
+
+    /** 新增常用语浮层卡片视图（首次打开时惰性创建，读取当前键盘 theme）。 */
+    private val phraseAddOverlayUi by lazy {
+        PhraseAddOverlayUi(service, theme).also { ui ->
+            ui.listener = object : PhraseAddOverlayUi.Listener {
+                override fun onFieldClicked(field: PhraseAddField) {
+                    if (phraseAddOverlayController.focus(field)) renderPhraseAddOverlay()
+                }
+
+                override fun onGroupClicked(groupId: Long) {
+                    if (phraseAddOverlayController.selectGroup(groupId)) renderPhraseAddOverlay()
+                }
+
+                override fun onSaveClicked() {
+                    savePhraseAddOverlay()
+                }
+
+                override fun onCancelClicked() {
+                    finishPhraseAddOverlay(reattachPanel = true)
+                }
+            }
+            phraseAddOverlayHost.addView(ui.root)
+        }
+    }
+
+    /** 浮层是否处于打开状态（流程计数、输入桥/锁监听/FLAG_SECURE 是否已登记）。 */
+    private var phraseAddOverlayFlowActive: Boolean = false
+
+    /** 是否已向会话控制器登记浮层锁监听。 */
+    private var phraseAddOverlayLockListenerRegistered: Boolean = false
+
+    /** 浮层是否正在执行关闭（等待 Fcitx reset 后注销输入桥/重新挂载面板）。 */
+    private var phraseAddOverlayClosing: Boolean = false
+
+    /** 关闭期协程句柄；生命周期清理时取消，避免迟到的重新挂载。 */
+    private var phraseAddOverlayCloseJob: Job? = null
+
+    /** 浮层会话代次：保存/关闭/清理递增，用于丢弃迟到保存结果。 */
+    private var phraseAddOverlayGeneration: Long = 0L
+
+    /** 上次渲染时错误行是否可见；变化时刷新 IME insets，保证卡片高度变化后仍可触控。 */
+    private var phraseAddOverlayErrorShown: Boolean = false
+
+    /** 浮层输入接收器：只路由到内存草稿并刷新视图，绝不触碰宿主 InputConnection。 */
+    private val phraseAddOverlayReceiver = object : PhraseAddOverlayInput.Receiver {
+        override fun onCommitText(text: String) {
+            if (phraseAddOverlayController.appendText(text)) renderPhraseAddOverlay()
+        }
+
+        override fun onBackspace() {
+            if (phraseAddOverlayController.backspace()) renderPhraseAddOverlay()
+        }
+
+        override fun onReturn() {
+            if (phraseAddOverlayController.returnKey()) renderPhraseAddOverlay()
+        }
+    }
+
+    /** 会话锁定/清理事件：立即清空浮层草稿、视图与输入桥，不重新挂载面板。 */
+    private val phraseAddOverlayLockListener: (PhraseLockReason, Boolean) -> Unit = { _, _ ->
+        clearPhraseAddOverlayForLifecycle()
+    }
 
     private fun setupScope() {
         scope += this@InputView.wrapToUniqueComponent()
@@ -238,6 +333,10 @@ class InputView(
                 topOfParent()
                 centerHorizontally()
             })
+            // 新增常用语浮层宿主：工具栏之下、Fcitx 键盘之上；隐藏时高度 0，键盘照常显示。
+            add(phraseAddOverlayHost, lParams(matchParent, 0) {
+                below(kawaiiBar.view)
+            })
             add(leftPaddingSpace, lParams {
                 below(kawaiiBar.view)
                 startOfParent()
@@ -249,7 +348,7 @@ class InputView(
                 bottomOfParent()
             })
             add(windowManager.view, lParams {
-                below(kawaiiBar.view)
+                below(phraseAddOverlayHost)
                 above(bottomPaddingSpace)
                 /**
                  * set start and end constrain in [updateKeyboardSize]
@@ -317,6 +416,7 @@ class InputView(
         }
         preedit.ui.root.setPadding(sidePadding, 0, sidePadding, 0)
         kawaiiBar.view.setPadding(sidePadding, 0, sidePadding, 0)
+        phraseAddOverlayHost.setPadding(sidePadding, 0, sidePadding, 0)
     }
 
     override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
@@ -393,6 +493,265 @@ class InputView(
         return kawaiiBar.handleInlineSuggestions(response)
     }
 
+    // ---- IME 内新增常用语浮层 ----
+
+    /**
+     * 打开 IME 内新增常用语浮层（由 PhraseWindow 的 `+` 调用；不启动任何 Activity/Dialog）。
+     *
+     * 流程：登记浮层流程计数（保护旧 PhraseWindow detach 不锁定会话）→ 切回 Fcitx KeyboardWindow
+     * 保持键盘可见 → 初始化控制器/卡片/输入接收器/锁监听 → 设置 FLAG_SECURE 并渲染。卡片显示在
+     * 工具栏与键盘之间，输入经 [PhraseAddOverlayInput] 拦截 Fcitx 事件进入草稿。
+     *
+     * @param groupId 面板当前选中分组 id。
+     * @param groups 可选分组（仅分组元数据）。
+     * @return 成功打开返回 true；分组为空/已打开/正在关闭时返回 false。
+     */
+    internal fun openPhraseAddOverlay(groupId: Long?, groups: List<PhraseGroup>): Boolean {
+        if (groups.isEmpty() || phraseAddOverlayController.isOpen || phraseAddOverlayClosing) return false
+        if (PhraseAddOverlayInput.isActive()) return false
+        val targetGroupId = groupId?.takeIf { id -> groups.any { it.id == id } }
+            ?: groups.firstOrNull { !it.encrypted }?.id
+            ?: groups.firstOrNull()?.id
+            ?: return false
+        PhraseUiController.selectGroup(targetGroupId)
+        if (!phraseAddOverlayController.open(targetGroupId, groups)) return false
+        PhraseUiController.beginPhraseAddOverlayFlow()
+        phraseAddOverlayFlowActive = true
+        // 切回 Fcitx 键盘窗口：保持键盘可见，卡片位于键盘上方；旧 PhraseWindow.onDetached 由
+        // 浮层流程计数保护，跳过关闭锁定，保留已解锁加密会话供保存使用。
+        windowManager.attachWindow(KeyboardWindow)
+        setPhraseAddOverlayHostHeight(ViewGroup.LayoutParams.WRAP_CONTENT)
+        PhraseAddOverlayInput.register(this, phraseAddOverlayReceiver)
+        if (!phraseAddOverlayLockListenerRegistered) {
+            service.phraseSessionController.addLockListener(this, phraseAddOverlayLockListener)
+            phraseAddOverlayLockListenerRegistered = true
+        }
+        applyPhraseAddOverlaySecurity(active = true)
+        renderPhraseAddOverlay()
+        return true
+    }
+
+    /** 按控制器当前状态刷新浮层卡片（草稿、分组、错误、保存中）。 */
+    private fun renderPhraseAddOverlay() {
+        val controller = phraseAddOverlayController
+        if (!controller.isOpen) return
+        phraseAddOverlayUi.render(
+            title = controller.draft.titleText,
+            content = controller.draft.contentText,
+            focusedField = controller.draft.focusedField,
+            groups = controller.groups,
+            selectedGroupId = controller.selectedGroupId,
+            error = controller.error,
+            saving = controller.saving,
+        )
+        val errorShown = controller.error != null
+        if (errorShown != phraseAddOverlayErrorShown) {
+            phraseAddOverlayErrorShown = errorShown
+            refreshImeInsetsForPhraseAddOverlay()
+        }
+    }
+
+    /**
+     * 保存浮层草稿：校验与分组/解锁判定后走既有仓库/加密管理器写入。
+     *
+     * 明文只存在于内存草稿与本协程局部变量；失败展示资源化错误并保留草稿，成功关闭浮层并立即
+     * 重新挂载常用语面板刷新目标分组条目。写入过程不写 Intent/日志/SharedPreferences。
+     */
+    private fun savePhraseAddOverlay() {
+        val controller = phraseAddOverlayController
+        if (!controller.isOpen || controller.saving) return
+        val manager = PhraseVaultManager.peekInstance()
+        val unlockedGroupIds = manager?.let { vaultManager ->
+            controller.groups
+                .filter { it.encrypted && vaultManager.isUnlocked(it.id) }
+                .map { it.id }
+                .toSet()
+        } ?: emptySet()
+        when (val plan = controller.prepareSave(unlockedGroupIds)) {
+            is PhraseAddSavePlan.Invalid -> {
+                controller.setError(PhraseAddError.Validation(plan.error))
+                renderPhraseAddOverlay()
+            }
+            PhraseAddSavePlan.GroupNotFound -> {
+                controller.setError(PhraseAddError.GroupNotFound)
+                renderPhraseAddOverlay()
+            }
+            is PhraseAddSavePlan.NeedsUnlock -> {
+                controller.setError(PhraseAddError.GroupLocked)
+                renderPhraseAddOverlay()
+            }
+            is PhraseAddSavePlan.Ready -> {
+                if (!controller.beginSave()) return
+                renderPhraseAddOverlay()
+                val generation = phraseAddOverlayGeneration
+                service.lifecycleScope.launch {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            val repository = PhraseRepositories.getInstance(service)
+                            val vaultManager = PhraseVaultManager.getInstance(service)
+                            if (plan.encrypted) {
+                                vaultManager.addEncryptedEntry(plan.group.id, plan.title, plan.content)
+                                vaultManager.touch(plan.group.id)
+                            } else {
+                                repository.addPlainEntry(plan.group.id, plan.title, plan.content)
+                            }
+                        }
+                        if (!isPhraseAddOverlayCurrent(generation)) return@launch
+                        controller.finishSave()
+                        finishPhraseAddOverlay(reattachPanel = true, savedGroupId = plan.group.id)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: PhraseException) {
+                        if (!isPhraseAddOverlayCurrent(generation)) return@launch
+                        controller.failSave(PhraseAddError.Validation(e.error))
+                        renderPhraseAddOverlay()
+                    } catch (e: PhraseVaultException) {
+                        if (!isPhraseAddOverlayCurrent(generation)) return@launch
+                        controller.failSave(
+                            if (e.error == PhraseVaultError.NOT_UNLOCKED) {
+                                PhraseAddError.GroupLocked
+                            } else {
+                                PhraseAddError.SaveFailed
+                            }
+                        )
+                        renderPhraseAddOverlay()
+                    } catch (e: Throwable) {
+                        if (!isPhraseAddOverlayCurrent(generation)) return@launch
+                        Timber.w("Phrase add overlay save failed: ${e.javaClass.simpleName}")
+                        controller.failSave(PhraseAddError.SaveFailed)
+                        renderPhraseAddOverlay()
+                    }
+                }
+            }
+        }
+    }
+
+    /** 迟到的保存结果是否仍属于当前打开且未关闭的浮层会话。 */
+    private fun isPhraseAddOverlayCurrent(generation: Long): Boolean =
+        generation == phraseAddOverlayGeneration &&
+            phraseAddOverlayController.isOpen &&
+            !phraseAddOverlayClosing
+
+    /**
+     * 关闭浮层（保存成功/取消）：立即清空草稿与卡片，保持输入桥处于关闭期吞掉 Fcitx reset 可能
+     * 补发的提交，等待 reset 完成后注销输入桥/清理组合状态/清除 FLAG_SECURE，再重新挂载面板刷新。
+     *
+     * @param reattachPanel true 表示关闭后重新挂载 PhraseWindow 并刷新当前/目标分组条目。
+     * @param savedGroupId 保存成功的目标分组 id；null 表示取消（沿用打开时/浮层内选中的分组）。
+     */
+    private fun finishPhraseAddOverlay(reattachPanel: Boolean, savedGroupId: Long? = null) {
+        if (phraseAddOverlayClosing || phraseAddOverlayController.saving) return
+        if (!phraseAddOverlayController.isOpen && !PhraseAddOverlayInput.isActive()) {
+            if (reattachPanel) reattachPhrasePanel(savedGroupId)
+            return
+        }
+        phraseAddOverlayClosing = true
+        phraseAddOverlayGeneration += 1L
+        val closeGeneration = phraseAddOverlayGeneration
+        val targetGroupId = savedGroupId ?: phraseAddOverlayController.selectedGroupId
+        clearPhraseAddOverlayState()
+        PhraseAddOverlayInput.beginClosing()
+        val resetJob = service.postFcitxJob { reset() }
+        val closeJob = service.lifecycleScope.launch {
+            try {
+                withTimeoutOrNull(PHRASE_ADD_OVERLAY_CLOSE_TIMEOUT_MS) { resetJob.join() }
+                delay(PHRASE_ADD_OVERLAY_CLOSE_GRACE_MS)
+            } finally {
+                // 生命周期清理/锁定会递增代次并取消本协程：此时绝不重新挂载面板或清掉新状态。
+                val stillCurrent = closeGeneration == phraseAddOverlayGeneration
+                val shouldReattach = reattachPanel && phraseAddOverlayClosing && stillCurrent
+                if (stillCurrent) {
+                    PhraseAddOverlayInput.unregister(this@InputView)
+                    service.clearPhraseComposingStateForOverlay()
+                    applyPhraseAddOverlaySecurity(active = false)
+                    endPhraseAddOverlayFlow()
+                    phraseAddOverlayClosing = false
+                    phraseAddOverlayCloseJob = null
+                }
+                if (shouldReattach) reattachPhrasePanel(targetGroupId)
+            }
+        }
+        phraseAddOverlayCloseJob = closeJob
+    }
+
+    /** 清空浮层草稿/视图/宿主高度并移除锁监听（不注销输入桥/流程计数/安全标记）。 */
+    private fun clearPhraseAddOverlayState() {
+        if (phraseAddOverlayController.isOpen) {
+            phraseAddOverlayController.close()
+            phraseAddOverlayUi.clearSensitive()
+        }
+        setPhraseAddOverlayHostHeight(0)
+        if (phraseAddOverlayLockListenerRegistered) {
+            service.phraseSessionController.removeLockListener(this)
+            phraseAddOverlayLockListenerRegistered = false
+        }
+    }
+
+    /**
+     * 重新挂载常用语面板并刷新目标分组条目（仅当前仍停留在 Fcitx 键盘窗口时）。
+     *
+     * 面板挂载后立即读取仓库/已解锁会话，保存/取消后的新条目在本帧可见；不依赖下次打开面板。
+     */
+    private fun reattachPhrasePanel(groupId: Long?) {
+        if (!windowManager.isAttached(keyboardWindow)) return
+        groupId?.let { PhraseUiController.selectGroup(it) }
+        windowManager.attachWindow(PhraseWindow())
+    }
+
+    /**
+     * 服务/生命周期清理（InputView 卸载/替换、服务销毁、锁屏/锁定、窗口切换、键盘隐藏）：
+     * 取消关闭期协程、清空草稿与卡片、注销输入桥/锁监听/流程计数并清除 FLAG_SECURE。
+     */
+    internal fun clearPhraseAddOverlayForLifecycle() {
+        val hadOverlay = phraseAddOverlayController.isOpen ||
+            PhraseAddOverlayInput.isActive() ||
+            phraseAddOverlayFlowActive ||
+            phraseAddOverlayClosing
+        if (!hadOverlay) return
+        phraseAddOverlayCloseJob?.cancel()
+        phraseAddOverlayCloseJob = null
+        phraseAddOverlayGeneration += 1L
+        clearPhraseAddOverlayState()
+        PhraseAddOverlayInput.unregister(this)
+        endPhraseAddOverlayFlow()
+        phraseAddOverlayClosing = false
+        applyPhraseAddOverlaySecurity(active = false)
+    }
+
+    /** 成对结束浮层流程计数（仅当前 InputView 登记过时执行）。 */
+    private fun endPhraseAddOverlayFlow() {
+        if (!phraseAddOverlayFlowActive) return
+        phraseAddOverlayFlowActive = false
+        PhraseUiController.endPhraseAddOverlayFlow()
+    }
+
+    /** 维护 IME 窗口截屏保护：浮层打开加 FLAG_SECURE，关闭且输入桥已注销时清除。 */
+    private fun applyPhraseAddOverlaySecurity(active: Boolean) {
+        val window = service.window?.window ?: return
+        if (active) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else if (!PhraseAddOverlayInput.isActive()) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
+    /** 调整浮层宿主高度：0 隐藏（不占位），WRAP_CONTENT 显示卡片；并刷新 IME insets。 */
+    private fun setPhraseAddOverlayHostHeight(newHeight: Int) {
+        phraseAddOverlayHost.updateLayoutParams { height = newHeight }
+        phraseAddOverlayHost.requestLayout()
+        refreshImeInsetsForPhraseAddOverlay()
+    }
+
+    /**
+     * keyboardView 高度随卡片变化后刷新 IME insets（contentTopInsets/可触控区域），否则卡片可能
+     * 落在旧触控区域外；仅在输入视图处于显示状态时调用，避免键盘已隐藏时被误重新显示。
+     */
+    private fun refreshImeInsetsForPhraseAddOverlay() {
+        if (service.isInputViewShown) {
+            service.updateInputViewShown()
+        }
+    }
+
     override fun onDetachedFromWindow() {
         // InputView 卸载/替换不会触发当前 PhraseWindow.onDetached：由 Service 级清理释放物理键盘桥、
         // 内联解锁状态与 IME 窗口 FLAG_SECURE；传入 this 仅在它仍是当前 inputView 时生效，
@@ -406,3 +765,9 @@ class InputView(
     }
 
 }
+
+/** 浮层关闭等待 Fcitx reset 的超时（毫秒）：超时后仍注销输入桥并继续关闭流程。 */
+private const val PHRASE_ADD_OVERLAY_CLOSE_TIMEOUT_MS = 500L
+
+/** 浮层关闭在 reset 完成后的短暂宽限期（毫秒）：吞掉排队中的迟到提交事件。 */
+private const val PHRASE_ADD_OVERLAY_CLOSE_GRACE_MS = 100L

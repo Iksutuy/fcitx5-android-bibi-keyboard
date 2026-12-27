@@ -119,6 +119,7 @@ class PhraseUiControllerTest {
         PhraseUiController.offerSelection(7L, 1L)
         PhraseUiController.reportUnlockError(1L, PhraseVaultError.CANCELLED)
         PhraseUiController.beginActivityFlow()
+        PhraseUiController.beginPhraseAddOverlayFlow()
         PhraseUiController.clearForTest()
         PhraseEditDraftHolder.clearForTest()
         assertNull(PhraseUiController.selectedGroupId())
@@ -126,6 +127,7 @@ class PhraseUiControllerTest {
         assertNull(PhraseUiController.consumeSelection())
         assertNull(PhraseUiController.consumeUnlockError())
         assertFalse(PhraseUiController.isActivityFlowActive())
+        assertFalse(PhraseUiController.isPhraseAddOverlayFlowActive())
     }
 
     /** Activity 流程计数支持嵌套、成对结束，重复结束不会变成负数。 */
@@ -143,5 +145,23 @@ class PhraseUiControllerTest {
         assertFalse(PhraseUiController.isActivityFlowActive())
         PhraseUiController.endActivityFlow()
         assertFalse(PhraseUiController.isActivityFlowActive())
+    }
+
+    /** 新增浮层流程计数独立于 Activity 流程，支持嵌套、成对结束且不会变成负数。 */
+    @Test
+    fun `add overlay flow depth is balanced and independent`() {
+        assertFalse(PhraseUiController.isPhraseAddOverlayFlowActive())
+        PhraseUiController.endPhraseAddOverlayFlow()
+        assertFalse(PhraseUiController.isPhraseAddOverlayFlowActive())
+        PhraseUiController.beginPhraseAddOverlayFlow()
+        PhraseUiController.beginPhraseAddOverlayFlow()
+        assertTrue(PhraseUiController.isPhraseAddOverlayFlowActive())
+        assertFalse(PhraseUiController.isActivityFlowActive())
+        PhraseUiController.endPhraseAddOverlayFlow()
+        assertTrue(PhraseUiController.isPhraseAddOverlayFlowActive())
+        PhraseUiController.endPhraseAddOverlayFlow()
+        assertFalse(PhraseUiController.isPhraseAddOverlayFlowActive())
+        PhraseUiController.endPhraseAddOverlayFlow()
+        assertFalse(PhraseUiController.isPhraseAddOverlayFlowActive())
     }
 }

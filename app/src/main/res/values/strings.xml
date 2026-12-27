@@ -401,6 +401,8 @@
     <string name="phrase_edit_new_title">New phrase</string>
     <string name="phrase_edit">Edit</string>
     <string name="phrase_delete">Delete</string>
+    <string name="phrase_add_unlock_required">Unlock the encrypted group before adding a phrase</string>
+    <string name="phrase_add_saving">Saving…</string>
     <string name="phrase_save">Save</string>
     <string name="phrase_cancel">Cancel</string>
     <string name="phrase_create">Create</string>
