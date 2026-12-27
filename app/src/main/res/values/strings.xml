@@ -410,6 +410,8 @@
     <string name="phrase_close">Close</string>
     <string name="phrase_open_settings">Open settings</string>
     <string name="phrase_entry_actions">Phrase actions</string>
+    <string name="phrase_collapse">Collapse</string>
+    <string name="phrase_encrypted_content_hidden">Encrypted content hidden</string>
     <string name="phrase_edit_title_label">Title</string>
     <string name="phrase_edit_title_hint">Enter a title</string>
     <string name="phrase_edit_content_label">Content</string>

@@ -36,7 +36,7 @@ import org.fcitx.fcitx5.android.data.phrase.PhraseRepository
 import org.fcitx.fcitx5.android.data.phrase.crypto.PhraseVaultManager
 import org.fcitx.fcitx5.android.data.phrase.db.PhraseRepositories
 import org.fcitx.fcitx5.android.databinding.ActivityPhraseSearchBinding
-import org.fcitx.fcitx5.android.input.phrase.summarizePhraseContent
+import org.fcitx.fcitx5.android.input.phrase.PhraseContentPreview
 
 /**
  * 常用语搜索页：默认只搜索当前选中分组，锁定组不参与，结果只写 id 不传明文。
@@ -325,7 +325,7 @@ class PhraseSearchActivity : AppCompatActivity() {
                                     entryId = entry.id,
                                     groupId = entry.groupId,
                                     title = entry.title,
-                                    contentSummary = summarizePhraseContent(entry.content),
+                                    contentSummary = PhraseContentPreview.collapsed(entry.content, encrypted = false),
                                     groupName = target.groupName,
                                 )
                             }
@@ -338,7 +338,7 @@ class PhraseSearchActivity : AppCompatActivity() {
                                     entryId = entry.id,
                                     groupId = entry.groupId,
                                     title = entry.title,
-                                    contentSummary = summarizePhraseContent(entry.content),
+                                    contentSummary = PhraseContentPreview.collapsed(entry.content, encrypted = true),
                                     groupName = target.groupName,
                                 )
                             }

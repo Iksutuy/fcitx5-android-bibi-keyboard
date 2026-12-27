@@ -11,12 +11,18 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.widget.TextView
+import androidx.annotation.StringRes
+import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.theme.Theme
 import org.fcitx.fcitx5.android.input.keyboard.CustomGestureView
 import org.fcitx.fcitx5.android.utils.alpha
 import splitties.dimensions.dp
 import splitties.views.dsl.core.Ui
 import splitties.views.dsl.core.add
+import splitties.views.dsl.core.horizontalLayout
 import splitties.views.dsl.core.lParams
 import splitties.views.dsl.core.matchParent
 import splitties.views.dsl.core.textView
@@ -123,37 +129,94 @@ class PhraseEntryUi(override val ctx: Context, private val theme: Theme) : Ui {
 
         /** 标题与摘要间距（dp）。 */
         private const val TITLE_SUMMARY_GAP_DP = 2
+
+        /** 折叠态条目最小高度（dp）：保证标题/摘要单行时所有条目高度一致。 */
+        private const val COLLAPSED_MIN_HEIGHT_DP = 56
+
+        /** 折叠态标题/摘要最大行数：统一单行省略，避免长内容撑高卡片。 */
+        private const val COLLAPSED_MAX_LINES = 1
+
+        /** 展开态操作按钮文字大小（sp）。 */
+        private const val ACTION_TEXT_SIZE_SP = 12f
+
+        /** 展开态操作按钮水平内边距（dp）。 */
+        private const val ACTION_HORIZONTAL_PADDING_DP = 8
+
+        /** 展开态操作按钮垂直内边距（dp）。 */
+        private const val ACTION_VERTICAL_PADDING_DP = 4
+
+        /** 展开态操作按钮圆角（dp）。 */
+        private const val ACTION_CORNER_RADIUS_DP = 6
+
+        /** 展开态操作按钮间距（dp）。 */
+        private const val ACTION_BUTTON_GAP_DP = 6
+
+        /** 展开态操作行与摘要的间距（dp）。 */
+        private const val ACTION_ROW_TOP_MARGIN_DP = 6
     }
 
-    /** 条目标题：单行、加粗、超长省略。 */
+    /** 条目标题：折叠态单行加粗省略，展开态显示完整标题。 */
     val titleView = textView {
-        maxLines = 1
+        maxLines = COLLAPSED_MAX_LINES
         ellipsize = TextUtils.TruncateAt.END
         textSize = TITLE_TEXT_SIZE_SP
         typeface = Typeface.DEFAULT_BOLD
         setTextColor(theme.keyTextColor)
     }
 
-    /** 条目内容摘要：最多 [PHRASE_SUMMARY_MAX_LINES] 行、超长省略。 */
+    /** 条目内容摘要：折叠态固定单行省略（[COLLAPSED_MAX_LINES]），展开态由 [bind] 放开完整显示。 */
     val summaryView = textView {
-        maxLines = PHRASE_SUMMARY_MAX_LINES
+        maxLines = COLLAPSED_MAX_LINES
+        minLines = COLLAPSED_MAX_LINES
         ellipsize = TextUtils.TruncateAt.END
         textSize = SUMMARY_TEXT_SIZE_SP
         setTextColor(theme.keyTextColor.alpha(SUMMARY_ALPHA))
     }
 
-    /** 标题 + 摘要的垂直内容容器。 */
+    /** 展开态操作按钮：编辑（保留原编辑页接线，不丢失编辑能力）。 */
+    private val editButton =
+        actionButton(R.string.phrase_edit, theme.keyBackgroundColor, theme.keyTextColor)
+
+    /** 展开态操作按钮：删除（保留原删除二次确认接线）。 */
+    private val deleteButton =
+        actionButton(R.string.phrase_delete, theme.accentKeyBackgroundColor, theme.accentKeyTextColor)
+
+    /** 展开态操作按钮：收起当前展开条目。 */
+    private val collapseButton =
+        actionButton(R.string.phrase_collapse, theme.keyBackgroundColor, theme.keyTextColor)
+
+    /** 展开态操作行：仅展开时可见，点击按钮不触发条目填充。 */
+    private val actionRow = horizontalLayout {
+        gravity = Gravity.END
+        visibility = View.GONE
+        add(editButton, lParams(wrapContent, wrapContent))
+        add(deleteButton, lParams(wrapContent, wrapContent) {
+            marginStart = dp(ACTION_BUTTON_GAP_DP)
+        })
+        add(collapseButton, lParams(wrapContent, wrapContent) {
+            marginStart = dp(ACTION_BUTTON_GAP_DP)
+        })
+    }
+
+    /** 标题 + 摘要 + 展开操作的垂直内容容器。 */
     private val content = verticalLayout {
         setPaddingDp(PADDING_HORIZONTAL_DP, PADDING_VERTICAL_DP, PADDING_HORIZONTAL_DP, PADDING_VERTICAL_DP)
         add(titleView, lParams(matchParent, wrapContent))
         add(summaryView, lParams(matchParent, wrapContent) {
             topMargin = dp(TITLE_SUMMARY_GAP_DP)
         })
+        add(actionRow, lParams(matchParent, wrapContent) {
+            topMargin = dp(ACTION_ROW_TOP_MARGIN_DP)
+        })
     }
 
-    /** 条目根视图：主题背景 + 圆角 + 按压水波纹，点击由适配器绑定。 */
+    /**
+     * 条目根视图：主题背景 + 圆角 + 按压水波纹，折叠态最小高度固定以统一条目尺寸；
+     * 点击/长按由适配器绑定。
+     */
     override val root = CustomGestureView(ctx).apply {
         isClickable = true
+        minimumHeight = ctx.dp(COLLAPSED_MIN_HEIGHT_DP)
         val radiusPx = ctx.dp(CORNER_RADIUS_DP).toFloat()
         foreground = RippleDrawable(
             ColorStateList.valueOf(theme.keyPressHighlightColor),
@@ -171,14 +234,76 @@ class PhraseEntryUi(override val ctx: Context, private val theme: Theme) : Ui {
     }
 
     /**
-     * 更新条目展示内容。
+     * 创建展开态操作按钮：主题色圆角文字按钮，点击区域留足内边距。
+     *
+     * @param textRes 按钮文案资源。
+     * @param background 背景色（来自主题）。
+     * @param foreground 文字色（来自主题）。
+     * @return 可点击按钮视图。
+     */
+    private fun actionButton(@StringRes textRes: Int, background: Int, foreground: Int): TextView =
+        textView {
+            text = ctx.getString(textRes)
+            setTextColor(foreground)
+            textSize = ACTION_TEXT_SIZE_SP
+            isClickable = true
+            isFocusable = true
+            setPaddingDp(
+                ACTION_HORIZONTAL_PADDING_DP,
+                ACTION_VERTICAL_PADDING_DP,
+                ACTION_HORIZONTAL_PADDING_DP,
+                ACTION_VERTICAL_PADDING_DP,
+            )
+            background = GradientDrawable().apply {
+                cornerRadius = ctx.dp(ACTION_CORNER_RADIUS_DP).toFloat()
+                setColor(background)
+            }
+        }
+
+    /**
+     * 绑定条目展示状态：折叠/展开切换单行与全文，并由加密折叠态设置无障碍“内容已隐藏”说明。
      *
      * @param title 条目标题（明文）。
-     * @param summary 已由 [summarizePhraseContent] 截断的内容摘要（明文）。
+     * @param summary 已由 [PhraseContentPreview] 生成的折叠摘要或展开全文（明文）。
+     * @param expanded 是否处于长按展开态。
+     * @param encryptedContentHidden 是否为加密分组折叠态（仅设置 contentDescription，不改变文本）。
      */
-    fun setEntry(title: String, summary: String) {
+    fun bind(title: String, summary: String, expanded: Boolean, encryptedContentHidden: Boolean) {
         titleView.text = title
         summaryView.text = summary
+        titleView.maxLines = if (expanded) Int.MAX_VALUE else COLLAPSED_MAX_LINES
+        titleView.ellipsize = if (expanded) null else TextUtils.TruncateAt.END
+        summaryView.maxLines = if (expanded) Int.MAX_VALUE else COLLAPSED_MAX_LINES
+        summaryView.ellipsize = if (expanded) null else TextUtils.TruncateAt.END
+        summaryView.contentDescription = if (!expanded && encryptedContentHidden) {
+            ctx.getString(R.string.phrase_encrypted_content_hidden)
+        } else {
+            null
+        }
+        actionRow.visibility = if (expanded) View.VISIBLE else View.GONE
+    }
+
+    /**
+     * 兼容旧调用：按折叠态绑定普通摘要。
+     *
+     * @param title 条目标题（明文）。
+     * @param summary 已截断的内容摘要（明文）。
+     */
+    fun setEntry(title: String, summary: String) {
+        bind(title, summary, expanded = false, encryptedContentHidden = false)
+    }
+
+    /**
+     * 绑定展开态编辑/删除/收起操作；收起回调由适配器在点击条目主体或操作按钮时调用。
+     *
+     * @param onEdit 编辑按钮回调。
+     * @param onDelete 删除按钮回调。
+     * @param onCollapse 收起按钮/展开态条目点击回调。
+     */
+    fun setActionListeners(onEdit: () -> Unit, onDelete: () -> Unit, onCollapse: () -> Unit) {
+        editButton.setOnClickListener { onEdit() }
+        deleteButton.setOnClickListener { onDelete() }
+        collapseButton.setOnClickListener { onCollapse() }
     }
 
     /**
@@ -190,6 +315,11 @@ class PhraseEntryUi(override val ctx: Context, private val theme: Theme) : Ui {
     fun clear() {
         titleView.text = ""
         summaryView.text = ""
+        summaryView.contentDescription = null
+        actionRow.visibility = View.GONE
+        editButton.setOnClickListener(null)
+        deleteButton.setOnClickListener(null)
+        collapseButton.setOnClickListener(null)
         root.setOnClickListener(null)
         root.setOnLongClickListener(null)
     }

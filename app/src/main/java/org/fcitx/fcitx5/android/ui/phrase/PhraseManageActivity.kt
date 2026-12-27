@@ -48,7 +48,7 @@ import org.fcitx.fcitx5.android.data.phrase.crypto.PhraseVaultManager
 import org.fcitx.fcitx5.android.data.phrase.db.PhraseRepositories
 import org.fcitx.fcitx5.android.databinding.ActivityPhraseManageBinding
 import org.fcitx.fcitx5.android.databinding.DialogPhrasePasswordBinding
-import org.fcitx.fcitx5.android.input.phrase.summarizePhraseContent
+import org.fcitx.fcitx5.android.input.phrase.PhraseContentPreview
 
 /**
  * 常用语管理页：普通分组增改删、固定加密组只读保护、加密组解锁/锁定、条目编辑/删除与全组搜索。
@@ -444,7 +444,7 @@ class PhraseManageActivity : AppCompatActivity() {
                 val loaded = withContext(Dispatchers.IO) { vaultManager.entries(group.id).first() }
                 if (!screenActive || selectedGroupId != group.id) return@launch
                 entries = loaded
-                entryAdapter.replace(loaded)
+                entryAdapter.replace(loaded, secretContent = group.encrypted)
                 if (loaded.isEmpty()) {
                     binding.entriesStatus.visibility = View.VISIBLE
                     binding.entriesStatus.setText(R.string.phrase_empty)
@@ -538,6 +538,7 @@ class PhraseManageActivity : AppCompatActivity() {
             groupId = groupId,
             entryId = null,
             source = PhraseActivitySource.MANAGE,
+            dialogMode = false,
         )
         pendingChildResult = true
         editLauncher.launch(intent)
@@ -562,6 +563,7 @@ class PhraseManageActivity : AppCompatActivity() {
             groupId = group.id,
             entryId = entry.id,
             source = PhraseActivitySource.MANAGE,
+            dialogMode = false,
         )
         pendingChildResult = true
         editLauncher.launch(intent)
@@ -1174,20 +1176,28 @@ class PhraseManageActivity : AppCompatActivity() {
     }
 
     /**
-     * 条目列表适配器：标题 + 内容摘要 + 编辑/删除按钮；点击行也打开编辑。
+     * 条目列表适配器：标题 + 内容预览 + 编辑/删除按钮；点击行也打开编辑。
+     *
+     * 普通组显示单行省略预览；加密组折叠态只显示前 2 个码点 + 省略号（≤2 码点全遮罩），
+     * 管理页不提供长按展开，完整内容仍通过既有编辑页查看。
      */
     private inner class EntryAdapter : BaseAdapter() {
 
         /** 当前已解密条目引用。 */
         private var items: List<PhraseEntry> = emptyList()
 
+        /** 当前列表是否属于加密分组（启用前缀遮罩）。 */
+        private var secretContent: Boolean = false
+
         /**
          * 同步替换条目列表并刷新。
          *
          * @param newItems 新的已解密条目；空列表立即释放旧明文引用。
+         * @param secretContent true 表示当前组为加密分组，折叠预览启用前缀遮罩。
          */
-        fun replace(newItems: List<PhraseEntry>) {
+        fun replace(newItems: List<PhraseEntry>, secretContent: Boolean = false) {
             items = newItems
+            this.secretContent = secretContent
             notifyDataSetChanged()
         }
 
@@ -1203,7 +1213,7 @@ class PhraseManageActivity : AppCompatActivity() {
             val entry = items[position]
             view.findViewById<TextView>(R.id.entry_title).text = entry.title
             view.findViewById<TextView>(R.id.entry_summary).text =
-                summarizePhraseContent(entry.content)
+                PhraseContentPreview.collapsed(entry.content, secretContent)
             view.findViewById<Button>(R.id.entry_edit_button).setOnClickListener {
                 launchEditEntry(entry)
             }

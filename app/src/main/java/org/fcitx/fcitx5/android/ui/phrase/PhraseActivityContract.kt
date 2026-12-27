@@ -29,6 +29,12 @@ object PhraseActivityContract {
     /** 搜索范围 extra 键；true 表示管理页的“所有未锁定分组”范围。 */
     const val EXTRA_SEARCH_ALL_GROUPS = "org.fcitx.fcitx5.android.phrase.extra.SEARCH_ALL_GROUPS"
 
+    /**
+     * 浮窗模式 extra 键；仅布尔值，true 表示新增常用语使用底部浮窗（不跳转整页）。
+     * 仅新增入口使用；编辑已有条目时即使值为 true 也忽略，保持原整页编辑行为。
+     */
+    const val EXTRA_DIALOG_MODE = "org.fcitx.fcitx5.android.phrase.extra.DIALOG_MODE"
+
     /** 缺失/非法 id 的哨兵值；与 Room 自增主键（正数）区分。 */
     const val NO_ID = -1L
 
@@ -71,12 +77,22 @@ object PhraseActivityContract {
         intent.getBooleanExtra(EXTRA_SEARCH_ALL_GROUPS, false)
 
     /**
+     * 读取浮窗模式开关。
+     *
+     * @param intent 启动 Intent。
+     * @return true 表示新增入口请求底部浮窗模式；缺失时默认 false（整页编辑）。
+     */
+    fun parseDialogMode(intent: Intent): Boolean =
+        intent.getBooleanExtra(EXTRA_DIALOG_MODE, false)
+
+    /**
      * 构造编辑页 Intent。
      *
      * @param context 上下文。
      * @param groupId 新增时预选分组 id，或编辑时条目所属分组 id（可为 null）。
      * @param entryId 编辑的条目 id；新增时为 null。
      * @param source 流程来源。
+     * @param dialogMode true 表示新增走底部浮窗（仅布尔 extra，不携带明文）；默认 false。
      * @return 显式指向 [PhraseEditActivity] 的 Intent；不包含任何明文字段。
      */
     fun editIntent(
@@ -84,10 +100,12 @@ object PhraseActivityContract {
         groupId: Long?,
         entryId: Long?,
         source: PhraseActivitySource,
+        dialogMode: Boolean = false,
     ): Intent = Intent(context, PhraseEditActivity::class.java).apply {
         groupId?.let { putExtra(EXTRA_GROUP_ID, it) }
         entryId?.let { putExtra(EXTRA_ENTRY_ID, it) }
         putExtra(EXTRA_SOURCE, source.name)
+        putExtra(EXTRA_DIALOG_MODE, dialogMode)
     }
 
     /**
