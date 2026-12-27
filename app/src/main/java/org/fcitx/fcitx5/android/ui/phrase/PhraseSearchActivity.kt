@@ -77,6 +77,8 @@ class PhraseSearchActivity : AppCompatActivity() {
         val title: String,
         val contentSummary: String,
         val groupName: String,
+        /** 加密分组结果折叠态：摘要为遮罩预览，需设置“加密内容已隐藏”无障碍说明。 */
+        val encryptedContentHidden: Boolean,
     )
 
     /** 视图绑定。 */
@@ -327,6 +329,7 @@ class PhraseSearchActivity : AppCompatActivity() {
                                     title = entry.title,
                                     contentSummary = PhraseContentPreview.collapsed(entry.content, encrypted = false),
                                     groupName = target.groupName,
+                                    encryptedContentHidden = false,
                                 )
                             }
                         }
@@ -340,6 +343,7 @@ class PhraseSearchActivity : AppCompatActivity() {
                                     title = entry.title,
                                     contentSummary = PhraseContentPreview.collapsed(entry.content, encrypted = true),
                                     groupName = target.groupName,
+                                    encryptedContentHidden = true,
                                 )
                             }
                         }
@@ -599,7 +603,13 @@ class PhraseSearchActivity : AppCompatActivity() {
                 ?: layoutInflater.inflate(R.layout.item_phrase_search_result, parent, false)
             val item = items[position]
             view.findViewById<TextView>(R.id.result_title).text = item.title
-            view.findViewById<TextView>(R.id.result_summary).text = item.contentSummary
+            val summaryView = view.findViewById<TextView>(R.id.result_summary)
+            summaryView.text = item.contentSummary
+            summaryView.contentDescription = if (item.encryptedContentHidden) {
+                getString(R.string.phrase_encrypted_content_hidden)
+            } else {
+                null
+            }
             view.findViewById<TextView>(R.id.result_group).text =
                 getString(R.string.phrase_search_result_group, item.groupName)
             return view

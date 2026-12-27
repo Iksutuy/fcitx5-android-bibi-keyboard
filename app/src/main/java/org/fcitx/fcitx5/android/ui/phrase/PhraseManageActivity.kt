@@ -1212,8 +1212,13 @@ class PhraseManageActivity : AppCompatActivity() {
                 ?: layoutInflater.inflate(R.layout.item_phrase_manage_entry, parent, false)
             val entry = items[position]
             view.findViewById<TextView>(R.id.entry_title).text = entry.title
-            view.findViewById<TextView>(R.id.entry_summary).text =
-                PhraseContentPreview.collapsed(entry.content, secretContent)
+            val summaryView = view.findViewById<TextView>(R.id.entry_summary)
+            summaryView.text = PhraseContentPreview.collapsed(entry.content, secretContent)
+            summaryView.contentDescription = if (secretContent) {
+                getString(R.string.phrase_encrypted_content_hidden)
+            } else {
+                null
+            }
             view.findViewById<Button>(R.id.entry_edit_button).setOnClickListener {
                 launchEditEntry(entry)
             }

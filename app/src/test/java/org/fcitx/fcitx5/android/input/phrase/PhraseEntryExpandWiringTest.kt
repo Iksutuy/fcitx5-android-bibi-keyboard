@@ -52,11 +52,17 @@ class PhraseEntryExpandWiringTest {
         )
         assertTrue(source.contains("COLLAPSED_MAX_LINES = 1"))
         assertTrue(source.contains("COLLAPSED_MIN_HEIGHT_DP = 56"))
+        assertTrue(source.contains("ACTION_MIN_HEIGHT_DP = 36"))
+        assertTrue(source.contains("minimumHeight = ctx.dp(ACTION_MIN_HEIGHT_DP)"))
         assertTrue(source.contains("minimumHeight = ctx.dp(COLLAPSED_MIN_HEIGHT_DP)"))
+        assertTrue(source.contains("titleView.minLines = COLLAPSED_MAX_LINES"))
         assertTrue(source.contains("minLines = COLLAPSED_MAX_LINES"))
         assertTrue(source.contains("titleView.maxLines = if (expanded) Int.MAX_VALUE else COLLAPSED_MAX_LINES"))
         assertTrue(source.contains("summaryView.maxLines = if (expanded) Int.MAX_VALUE else COLLAPSED_MAX_LINES"))
         assertTrue(source.contains("summaryView.ellipsize = if (expanded) null else TextUtils.TruncateAt.END"))
+        // I3：折叠态显式写入 LayoutParams.height=56dp，展开态恢复 WRAP_CONTENT。
+        assertTrue(source.contains("params.height = if (expanded) ViewGroup.LayoutParams.WRAP_CONTENT else collapsedHeight"))
+        assertTrue(source.contains("root.layoutParams = params"))
         assertTrue(source.contains("R.string.phrase_collapse"))
         assertTrue(source.contains("R.string.phrase_encrypted_content_hidden"))
         assertTrue(source.contains("contentDescription"))
@@ -128,6 +134,39 @@ class PhraseEntryExpandWiringTest {
         assertTrue("$signature must contain $expected", methodBody(source, signature).contains(expected))
     }
 
+    /** C1：展开加密条目全文期间为 IME 窗口设置 FLAG_SECURE；收起/切换/锁定/detach 重算清除。 */
+    @Test
+    fun `expanded encrypted entry protects ime window with flag secure`() {
+        val source = repoText(
+            "app/src/main/java/org/fcitx/fcitx5/android/input/phrase/PhraseWindow.kt"
+        )
+        assertTrue(source.contains("private fun updatePhraseWindowSecurity("))
+        assertTrue(source.contains("private fun isEncryptedEntryExpanded()"))
+        assertTrue(source.contains("inlineUnlockActive || isEncryptedEntryExpanded()"))
+        assertTrue(source.contains("FLAG_SECURE"))
+        assertTrue(source.contains("window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)"))
+        assertTrue(source.contains("window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)"))
+        assertTrue(source.contains("group.encrypted && loadedGroupId == group.id && entries.any { it.id == expanded }"))
+        val render = methodBody(source, "private fun render()")
+        assertTrue(render.contains("updatePhraseWindowSecurity(inlineState != PhraseInlineUnlockState.Idle)"))
+        assertTrue(render.contains("updatePhraseWindowSecurity(inlineUnlockActive = true)"))
+        assertTrue(render.contains("updatePhraseWindowSecurity()"))
+        val abandon = methodBody(source, "private fun abandonInlineUnlock(lockGroup: Boolean)")
+        assertTrue(abandon.contains("updatePhraseWindowSecurity()"))
+        assertTrue(
+            methodBody(source, "override fun onDetached()")
+                .contains("updatePhraseWindowSecurity(inlineUnlockActive = false)")
+        )
+        assertTrue(
+            methodBody(source, "private fun releaseFromInputViewLifecycle()")
+                .contains("updatePhraseWindowSecurity(inlineUnlockActive = false)")
+        )
+        assertTrue(
+            methodBody(source, "private fun onSessionLocked(reason: PhraseLockReason, vaultWasLocked: Boolean)")
+                .contains("updatePhraseWindowSecurity(inlineUnlockActive = false)")
+        )
+    }
+
     /** 列表 ItemDecoration 间距与布局/管理/搜索的单行预览接线。 */
     @Test
     fun `list spacing and management search previews are wired`() {
@@ -141,16 +180,22 @@ class PhraseEntryExpandWiringTest {
         assertTrue(decoration.contains("class PhraseItemSpacingDecoration"))
         assertTrue(decoration.contains("outRect.set(0, 0, 0, spacingPx)"))
         assertTrue(decoration.contains("RecyclerView.ItemDecoration"))
+        assertTrue(decoration.contains("require(spacingPx >= 0)"))
+        assertTrue(decoration.contains("outRect.bottom") || decoration.contains("outRect.set(0, 0, 0, spacingPx)"))
         val manage = repoText(
             "app/src/main/java/org/fcitx/fcitx5/android/ui/phrase/PhraseManageActivity.kt"
         )
         assertTrue(manage.contains("PhraseContentPreview.collapsed(entry.content, secretContent)"))
         assertTrue(manage.contains("entryAdapter.replace(loaded, secretContent = group.encrypted)"))
+        assertTrue(manage.contains("summaryView.contentDescription = if (secretContent)"))
         val search = repoText(
             "app/src/main/java/org/fcitx/fcitx5/android/ui/phrase/PhraseSearchActivity.kt"
         )
         assertTrue(search.contains("PhraseContentPreview.collapsed(entry.content, encrypted = false)"))
         assertTrue(search.contains("PhraseContentPreview.collapsed(entry.content, encrypted = true)"))
+        assertTrue(search.contains("encryptedContentHidden = false"))
+        assertTrue(search.contains("encryptedContentHidden = true"))
+        assertTrue(search.contains("summaryView.contentDescription = if (item.encryptedContentHidden)"))
         listOf(
             "app/src/main/res/layout/item_phrase_manage_entry.xml",
             "app/src/main/res/layout/item_phrase_search_result.xml",

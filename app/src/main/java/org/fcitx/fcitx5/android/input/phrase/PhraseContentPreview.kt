@@ -60,10 +60,11 @@ object PhraseContentPreview {
     fun expanded(content: String): String = content
 
     /**
-     * 把内容合并为单行展示文本：`\r\n`、`\r`、`\n` 与 Tab 各替换为一个空格，保留其余字符。
+     * 把内容合并为单行展示文本：`\r\n`、`\r`、`\n`、Tab、垂直制表、换页、NEL（U+0085）与
+     * Unicode 行/段分隔符（U+2028/U+2029）各替换为一个空格，保留其余字符。
      *
      * @param content 原始内容。
-     * @return 不含换行/Tab 的文本。
+     * @return 不含换行/分隔符的文本。
      */
     fun toSingleLine(content: String): String {
         val builder = StringBuilder(content.length)
@@ -74,11 +75,7 @@ object PhraseContentPreview {
                     builder.append(' ')
                     index += if (index + 1 < content.length && content[index + 1] == '\n') 2 else 1
                 }
-                '\n' -> {
-                    builder.append(' ')
-                    index++
-                }
-                '\t' -> {
+                '\n', '\t', '\u000B', '\u000C', '\u0085', '\u2028', '\u2029' -> {
                     builder.append(' ')
                     index++
                 }

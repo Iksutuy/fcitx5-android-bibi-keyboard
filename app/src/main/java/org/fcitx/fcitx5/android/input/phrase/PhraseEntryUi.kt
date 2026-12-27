@@ -13,6 +13,7 @@ import android.graphics.drawable.RippleDrawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.TextView
 import androidx.annotation.StringRes
 import org.fcitx.fcitx5.android.R
@@ -30,7 +31,10 @@ import splitties.views.dsl.core.verticalLayout
 import splitties.views.dsl.core.wrapContent
 import splitties.views.setPaddingDp
 
-/** 面板条目内容摘要最多显示的行数；同时作为 [PhraseEntryUi] 摘要 TextView 的 `maxLines`。 */
+/**
+ * 旧多行摘要（[summarizePhraseContent]）的默认行数，保留给兼容调用与既有单测；
+ * 面板条目折叠态现已改用单行 [PhraseContentPreview]，不再读取本常量。
+ */
 const val PHRASE_SUMMARY_MAX_LINES: Int = 4
 
 /** 面板条目内容摘要每行最多保留的 Unicode 码点数，避免把 8192 字符的长内容整段交给 TextView。 */
@@ -39,8 +43,8 @@ const val PHRASE_SUMMARY_MAX_CHARS_PER_LINE: Int = 128
 /**
  * 生成常用语内容摘要：最多保留 [maxLines] 行、每行最多 [maxCharsPerLine] 个 Unicode 码点。
  *
- * 纯函数，保留原文中的空行与行尾换行语义；不 trim、不修改内容本身，只做展示截断，
- * 返回值绝不用于持久化或提交。按 Unicode 码点截断，不会拆开代理对（emoji、部分生僻字等）。
+ * 兼容旧调用与既有单测；面板/管理/搜索条目现统一使用单行、含加密遮罩的
+ * [PhraseContentPreview]。本函数仍为纯函数，保留原文中的空行与行尾换行语义，不用于持久化。
  *
  * @param content 原始常用语内容（可能包含换行）。
  * @param maxLines 最多保留的行数，必须大于 0。
@@ -130,7 +134,7 @@ class PhraseEntryUi(override val ctx: Context, private val theme: Theme) : Ui {
         /** 标题与摘要间距（dp）。 */
         private const val TITLE_SUMMARY_GAP_DP = 2
 
-        /** 折叠态条目最小高度（dp）：保证标题/摘要单行时所有条目高度一致。 */
+        /** 折叠态条目固定高度（dp）：由 [bind] 显式写入 LayoutParams.height，避免字体/空内容导致高低差。 */
         private const val COLLAPSED_MIN_HEIGHT_DP = 56
 
         /** 折叠态标题/摘要最大行数：统一单行省略，避免长内容撑高卡片。 */
@@ -143,7 +147,10 @@ class PhraseEntryUi(override val ctx: Context, private val theme: Theme) : Ui {
         private const val ACTION_HORIZONTAL_PADDING_DP = 8
 
         /** 展开态操作按钮垂直内边距（dp）。 */
-        private const val ACTION_VERTICAL_PADDING_DP = 4
+        private const val ACTION_VERTICAL_PADDING_DP = 8
+
+        /** 展开态操作按钮最小触控高度（dp）：满足 32–40dp 以上的可点区域要求。 */
+        private const val ACTION_MIN_HEIGHT_DP = 36
 
         /** 展开态操作按钮圆角（dp）。 */
         private const val ACTION_CORNER_RADIUS_DP = 6
@@ -155,8 +162,9 @@ class PhraseEntryUi(override val ctx: Context, private val theme: Theme) : Ui {
         private const val ACTION_ROW_TOP_MARGIN_DP = 6
     }
 
-    /** 条目标题：折叠态单行加粗省略，展开态显示完整标题。 */
+    /** 条目标题：折叠态单行加粗省略，展开态显示完整标题；预留 1 行最小高度保证空标题/大字体一致。 */
     val titleView = textView {
+        minLines = COLLAPSED_MAX_LINES
         maxLines = COLLAPSED_MAX_LINES
         ellipsize = TextUtils.TruncateAt.END
         textSize = TITLE_TEXT_SIZE_SP
@@ -248,6 +256,8 @@ class PhraseEntryUi(override val ctx: Context, private val theme: Theme) : Ui {
             textSize = ACTION_TEXT_SIZE_SP
             isClickable = true
             isFocusable = true
+            gravity = Gravity.CENTER
+            minimumHeight = ctx.dp(ACTION_MIN_HEIGHT_DP)
             setPaddingDp(
                 ACTION_HORIZONTAL_PADDING_DP,
                 ACTION_VERTICAL_PADDING_DP,
@@ -271,10 +281,19 @@ class PhraseEntryUi(override val ctx: Context, private val theme: Theme) : Ui {
     fun bind(title: String, summary: String, expanded: Boolean, encryptedContentHidden: Boolean) {
         titleView.text = title
         summaryView.text = summary
+        titleView.minLines = COLLAPSED_MAX_LINES
         titleView.maxLines = if (expanded) Int.MAX_VALUE else COLLAPSED_MAX_LINES
         titleView.ellipsize = if (expanded) null else TextUtils.TruncateAt.END
         summaryView.maxLines = if (expanded) Int.MAX_VALUE else COLLAPSED_MAX_LINES
         summaryView.ellipsize = if (expanded) null else TextUtils.TruncateAt.END
+        val collapsedHeight = ctx.dp(COLLAPSED_MIN_HEIGHT_DP)
+        root.minimumHeight = if (expanded) 0 else collapsedHeight
+        val params = root.layoutParams ?: ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        )
+        params.height = if (expanded) ViewGroup.LayoutParams.WRAP_CONTENT else collapsedHeight
+        root.layoutParams = params
         summaryView.contentDescription = if (!expanded && encryptedContentHidden) {
             ctx.getString(R.string.phrase_encrypted_content_hidden)
         } else {

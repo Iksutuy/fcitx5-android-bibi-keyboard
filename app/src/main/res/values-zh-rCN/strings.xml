@@ -409,7 +409,6 @@
     <string name="phrase_retry">重试</string>
     <string name="phrase_close">关闭</string>
     <string name="phrase_open_settings">去系统设置</string>
-    <string name="phrase_entry_actions">常用语操作</string>
     <string name="phrase_collapse">收起</string>
     <string name="phrase_encrypted_content_hidden">加密内容已隐藏</string>
     <string name="phrase_edit_title_label">标题</string>

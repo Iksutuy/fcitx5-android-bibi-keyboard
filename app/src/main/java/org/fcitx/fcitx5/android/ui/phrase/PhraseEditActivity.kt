@@ -264,19 +264,23 @@ class PhraseEditActivity : AppCompatActivity() {
      */
     private fun configureDialogWindow() {
         window.setGravity(Gravity.BOTTOM)
-        window.setLayout(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        )
         window.setSoftInputMode(
             WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
                 WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
         )
         window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
         window.setDimAmount(0f)
+        // 点击浮窗外部不结束 Activity，避免静默丢失已输入的草稿；取消/返回键仍可关闭且不保存。
+        setFinishOnTouchOutside(false)
     }
 
-    /** 配置浮窗布局：根容器/滚动区高度随内容，卡片四周留出间距；整页模式保持原有铺满行为。 */
+    /**
+     * 配置浮窗布局：根容器/滚动区高度随内容，卡片四周留出间距；整页模式保持原有铺满行为。
+     *
+     * `window.setLayout` 必须放在 `setContentView` 之后，避免被 `PhoneWindow.generateLayout`
+     * 按主题默认值覆盖。窗口位置仅依赖浮窗主题 + BOTTOM gravity + adjustResize；未额外注册
+     * IME insets 监听，不同 ROM/导航栏/横屏下的实际位置需真机验收（见验收文档）。
+     */
     private fun configureDialogLayout() {
         val margin = dpToPx(DIALOG_CARD_MARGIN_DP)
         binding.phraseEditRoot.layoutParams = ViewGroup.LayoutParams(
@@ -293,6 +297,11 @@ class PhraseEditActivity : AppCompatActivity() {
             binding.phraseEditCard.layoutParams = params
         }
         binding.phraseEditRoot.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        // 必须在 setContentView 之后设置，否则会被 PhoneWindow.generateLayout 的主题默认值覆盖。
+        window.setLayout(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        )
     }
 
     /**
@@ -345,6 +354,7 @@ class PhraseEditActivity : AppCompatActivity() {
         binding.groupSpinner.backgroundTintList = ColorStateList.valueOf(palette.fieldText)
         binding.groupSpinner.setPopupBackgroundDrawable(ColorDrawable(palette.popupBackground))
         if (!loading) {
+            // 重建主题化适配器时按 selectedGroupId/entryGroupId 恢复当前选中项，避免主题切换回到第一项。
             renderGroupSpinner(editingEntry)
         }
     }
@@ -419,6 +429,20 @@ class PhraseEditActivity : AppCompatActivity() {
             val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return@post
             imm.showSoftInput(binding.editTitle, InputMethodManager.SHOW_IMPLICIT)
         }
+    }
+
+    /**
+     * 浮窗窗口获得焦点时重试显示软键盘：部分 ROM 在首次 onCreate 的 post 时窗口尚未获得焦点，
+     * `showSoftInput` 会被忽略。保留用户当前焦点（若已聚焦内容框或按钮则不强制切回标题）。
+     *
+     * @param hasFocus 窗口是否获得焦点。
+     */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!dialogMode || !hasFocus || !::binding.isInitialized || isFinishing || isDestroyed) return
+        val target = currentFocus ?: binding.editTitle.also { it.requestFocus() }
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
+        imm.showSoftInput(target, InputMethodManager.SHOW_IMPLICIT)
     }
 
     /** 把 dp 值转换为当前屏幕像素值。 */
@@ -898,7 +922,12 @@ class PhraseEditActivity : AppCompatActivity() {
         }
     }
 
-    /** 保存成功：清理解锁错误/草稿、写入选中/待恢复分组（仅 id）、清空字段并结束；不回传标题/内容。 */
+    /**
+     * 保存成功：清理解锁错误/草稿、写入选中/待恢复分组（仅 id）、清空字段并结束；不回传标题/内容。
+     *
+     * 浮窗保存后仅关闭自身；因 `PHRASE_INPUT_VIEW_RESTORE_ENABLED=false` 不会自动重新挂载
+     * 常用语面板，待恢复分组会在下一次手动打开面板时由 `PhraseWindow.onAttached` 消费并刷新。
+     */
     private fun onSaveSucceeded(groupId: Long) {
         PhraseUiController.clearUnlockError()
         PhraseUiController.selectGroup(groupId)

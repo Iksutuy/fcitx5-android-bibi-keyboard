@@ -32,12 +32,17 @@ class PhraseContentPreviewTest {
         assertEquals(PhraseContentPreview.PLAIN_MAX_CODE_POINTS + 1, preview.codePointCount(0, preview.length))
     }
 
-    /** 普通多行内容合并为单行（换行/Tab 替换为空格），不再因换行占用多行高度。 */
+    /** 普通多行内容合并为单行（换行/Tab/Unicode 行段分隔符替换为空格），不再因换行占用多行高度。 */
     @Test
     fun `plain multiline content collapses to single line`() {
         assertEquals("line1 line2 line3", PhraseContentPreview.collapsed("line1\nline2\r\nline3", encrypted = false))
         assertEquals("a b c", PhraseContentPreview.collapsed("a\tb\nc", encrypted = false))
         assertEquals("first  third", PhraseContentPreview.collapsed("first\n\nthird", encrypted = false))
+        assertEquals(
+            "a b c d e",
+            PhraseContentPreview.collapsed("a\u0085b\u2028c\u2029d\u000Be", encrypted = false),
+        )
+        assertEquals("a b", PhraseContentPreview.collapsed("a\u000Cb", encrypted = false))
     }
 
     /** 普通空内容返回空串，不产生占位符。 */

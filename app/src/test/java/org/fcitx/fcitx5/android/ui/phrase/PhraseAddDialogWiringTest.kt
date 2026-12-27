@@ -99,6 +99,22 @@ class PhraseAddDialogWiringTest {
         assertTrue(source.contains("PhraseDialogStyle.palette("))
         assertTrue(source.contains("ThemeManager.addOnChangedListener(themeChangeListener)"))
         assertTrue(source.contains("ThemeManager.removeOnChangedListener(themeChangeListener)"))
+        // I1：点击浮窗外部不静默结束，避免丢失已输入草稿。
+        assertTrue(source.contains("setFinishOnTouchOutside(false)"))
+        // 窗口尺寸必须在 setContentView 之后设置，避免被 PhoneWindow.generateLayout 覆盖。
+        val setContentViewIndex = onCreate.indexOf("setContentView(binding.root)")
+        val configureLayoutIndex = onCreate.indexOf("configureDialogLayout()")
+        assertTrue(
+            "window layout must be configured after setContentView",
+            setContentViewIndex >= 0 && configureLayoutIndex > setContentViewIndex,
+        )
+        assertTrue(
+            "configureDialogLayout must set window size after content view",
+            methodBody(source, "private fun configureDialogLayout()").contains("window.setLayout("),
+        )
+        // 窗口获得焦点时重试 showSoftInput，覆盖部分 ROM 首次 post 被忽略的情况。
+        assertTrue(source.contains("override fun onWindowFocusChanged(hasFocus: Boolean)"))
+        assertTrue(source.contains("imm.showSoftInput(target, InputMethodManager.SHOW_IMPLICIT)"))
     }
 
     /** 浮窗复用原保存/解锁/草稿/恢复接线，保留 FLAG_SECURE 且不写明文 Intent/日志。 */
@@ -117,6 +133,11 @@ class PhraseAddDialogWiringTest {
         assertFalse(source.contains("EXTRA_TITLE"))
         assertFalse(source.contains("EXTRA_CONTENT"))
         assertFalse(source.contains("Log."))
+        // I2：浮窗保存后写回选中/待恢复分组并结束自身，等待下次打开面板消费恢复请求。
+        val saveBody = methodBody(source, "private fun onSaveSucceeded(groupId: Long)")
+        assertTrue(saveBody.contains("PhraseUiController.selectGroup(groupId)"))
+        assertTrue(saveBody.contains("PhraseUiController.requestRestore(groupId, source)"))
+        assertTrue(saveBody.contains("finish()"))
     }
 
     /** 浮窗主题透明、浮动、无标题、底部键盘 adjustResize|stateAlwaysVisible。 */
@@ -133,6 +154,7 @@ class PhraseAddDialogWiringTest {
         assertTrue(block.contains("<item name=\"android:windowNoTitle\">true</item>"))
         assertTrue(block.contains("adjustResize|stateAlwaysVisible"))
         assertTrue(block.contains("<item name=\"android:backgroundDimEnabled\">false</item>"))
+        assertTrue(block.contains("<item name=\"android:windowCloseOnTouchOutside\">false</item>"))
     }
 
     /** 编辑布局是可滚动卡片结构，供浮窗在键盘上方滚动且不遮挡键盘。 */
