@@ -8,10 +8,10 @@ import androidx.annotation.ColorInt
 import org.fcitx.fcitx5.android.data.theme.Theme
 
 /**
- * 新增常用语浮窗使用的键盘主题配色映射。
+ * IME 内新增常用语浮层使用的键盘主题配色映射。
  *
- * 所有颜色都来自当前键盘 [Theme]，不包含硬编码色值；浮窗只负责把这些角色应用到卡片、
- * 输入框、按钮、下拉与错误提示，视觉风格与键盘本体保持一致。
+ * 所有颜色都来自当前键盘 [Theme]，不包含硬编码色值；浮层只负责把这些角色应用到卡片、
+ * 只读字段、按钮、分组 chip 与错误提示，视觉风格与键盘本体保持一致。
  *
  * @property cardBackground 卡片背景：键盘本体底色。
  * @property cardBorder 卡片描边：键盘按键阴影/边框色。

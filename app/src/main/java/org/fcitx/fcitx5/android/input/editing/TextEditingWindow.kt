@@ -73,24 +73,24 @@ class TextEditingWindow : InputWindow.ExtendedInputWindow<TextEditingWindow>(),
             selectAllButton.setOnClickListener {
                 // activate select button after operation
                 userSelection = true
-                service.currentInputConnection?.performContextMenuAction(android.R.id.selectAll)
+                service.performHostContextMenuAction(android.R.id.selectAll)
             }
             cutButton.setOnClickListener {
                 // deactivate select button after operation
                 userSelection = false
-                service.currentInputConnection?.performContextMenuAction(android.R.id.cut)
+                service.performHostContextMenuAction(android.R.id.cut)
             }
             copyButton.setOnClickListener {
                 userSelection = false
-                service.currentInputConnection?.performContextMenuAction(android.R.id.copy)
+                service.performHostContextMenuAction(android.R.id.copy)
             }
             pasteButton.setOnClickListener {
                 userSelection = false
-                service.currentInputConnection?.performContextMenuAction(android.R.id.paste)
+                service.performHostContextMenuAction(android.R.id.paste)
             }
             backspaceButton.onClickWithRepeating {
                 userSelection = false
-                service.sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+                service.sendBackspaceKeyEvent()
             }
             clipboardButton.setOnClickListener {
                 windowManager.attachWindow(ClipboardWindow())

@@ -95,6 +95,9 @@ object PhraseUiController {
     /** 待展示的解锁错误（一次性）。 */
     private var pendingUnlockError: PhraseUnlockError? = null
 
+    /** IME 内新增浮层“去解锁”请求：面板重新挂载后自动进入该锁定加密组的内联解锁（一次性）。 */
+    private var pendingAddUnlockGroupId: Long? = null
+
     /**
      * 正在运行的常用语 Activity 流程计数。
      *
@@ -105,6 +108,16 @@ object PhraseUiController {
      * 负责后续生命周期。
      */
     private var activityFlowDepth: Int = 0
+
+    /**
+     * 正在运行的 IME 内新增常用语浮层流程计数。
+     *
+     * 用途：浮层需要切回 Fcitx 键盘窗口并保持键盘可见，旧 `PhraseWindow` 会在这一刻 detach；
+     * 若其按正常面板关闭立即 `lockAll()` 会把刚解锁的加密会话清掉。因此浮层打开时增减计数，
+     * 面板 detach 时若计数 > 0 跳过关闭锁定，浮层关闭/取消/锁定/生命周期清理时成对结束。
+     * 只保护面板 detach 路径，不阻止锁屏/熄屏/切应用/键盘隐藏等会话锁定事件。
+     */
+    private var addOverlayFlowDepth: Int = 0
 
     /**
      * 记录当前选中分组。
@@ -244,6 +257,39 @@ object PhraseUiController {
     }
 
     /**
+     * 记录 IME 内新增浮层“去解锁”请求；面板重新挂载并加载分组后一次性消费。
+     *
+     * 只保存分组 id，不携带草稿/明文；调用方为浮层关闭前选中的加密分组。
+     *
+     * @param groupId 待解锁的加密分组 id。
+     */
+    fun requestPhraseAddUnlock(groupId: Long) {
+        synchronized(lock) {
+            pendingAddUnlockGroupId = groupId
+        }
+    }
+
+    /**
+     * 一次性消费新增浮层“去解锁”请求。
+     *
+     * @return 待解锁分组 id；没有请求时为 null。
+     */
+    fun consumePhraseAddUnlock(): Long? = synchronized(lock) {
+        val id = pendingAddUnlockGroupId
+        pendingAddUnlockGroupId = null
+        id
+    }
+
+    /**
+     * 清除尚未消费的新增浮层“去解锁”请求（生命周期清理/测试隔离）。
+     */
+    fun clearPhraseAddUnlock() {
+        synchronized(lock) {
+            pendingAddUnlockGroupId = null
+        }
+    }
+
+    /**
      * 标记一个常用语 Activity 流程开始（Activity.onCreate 调用）。
      *
      * 仅用于保护旧 `PhraseWindow` 的 detach 不在解锁流程中锁定会话；不会获取或保存任何密钥。
@@ -273,6 +319,35 @@ object PhraseUiController {
     fun isActivityFlowActive(): Boolean = synchronized(lock) { activityFlowDepth > 0 }
 
     /**
+     * 标记一个 IME 内新增常用语浮层流程开始（打开浮层、切回键盘窗口前调用）。
+     *
+     * 仅用于保护旧 `PhraseWindow` 的 detach 不在切回键盘时锁定会话；不获取/保存任何密钥。
+     */
+    fun beginPhraseAddOverlayFlow() {
+        synchronized(lock) {
+            addOverlayFlowDepth += 1
+        }
+    }
+
+    /**
+     * 标记一个 IME 内新增常用语浮层流程结束；与 [beginPhraseAddOverlayFlow] 成对。
+     *
+     * 计数不会小于 0；重复结束或未开始结束会被忽略。
+     */
+    fun endPhraseAddOverlayFlow() {
+        synchronized(lock) {
+            if (addOverlayFlowDepth > 0) addOverlayFlowDepth -= 1
+        }
+    }
+
+    /**
+     * 是否有 IME 内新增常用语浮层流程正在进行。
+     *
+     * @return 计数 > 0 返回 true；供 `PhraseWindow.onDetached` 决定是否跳过关闭锁定。
+     */
+    fun isPhraseAddOverlayFlowActive(): Boolean = synchronized(lock) { addOverlayFlowDepth > 0 }
+
+    /**
      * 清空全部进程内状态；仅供测试隔离使用。
      *
      * 生产代码不得调用（否则会丢弃 Activity 返回结果）。
@@ -283,7 +358,9 @@ object PhraseUiController {
             pendingRestore = null
             pendingSelection = null
             pendingUnlockError = null
+            pendingAddUnlockGroupId = null
             activityFlowDepth = 0
+            addOverlayFlowDepth = 0
         }
     }
 }

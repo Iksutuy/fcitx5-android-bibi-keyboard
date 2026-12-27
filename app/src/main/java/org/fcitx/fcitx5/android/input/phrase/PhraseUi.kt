@@ -75,7 +75,7 @@ class PhraseUi(override val ctx: Context, private val theme: Theme) : Ui {
         contentDescription = ctx.getString(R.string.phrase_search)
     }
 
-    /** 新增入口按钮：打开 `PhraseEditActivity`。 */
+    /** 新增入口按钮：由窗口在 IME 内打开新增常用语浮层（不启动 Activity）。 */
     private val addButton = ToolButton(ctx, R.drawable.ic_baseline_plus_24, theme).apply {
         contentDescription = ctx.getString(R.string.phrase_add)
     }
@@ -97,6 +97,7 @@ class PhraseUi(override val ctx: Context, private val theme: Theme) : Ui {
      *
      * @param onManage 点击管理按钮打开管理页。
      * @param onSearch 点击搜索按钮打开搜索页。
+     * @param onAdd 点击新增按钮在 IME 内打开新增常用语浮层。
      * @param onAdd 点击新增按钮打开编辑页。
      */
     fun setOnExtensionClickListeners(

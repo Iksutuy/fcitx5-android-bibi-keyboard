@@ -9,22 +9,13 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.res.ColorStateList
-import android.graphics.drawable.ColorDrawable
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.os.Bundle
-import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
 import android.view.WindowManager
-import android.view.inputmethod.InputMethodManager
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
-import android.widget.Button
 import android.widget.EditText
-import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
@@ -50,8 +41,6 @@ import org.fcitx.fcitx5.android.data.phrase.crypto.PhraseVaultError
 import org.fcitx.fcitx5.android.data.phrase.crypto.PhraseVaultException
 import org.fcitx.fcitx5.android.data.phrase.crypto.PhraseVaultManager
 import org.fcitx.fcitx5.android.data.phrase.db.PhraseRepositories
-import org.fcitx.fcitx5.android.data.theme.Theme
-import org.fcitx.fcitx5.android.data.theme.ThemeManager
 import org.fcitx.fcitx5.android.databinding.ActivityPhraseEditBinding
 
 /**
@@ -84,15 +73,6 @@ class PhraseEditActivity : AppCompatActivity() {
     companion object {
         /** 加密会话过期/锁定轮询间隔（毫秒）：超时或外部锁定时尽快清空已输入字段。 */
         private const val LOCK_POLL_INTERVAL_MS = 1_000L
-
-        /** 浮窗卡片与屏幕/窗口边缘的间距（dp）。 */
-        private const val DIALOG_CARD_MARGIN_DP = 8
-
-        /** 浮窗输入框水平内边距（dp）。 */
-        private const val DIALOG_FIELD_PADDING_HORIZONTAL_DP = 10
-
-        /** 浮窗输入框垂直内边距（dp）。 */
-        private const val DIALOG_FIELD_PADDING_VERTICAL_DP = 8
     }
 
     /** 视图绑定；在 [onCreate] 中初始化。 */
@@ -158,21 +138,6 @@ class PhraseEditActivity : AppCompatActivity() {
     /** 页面是否处于 started 状态；停止后不得再写回标题/内容。 */
     private var screenActive: Boolean = false
 
-    /** 是否为新增入口的底部浮窗模式；编辑入口与非法/编辑态请求都保持整页模式。 */
-    private var dialogMode: Boolean = false
-
-    /** 浮窗动态主题监听是否已登记；仅浮窗模式注册，onDestroy 注销。 */
-    private var themeListenerRegistered: Boolean = false
-
-    /** 浮窗模式下的键盘主题变更监听：主题切换后重刷卡片、输入框、按钮与下拉配色。 */
-    private val themeChangeListener = ThemeManager.OnThemeChangeListener { theme ->
-        if (dialogMode) {
-            runOnUiThread {
-                if (!isFinishing && !isDestroyed) applyDialogTheme(theme)
-            }
-        }
-    }
-
     /** 初始化/加载条目协程；onStop 取消，避免后台写回明文或启动解锁。 */
     private var loadJob: Job? = null
 
@@ -203,32 +168,16 @@ class PhraseEditActivity : AppCompatActivity() {
     }
 
     /**
-     * 创建页面：设置 `FLAG_SECURE`、解析仅含 id 与布尔开关的 Intent、绑定按钮并在 IO 线程
-     * 初始化数据。
-     *
-     * 仅新增入口（`EXTRA_DIALOG_MODE=true` 且无条目 id）在 `super.onCreate` 前切换为底部
-     * 浮窗主题；编辑已有条目即使混入该 extra 也强制保持整页编辑，避免误用浮窗显示已解密内容。
+     * 创建页面：设置 `FLAG_SECURE`、解析仅含 id 的 Intent、绑定按钮并在 IO 线程初始化数据。
      *
      * @param savedInstanceState 本页不依赖它恢复标题/内容（Views 已禁用保存状态）。
      */
     override fun onCreate(savedInstanceState: Bundle?) {
         val entryIdExtra = PhraseActivityContract.parseEntryId(intent)
-        val dialogRequested = entryIdExtra == null && PhraseActivityContract.parseDialogMode(intent)
-        if (dialogRequested) {
-            // 必须在 super.onCreate 前切换主题，让 AppCompat/Window 按浮窗主题创建窗口。
-            setTheme(R.style.Theme_PhraseAddDialog)
-        }
         super.onCreate(savedInstanceState)
-        dialogMode = dialogRequested
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         binding = ActivityPhraseEditBinding.inflate(layoutInflater)
-        if (dialogMode) {
-            configureDialogWindow()
-        }
         setContentView(binding.root)
-        if (dialogMode) {
-            configureDialogLayout()
-        }
 
         source = PhraseActivityContract.parseSource(intent)
         requestedGroupId = PhraseActivityContract.parseGroupId(intent)
@@ -250,212 +199,7 @@ class PhraseEditActivity : AppCompatActivity() {
         binding.saveButton.isEnabled = false
         binding.groupSpinner.isEnabled = false
         registerScreenOffReceiver()
-        if (dialogMode) {
-            applyDialogTheme()
-            registerThemeChangeListener()
-            focusDialogFirstFieldAndShowKeyboard()
-        }
     }
-
-    /**
-     * 配置浮窗窗口：底部对齐、宽度铺满、高度随卡片内容，并在软键盘上方自动调整/始终显示键盘。
-     * 透明背景与浮动窗口由 [R.style.Theme_PhraseAddDialog] 提供；此处再次显式设置，避免
-     * 不同 ROM 对 dialog theme 默认软输入模式的差异导致浮窗被键盘遮挡。
-     */
-    private fun configureDialogWindow() {
-        window.setGravity(Gravity.BOTTOM)
-        window.setSoftInputMode(
-            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
-                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
-        )
-        window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-        window.setDimAmount(0f)
-        // 点击浮窗外部不结束 Activity，避免静默丢失已输入的草稿；取消/返回键仍可关闭且不保存。
-        setFinishOnTouchOutside(false)
-    }
-
-    /**
-     * 配置浮窗布局：根容器/滚动区高度随内容，卡片四周留出间距；整页模式保持原有铺满行为。
-     *
-     * `window.setLayout` 必须放在 `setContentView` 之后，避免被 `PhoneWindow.generateLayout`
-     * 按主题默认值覆盖。窗口位置仅依赖浮窗主题 + BOTTOM gravity + adjustResize；未额外注册
-     * IME insets 监听，不同 ROM/导航栏/横屏下的实际位置需真机验收（见验收文档）。
-     */
-    private fun configureDialogLayout() {
-        val margin = dpToPx(DIALOG_CARD_MARGIN_DP)
-        // 保留父容器生成的 LayoutParams 类型（FrameLayout.LayoutParams），只修改宽高；
-        // 不能替换成通用 ViewGroup.LayoutParams，否则 FrameLayout 首次 layout 会 ClassCastException。
-        binding.phraseEditRoot.layoutParams.apply {
-            width = ViewGroup.LayoutParams.MATCH_PARENT
-            height = ViewGroup.LayoutParams.WRAP_CONTENT
-        }
-        binding.phraseEditScroll.layoutParams.apply {
-            width = ViewGroup.LayoutParams.MATCH_PARENT
-            height = ViewGroup.LayoutParams.WRAP_CONTENT
-        }
-        binding.phraseEditScroll.isFillViewport = false
-        (binding.phraseEditCard.layoutParams as? ViewGroup.MarginLayoutParams)?.let { params ->
-            params.setMargins(margin, margin, margin, margin)
-            binding.phraseEditCard.layoutParams = params
-        }
-        binding.phraseEditRoot.setBackgroundColor(android.graphics.Color.TRANSPARENT)
-        // 必须在 setContentView 之后设置，否则会被 PhoneWindow.generateLayout 的主题默认值覆盖。
-        window.setLayout(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        )
-    }
-
-    /**
-     * 把当前键盘主题配色应用到浮窗控件。
-     *
-     * 卡片背景、圆角、边框、输入框、标题/标签、按钮、下拉与错误提示全部读取
-     * [PhraseDialogStyle.palette]（即 [ThemeManager.activeTheme]）；主题变更时由
-     * [themeChangeListener] 重新调用。仅浮窗模式生效，整页编辑外观不变。
-     *
-     * @param theme 要应用的主题；默认当前键盘主题。
-     */
-    private fun applyDialogTheme(theme: Theme = ThemeManager.activeTheme) {
-        if (!dialogMode || !::binding.isInitialized) return
-        val palette = PhraseDialogStyle.palette(
-            theme = theme,
-            keyRadiusDp = ThemeManager.prefs.keyRadius.getValue(),
-            keyBorder = ThemeManager.prefs.keyBorder.getValue(),
-        )
-        val radiusPx = dpToPx(palette.keyRadiusDp).toFloat()
-        // 配色角色全部来自 PhraseDialogStyle（ThemeManager.activeTheme）。
-
-        binding.phraseEditCard.background = GradientDrawable().apply {
-            cornerRadius = radiusPx
-            setColor(palette.cardBackground)
-            if (palette.cardBorderEnabled) {
-                setStroke(dpToPx(1), palette.cardBorder)
-            }
-        }
-        binding.screenTitle.setTextColor(palette.titleText)
-        binding.editTitleLabel.setTextColor(palette.labelText)
-        binding.editContentLabel.setTextColor(palette.labelText)
-        binding.editGroupLabel.setTextColor(palette.labelText)
-        binding.errorText.setTextColor(palette.errorText)
-        styleDialogEditText(binding.editTitle, palette, radiusPx)
-        styleDialogEditText(binding.editContent, palette, radiusPx)
-        styleDialogButton(
-            binding.cancelButton,
-            palette.secondaryBackground,
-            palette.secondaryText,
-            palette.ripple,
-            radiusPx,
-        )
-        styleDialogButton(
-            binding.saveButton,
-            palette.accentBackground,
-            palette.accentText,
-            palette.ripple,
-            radiusPx,
-        )
-        binding.groupSpinner.backgroundTintList = ColorStateList.valueOf(palette.fieldText)
-        binding.groupSpinner.setPopupBackgroundDrawable(ColorDrawable(palette.popupBackground))
-        if (!loading) {
-            // 重建主题化适配器时按 selectedGroupId/entryGroupId 恢复当前选中项，避免主题切换回到第一项。
-            renderGroupSpinner(editingEntry)
-        }
-    }
-
-    /**
-     * 按键盘主题样式化单个输入框：圆角按键底色、文字/提示色与内边距。
-     *
-     * @param editText 目标输入框。
-     * @param palette 当前主题配色。
-     * @param radiusPx 圆角像素值。
-     */
-    private fun styleDialogEditText(
-        editText: EditText,
-        palette: PhraseDialogPalette,
-        radiusPx: Float,
-    ) {
-        editText.background = GradientDrawable().apply {
-            cornerRadius = radiusPx
-            setColor(palette.fieldBackground)
-            setStroke(dpToPx(1), palette.fieldStroke)
-        }
-        val horizontal = dpToPx(DIALOG_FIELD_PADDING_HORIZONTAL_DP)
-        val vertical = dpToPx(DIALOG_FIELD_PADDING_VERTICAL_DP)
-        editText.setPadding(horizontal, vertical, horizontal, vertical)
-        editText.setTextColor(palette.fieldText)
-        editText.setHintTextColor(palette.fieldHint)
-    }
-
-    /**
-     * 按键盘主题样式化按钮：圆角按键背景、强调/普通文字色与按压水波纹。
-     *
-     * @param button 目标按钮。
-     * @param background 背景色。
-     * @param foreground 文字色。
-     * @param ripple 按压高亮色。
-     * @param radiusPx 圆角像素值。
-     */
-    private fun styleDialogButton(
-        button: Button,
-        background: Int,
-        foreground: Int,
-        ripple: Int,
-        radiusPx: Float,
-    ) {
-        button.background = RippleDrawable(
-            ColorStateList.valueOf(ripple),
-            GradientDrawable().apply {
-                cornerRadius = radiusPx
-                setColor(background)
-            },
-            null,
-        )
-        button.setTextColor(foreground)
-        button.isAllCaps = false
-    }
-
-    /** 登记浮窗主题监听；仅在浮窗模式调用。 */
-    private fun registerThemeChangeListener() {
-        if (themeListenerRegistered) return
-        ThemeManager.addOnChangedListener(themeChangeListener)
-        themeListenerRegistered = true
-    }
-
-    /**
-     * 浮窗打开时自动聚焦标题并立即请求软键盘，避免用户必须先点输入框；窗口的
-     * `STATE_ALWAYS_VISIBLE` 同时在系统层保证键盘随浮窗显示。
-     */
-    private fun focusDialogFirstFieldAndShowKeyboard() {
-        binding.editTitle.requestFocus()
-        binding.editTitle.post {
-            if (isFinishing || isDestroyed) return@post
-            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return@post
-            imm.showSoftInput(binding.editTitle, InputMethodManager.SHOW_IMPLICIT)
-        }
-    }
-
-    /**
-     * 浮窗窗口获得焦点时重试显示软键盘：部分 ROM 在首次 onCreate 的 post 时窗口尚未获得焦点，
-     * `showSoftInput` 会被忽略。保留用户当前焦点（若已聚焦内容框或按钮则不强制切回标题）。
-     *
-     * @param hasFocus 窗口是否获得焦点。
-     */
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        if (!dialogMode || !hasFocus || !::binding.isInitialized || isFinishing || isDestroyed) return
-        val target = currentFocus ?: binding.editTitle.also { it.requestFocus() }
-        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
-        imm.showSoftInput(target, InputMethodManager.SHOW_IMPLICIT)
-    }
-
-    /** 把 dp 值转换为当前屏幕像素值。 */
-    private fun dpToPx(dp: Int): Int = (dp * resources.displayMetrics.density).toInt()
-
-    /** 读取当前键盘主题并映射为浮窗配色；供下拉适配器等后续主题刷新复用。 */
-    private fun currentDialogPalette(): PhraseDialogPalette = PhraseDialogStyle.palette(
-        theme = ThemeManager.activeTheme,
-        keyRadiusDp = ThemeManager.prefs.keyRadius.getValue(),
-        keyBorder = ThemeManager.prefs.keyBorder.getValue(),
-    )
 
     /**
      * 进入前台：标记可见；若初始加载被 onStop 取消则重试；按当前目标组恢复会话监视。
@@ -503,10 +247,6 @@ class PhraseEditActivity : AppCompatActivity() {
         if (screenReceiverRegistered) {
             unregisterReceiver(screenOffReceiver)
             screenReceiverRegistered = false
-        }
-        if (themeListenerRegistered) {
-            ThemeManager.removeOnChangedListener(themeChangeListener)
-            themeListenerRegistered = false
         }
         if (flowRegistered) {
             PhraseUiController.endActivityFlow()
@@ -658,29 +398,10 @@ class PhraseEditActivity : AppCompatActivity() {
                 PhraseGroupOption.NewPlainGroup -> getString(R.string.phrase_edit_new_group_option)
             }
         }
-        val adapter: ArrayAdapter<String> = if (dialogMode) {
-            val palette = currentDialogPalette()
-            object : ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, labels) {
-                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
-                    super.getView(position, convertView, parent).also { view ->
-                        (view as? TextView)?.setTextColor(palette.fieldText)
-                    }
-
-                override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View =
-                    super.getDropDownView(position, convertView, parent).also { view ->
-                        (view as? TextView)?.apply {
-                            setTextColor(palette.popupText)
-                            setBackgroundColor(palette.popupBackground)
-                        }
-                    }
-            }.apply {
-                setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-            }
-        } else {
+        val adapter: ArrayAdapter<String> =
             ArrayAdapter(this, android.R.layout.simple_spinner_item, labels).apply {
                 setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
             }
-        }
         val selectedIndex = options.indexOfFirst {
             it is PhraseGroupOption.Existing && it.group.id == currentId
         }.coerceAtLeast(0)
@@ -727,11 +448,6 @@ class PhraseEditActivity : AppCompatActivity() {
             freezesText = false
             setSingleLine()
         }
-        if (dialogMode) {
-            val palette = currentDialogPalette()
-            val radiusPx = dpToPx(palette.keyRadiusDp).toFloat()
-            styleDialogEditText(input, palette, radiusPx)
-        }
         var created = false
         val dialog = AlertDialog.Builder(this)
             .setTitle(R.string.phrase_new_group_title)
@@ -740,11 +456,6 @@ class PhraseEditActivity : AppCompatActivity() {
             .setNegativeButton(R.string.phrase_cancel, null)
             .create()
         dialog.setOnShowListener {
-            if (dialogMode) {
-                val palette = currentDialogPalette()
-                dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(palette.accentBackground)
-                dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(palette.fieldText)
-            }
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 when (val result = PhraseEditPolicy.validateNewGroupName(input.text.toString())) {
                     is PhraseGroupNameResult.Invalid -> {
@@ -927,7 +638,7 @@ class PhraseEditActivity : AppCompatActivity() {
     /**
      * 保存成功：清理解锁错误/草稿、写入选中/待恢复分组（仅 id）、清空字段并结束；不回传标题/内容。
      *
-     * 浮窗保存后仅关闭自身；因 `PHRASE_INPUT_VIEW_RESTORE_ENABLED=false` 不会自动重新挂载
+     * 本页保存后仅结束自身；因 `PHRASE_INPUT_VIEW_RESTORE_ENABLED=false` 不会自动重新挂载
      * 常用语面板，待恢复分组会在下一次手动打开面板时由 `PhraseWindow.onAttached` 消费并刷新。
      */
     private fun onSaveSucceeded(groupId: Long) {

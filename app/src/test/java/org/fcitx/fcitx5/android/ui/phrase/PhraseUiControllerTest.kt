@@ -119,13 +119,16 @@ class PhraseUiControllerTest {
         PhraseUiController.offerSelection(7L, 1L)
         PhraseUiController.reportUnlockError(1L, PhraseVaultError.CANCELLED)
         PhraseUiController.beginActivityFlow()
+        PhraseUiController.beginPhraseAddOverlayFlow()
         PhraseUiController.clearForTest()
         PhraseEditDraftHolder.clearForTest()
         assertNull(PhraseUiController.selectedGroupId())
         assertNull(PhraseUiController.consumeRestore())
         assertNull(PhraseUiController.consumeSelection())
         assertNull(PhraseUiController.consumeUnlockError())
+        assertNull(PhraseUiController.consumePhraseAddUnlock())
         assertFalse(PhraseUiController.isActivityFlowActive())
+        assertFalse(PhraseUiController.isPhraseAddOverlayFlowActive())
     }
 
     /** Activity 流程计数支持嵌套、成对结束，重复结束不会变成负数。 */
@@ -144,4 +147,38 @@ class PhraseUiControllerTest {
         PhraseUiController.endActivityFlow()
         assertFalse(PhraseUiController.isActivityFlowActive())
     }
+
+    /** 新增浮层流程计数独立于 Activity 流程，支持嵌套、成对结束且不会变成负数。 */
+    @Test
+    fun `add overlay flow depth is balanced and independent`() {
+        assertFalse(PhraseUiController.isPhraseAddOverlayFlowActive())
+        PhraseUiController.endPhraseAddOverlayFlow()
+        assertFalse(PhraseUiController.isPhraseAddOverlayFlowActive())
+        PhraseUiController.beginPhraseAddOverlayFlow()
+        PhraseUiController.beginPhraseAddOverlayFlow()
+        assertTrue(PhraseUiController.isPhraseAddOverlayFlowActive())
+        assertFalse(PhraseUiController.isActivityFlowActive())
+        PhraseUiController.endPhraseAddOverlayFlow()
+        assertTrue(PhraseUiController.isPhraseAddOverlayFlowActive())
+        PhraseUiController.endPhraseAddOverlayFlow()
+        assertFalse(PhraseUiController.isPhraseAddOverlayFlowActive())
+        PhraseUiController.endPhraseAddOverlayFlow()
+        assertFalse(PhraseUiController.isPhraseAddOverlayFlowActive())
+    }
+
+    /** 新增浮层“去解锁”请求只保存分组 id、一次性消费，并可显式清除。 */
+    @Test
+    fun `phrase add unlock request is one shot and clearable`() {
+        PhraseUiController.clearPhraseAddUnlock()
+        assertNull(PhraseUiController.consumePhraseAddUnlock())
+        PhraseUiController.requestPhraseAddUnlock(2L)
+        PhraseUiController.requestPhraseAddUnlock(3L)
+        assertEquals(3L, PhraseUiController.consumePhraseAddUnlock())
+        assertNull(PhraseUiController.consumePhraseAddUnlock())
+
+        PhraseUiController.requestPhraseAddUnlock(4L)
+        PhraseUiController.clearPhraseAddUnlock()
+        assertNull(PhraseUiController.consumePhraseAddUnlock())
+    }
+
 }
