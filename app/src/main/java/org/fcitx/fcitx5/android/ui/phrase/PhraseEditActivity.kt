@@ -279,14 +279,14 @@ class PhraseEditActivity : AppCompatActivity() {
     /** 配置浮窗布局：根容器/滚动区高度随内容，卡片四周留出间距；整页模式保持原有铺满行为。 */
     private fun configureDialogLayout() {
         val margin = dpToPx(DIALOG_CARD_MARGIN_DP)
-        binding.phraseEditRoot.layoutParams = binding.phraseEditRoot.layoutParams.apply {
-            width = ViewGroup.LayoutParams.MATCH_PARENT
-            height = ViewGroup.LayoutParams.WRAP_CONTENT
-        }
-        binding.phraseEditScroll.layoutParams = binding.phraseEditScroll.layoutParams.apply {
-            width = ViewGroup.LayoutParams.MATCH_PARENT
-            height = ViewGroup.LayoutParams.WRAP_CONTENT
-        }
+        binding.phraseEditRoot.layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        )
+        binding.phraseEditScroll.layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        )
         binding.phraseEditScroll.isFillViewport = false
         (binding.phraseEditCard.layoutParams as? ViewGroup.MarginLayoutParams)?.let { params ->
             params.setMargins(margin, margin, margin, margin)

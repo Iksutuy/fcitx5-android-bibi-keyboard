@@ -237,11 +237,11 @@ class PhraseEntryUi(override val ctx: Context, private val theme: Theme) : Ui {
      * 创建展开态操作按钮：主题色圆角文字按钮，点击区域留足内边距。
      *
      * @param textRes 按钮文案资源。
-     * @param background 背景色（来自主题）。
+     * @param backgroundColor 背景色（来自主题）。
      * @param foreground 文字色（来自主题）。
      * @return 可点击按钮视图。
      */
-    private fun actionButton(@StringRes textRes: Int, background: Int, foreground: Int): TextView =
+    private fun actionButton(@StringRes textRes: Int, backgroundColor: Int, foreground: Int): TextView =
         textView {
             text = ctx.getString(textRes)
             setTextColor(foreground)
@@ -254,9 +254,9 @@ class PhraseEntryUi(override val ctx: Context, private val theme: Theme) : Ui {
                 ACTION_HORIZONTAL_PADDING_DP,
                 ACTION_VERTICAL_PADDING_DP,
             )
-            background = GradientDrawable().apply {
+            this.background = GradientDrawable().apply {
                 cornerRadius = ctx.dp(ACTION_CORNER_RADIUS_DP).toFloat()
-                setColor(background)
+                setColor(backgroundColor)
             }
         }
 
