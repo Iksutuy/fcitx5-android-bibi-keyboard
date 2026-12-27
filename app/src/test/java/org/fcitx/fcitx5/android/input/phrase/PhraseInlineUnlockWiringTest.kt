@@ -584,27 +584,39 @@ class PhraseInlineUnlockWiringTest {
         assertTrue("external unlock must refresh entries", opening.contains("refresh()"))
     }
 
-    /** M4：内联解锁期间 IME 窗口启用 FLAG_SECURE，退出/卸载清除。 */
+    /** M4/C1：内联解锁或展开加密条目全文期间 IME 窗口启用 FLAG_SECURE，退出/收起后重算清除。 */
     @Test
     fun `inline unlock applies flag secure while active and clears it on exit`() {
         val window = repoText(windowPath)
         assertTrue(window.contains("WindowManager.LayoutParams.FLAG_SECURE"))
         val helper = blockBetween(
             window,
-            "private fun updateInlineUnlockWindowSecurity",
+            "private fun updatePhraseWindowSecurity",
             "private fun launchPhraseActivity",
         )
         assertTrue("helper must add FLAG_SECURE", helper.contains("window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)"))
         assertTrue("helper must clear FLAG_SECURE", helper.contains("window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)"))
+        assertTrue(
+            "helper must protect expanded encrypted entry content",
+            helper.contains("inlineUnlockActive || isEncryptedEntryExpanded()"),
+        )
         val render = blockBetween(window, "private fun render()", "private fun currentSnapshot")
         assertTrue(
-            "render must toggle secure flag from inline state",
-            render.contains("updateInlineUnlockWindowSecurity(inlineState != PhraseInlineUnlockState.Idle)"),
+            "render must enable secure for active inline unlock before rebinding",
+            render.contains("updatePhraseWindowSecurity(inlineUnlockActive = true)"),
         )
-        val abandon = blockBetween(window, "private fun abandonInlineUnlock", "private fun updateInlineUnlockWindowSecurity")
-        assertTrue("abandon must clear secure flag", abandon.contains("updateInlineUnlockWindowSecurity(false)"))
+        assertTrue(
+            "render must recompute secure after rebinding list",
+            render.contains("updatePhraseWindowSecurity()"),
+        )
+        val abandon = blockBetween(window, "private fun abandonInlineUnlock", "private fun updatePhraseWindowSecurity")
+        assertTrue("abandon must recompute secure flag with no-arg call", abandon.contains("updatePhraseWindowSecurity()"))
         val detach = blockBetween(window, "override fun onDetached()", "\n    }")
         assertTrue("detach must clear inline unlock/secure flag", detach.contains("abandonInlineUnlock(lockGroup = false)"))
+        assertTrue(
+            "detach must recompute secure flag with inline inactive",
+            detach.contains("updatePhraseWindowSecurity(inlineUnlockActive = false)"),
+        )
     }
 
     /** I6：InputView 卸载/替换、Service 销毁与新建窗口挂载都由 Service 级清理桥/解锁状态/FLAG_SECURE。 */

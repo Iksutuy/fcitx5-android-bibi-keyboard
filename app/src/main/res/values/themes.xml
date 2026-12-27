@@ -23,4 +23,18 @@
         <item name="android:windowNoTitle">true</item>
         <item name="android:backgroundDimEnabled">true</item>
     </style>
+
+    <!--
+        新增常用语底部浮窗：非整页 Activity，窗口浮在键盘上方；卡片颜色/圆角由代码从当前
+        键盘 Theme 读取并应用到控件，背景透明避免遮住键盘。仅新增入口通过 setTheme 使用。
+    -->
+    <style name="Theme.PhraseAddDialog" parent="Theme.AppCompat.Dialog">
+        <item name="android:windowIsFloating">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowSoftInputMode">adjustResize|stateAlwaysVisible</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <!-- 防止误点浮窗外部静默丢弃已输入的标题/内容；只允许取消/返回显式关闭。 -->
+        <item name="android:windowCloseOnTouchOutside">false</item>
+    </style>
 </resources>

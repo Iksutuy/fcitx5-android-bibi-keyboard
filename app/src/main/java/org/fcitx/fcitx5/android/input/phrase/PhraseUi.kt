@@ -60,6 +60,9 @@ class PhraseUi(override val ctx: Context, private val theme: Theme) : Ui {
 
         /** 标题栏扩展工具按钮边长（dp）；与剪贴板删除按钮保持一致。 */
         private const val EXTENSION_BUTTON_SIZE_DP = 40
+
+        /** 列表相邻条目的垂直间距（dp）；由 [PhraseItemSpacingDecoration] 计入布局。 */
+        private const val ENTRY_SPACING_DP = 8
     }
 
     /** 管理入口按钮：打开 `PhraseManageActivity`。 */
@@ -121,6 +124,7 @@ class PhraseUi(override val ctx: Context, private val theme: Theme) : Ui {
     /** 单列条目列表；适配器由 [PhraseWindow] 注入，避免视图层持有数据源。 */
     val entryList = recyclerView {
         layoutManager = LinearLayoutManager(ctx)
+        addItemDecoration(PhraseItemSpacingDecoration(ctx.dp(ENTRY_SPACING_DP)))
         setPaddingDp(
             LIST_HORIZONTAL_PADDING_DP,
             LIST_VERTICAL_PADDING_DP,

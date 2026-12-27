@@ -107,6 +107,9 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
             theme = theme,
             onEntryClick = { entry -> onFill(entry) },
             onEntryLongClick = { entry -> onEntryLongPress(entry) },
+            onEntryEdit = { entry -> onEntryEditRequested(entry) },
+            onEntryDelete = { entry -> onEntryDeleteRequested(entry) },
+            onEntryCollapse = { entry -> collapseEntry(entry) },
         )
     }
 
@@ -159,6 +162,9 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
     private var entries: List<PhraseEntry> = emptyList()
     private var vaultLocked: Boolean = false
     private var panelError: PhrasePanelError? = null
+
+    /** 当前唯一长按展开的条目 id；null 表示全部折叠。切换分组/锁定/清空时重置。 */
+    private var expandedEntryId: Long? = null
 
     private var groupsJob: Job? = null
     private var entriesJob: Job? = null
@@ -284,10 +290,12 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         selectedGroupId = null
         loadedGroupId = null
         entries = emptyList()
+        expandedEntryId = null
         vaultLocked = false
         panelError = null
         dismissActiveDialog()
         adapter.submitEntries(emptyList())
+        updatePhraseWindowSecurity(inlineUnlockActive = false)
         // Activity 流程进行中，或存在未过期/未返回的恢复目标时才跳过面板关闭锁定；过期 restore
         // 不再无限期保护，按正常关闭处理。
         val internalFlowActive = PhraseUiController.isActivityFlowActive() ||
@@ -350,12 +358,14 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         selectedGroupId = null
         loadedGroupId = null
         entries = emptyList()
+        expandedEntryId = null
         vaultLocked = false
         panelError = null
         dismissActiveDialog()
         snackbarInstance?.dismiss()
         snackbarInstance = null
         adapter.submitEntries(emptyList())
+        updatePhraseWindowSecurity(inlineUnlockActive = false)
     }
 
     /**
@@ -606,6 +616,7 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         selectedGroupId = selected?.id
         loadedGroupId = selected?.id
         entries = emptyList()
+        expandedEntryId = null
         vaultLocked = false
         panelError = null
         adapter.submitEntries(emptyList())
@@ -740,9 +751,11 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
             MonicaBridgeSession.clearAll()
         }
         entries = emptyList()
+        expandedEntryId = null
         panelError = null
         dismissActiveDialog()
         adapter.submitEntries(emptyList())
+        updatePhraseWindowSecurity(inlineUnlockActive = false)
         val selected = currentSnapshot().selectedGroup
         val sessionUnlocked = selected?.encrypted == true &&
             vaultManager?.isUnlocked(selected.id) == true
@@ -1298,26 +1311,37 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         if (lockGroup && groupId != null) {
             vaultManager?.lock(groupId)
         }
-        updateInlineUnlockWindowSecurity(false)
+        updatePhraseWindowSecurity()
     }
 
     /**
-     * 内联解锁激活期间为 IME 窗口设置 `FLAG_SECURE`，退出/卸载时无条件清除，降低系统截屏/录屏
-     * 捕获解锁页（掩码/错误提示/键盘）的风险。仅影响 Fcitx IME 窗口自身，不改变其他窗口策略；
-     * 进程内内存残余/系统级截屏属平台限制。
+     * 统一维护 IME 窗口 `FLAG_SECURE`：以下任一状态开启保护，降低系统截屏/录屏捕获敏感内容：
+     * - 内联解锁处于 Opening/Ready/Failed（掩码/错误提示/安全键盘）；
+     * - 面板中明确长按展开了加密条目全文（[isEncryptedEntryExpanded]）。
      *
-     * 不依赖窗口内布尔标记：Service 级清理与 InputView 卸载/替换也会无条件清除 FLAG_SECURE，
-     * 避免旧窗口的标记状态导致新窗口无法清除遗留 flag。
+     * 收起展开条目、切换分组、锁定、清空或 detach 时按“非内联解锁”的当前状态重新计算并清除；
+     * Service 级清理与 InputView 卸载/替换也会无条件清除遗留 flag。仅影响 Fcitx IME 窗口自身，
+     * 不改变其他窗口策略；进程内内存残余/系统级截屏属平台限制。
      *
-     * @param active true 表示内联解锁处于 Opening/Ready/Failed；false 表示 Idle/已卸载。
+     * @param inlineUnlockActive 内联解锁是否活跃；默认按当前状态机重新读取。
      */
-    private fun updateInlineUnlockWindowSecurity(active: Boolean) {
+    private fun updatePhraseWindowSecurity(
+        inlineUnlockActive: Boolean = inlineUnlock.state() != PhraseInlineUnlockState.Idle,
+    ) {
         val window = service.window?.window ?: return
-        if (active) {
+        val secure = inlineUnlockActive || isEncryptedEntryExpanded()
+        if (secure) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
+    }
+
+    /** 当前是否正在面板中展开加密分组条目的全文；仅此状态扩展 IME 窗口截屏保护。 */
+    private fun isEncryptedEntryExpanded(): Boolean {
+        val expanded = expandedEntryId ?: return false
+        val group = groups.firstOrNull { it.id == selectedGroupId } ?: return false
+        return group.encrypted && loadedGroupId == group.id && entries.any { it.id == expanded }
     }
 
     /**
@@ -1371,7 +1395,15 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         launchPhraseActivity(intent)
     }
 
-    /** 打开新增页（预选当前分组；加密组未解锁时在保存前由编辑页拉起解锁）。 */
+    /**
+     * 打开新增浮窗（预选当前分组；加密组未解锁时在保存前由编辑页拉起解锁）。
+     *
+     * `dialogMode = true` 让 `PhraseEditActivity` 使用底部浮窗主题与窗口参数，在键盘上方
+     * 弹出而不跳转整页；仍复用同一套校验、保存、草稿与解锁流程。
+     *
+     * 注意：`PHRASE_INPUT_VIEW_RESTORE_ENABLED=false` 时保存/取消不会自动重新挂载面板；保存成功
+     * 写入的 `selectGroup`/`requestRestore` 会在用户下一次手动打开面板时消费并刷新当前分组。
+     */
     private fun launchEdit() {
         PhraseUiController.requestRestore(selectedGroupId, PhraseActivitySource.PANEL)
         val intent = PhraseActivityContract.editIntent(
@@ -1379,6 +1411,7 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
             groupId = selectedGroupId,
             entryId = null,
             source = PhraseActivitySource.PANEL,
+            dialogMode = true,
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         launchPhraseActivity(intent)
     }
@@ -1404,14 +1437,16 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
             groupId = group.id,
             entryId = entry.id,
             source = PhraseActivitySource.PANEL,
+            dialogMode = false,
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         launchPhraseActivity(intent)
     }
 
     /**
-     * 条目长按：弹出编辑/删除菜单（不提供复制/分享）。
+     * 条目长按：校验所属分组与（加密组）解锁会话后，切换该条目的展开/收起状态；一次仅展开一个。
      *
-     * 加密条目要求会话仍解锁并 `touch` 续期；锁定/过期时立即清空明文并忽略操作。
+     * 折叠条目长按后展示完整标题/内容与编辑/删除/收起操作，编辑/删除继续走既有入口/确认流程；
+     * 不提供复制/分享。加密组展开前必须仍处于解锁会话并 `touch` 续期，锁定/过期时清空明文并忽略。
      *
      * @param entry 被长按的条目。
      */
@@ -1425,23 +1460,58 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
             }
             manager.touch(group.id)
         }
-        val actions = arrayOf(
-            snackbarCtx.getString(R.string.phrase_edit),
-            snackbarCtx.getString(R.string.phrase_delete),
-        )
-        val dialog = AlertDialog.Builder(snackbarCtx)
-            .setTitle(R.string.phrase_entry_actions)
-            .setItems(actions) { _, which ->
-                when (which) {
-                    0 -> launchEditEntry(entry)
-                    1 -> confirmDeleteEntry(entry, group)
-                }
+        if (entry.groupId != loadedGroupId) return
+        expandedEntryId = if (expandedEntryId == entry.id) null else entry.id
+        render()
+    }
+
+    /**
+     * 收起指定展开条目并重绘列表；若当前未展开该条目则忽略。
+     *
+     * @param entry 被点击收起/展开态主体的条目。
+     */
+    private fun collapseEntry(entry: PhraseEntry) {
+        if (expandedEntryId != entry.id) return
+        expandedEntryId = null
+        render()
+    }
+
+    /**
+     * 展开态“编辑”操作：先收起并重绘以释放全文，再复用既有编辑页启动逻辑（含加密组解锁校验）。
+     *
+     * @param entry 被操作条目。
+     */
+    private fun onEntryEditRequested(entry: PhraseEntry) {
+        val group = groups.firstOrNull { it.id == entry.groupId } ?: return
+        if (group.encrypted) {
+            val manager = vaultManager
+            if (manager == null || !manager.isUnlocked(group.id)) {
+                onVaultLocked(group.id)
+                return
             }
-            .setNegativeButton(R.string.phrase_cancel, null)
-            .create()
-        activeDialog?.dismiss()
-        activeDialog = dialog
-        service.showDialog(dialog)
+            manager.touch(group.id)
+        }
+        collapseEntry(entry)
+        launchEditEntry(entry)
+    }
+
+    /**
+     * 展开态“删除”操作：先收起并重绘以释放全文，再走既有删除二次确认（含解锁会话复检）。
+     *
+     * @param entry 被操作条目。
+     */
+    private fun onEntryDeleteRequested(entry: PhraseEntry) {
+        val group = groups.firstOrNull { it.id == entry.groupId } ?: return
+        if (group.encrypted) {
+            val manager = vaultManager
+            if (manager == null || !manager.isUnlocked(group.id)) {
+                onVaultLocked(group.id)
+                return
+            }
+            manager.touch(group.id)
+        }
+        collapseEntry(entry)
+        confirmDeleteEntry(entry, group)
     }
 
     /**
@@ -1535,18 +1605,22 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
             .also { it.show() }
     }
 
-    /** 按当前字段归约并渲染分组 tabs、主体状态与适配器内容。 */
+    /** 按当前字段归约并渲染分组 tabs、主体状态与适配器内容；切换分组/非内容态时重置展开态。 */
     private fun render() {
         val snapshot = currentSnapshot()
         if (snapshot.selectedGroup?.id != selectedGroupId) {
             selectedGroupId = snapshot.selectedGroup?.id
+            expandedEntryId = null
         }
         ui.groupTabs.setGroups(snapshot.groups, snapshot.selectedGroup?.id)
         // 面板内解锁优先于列表/锁定页：仅当分组仍选中、仍为加密组且仍锁定时显示解锁页；
         // 分组被删除、切换、外部解锁或管理器不可用时立即放弃并清零密码缓冲。
         val inlineState = inlineUnlock.state()
-        // 内联解锁活跃时开启 IME 窗口 FLAG_SECURE；Idle/放弃时清除。
-        updateInlineUnlockWindowSecurity(inlineState != PhraseInlineUnlockState.Idle)
+        // 初始只按内联解锁状态“加保护”，不在重绑列表前清除 FLAG_SECURE：
+        // 收起/切换分组时先完成折叠文本重绑，再由渲染末尾按实际展开态重算清除，避免短暂无保护帧。
+        if (inlineState != PhraseInlineUnlockState.Idle) {
+            updatePhraseWindowSecurity(inlineUnlockActive = true)
+        }
         if (inlineState != PhraseInlineUnlockState.Idle) {
             val groupId = inlineState.groupId
             val group = groupId?.let { id -> groups.firstOrNull { it.id == id } }
@@ -1559,7 +1633,9 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
                 loadedGroupId == group.id
             if (inlineValid) {
                 ui.showInlineUnlock(inlineState, group.name)
+                expandedEntryId = null
                 adapter.submitEntries(emptyList())
+                updatePhraseWindowSecurity(inlineUnlockActive = true)
                 return
             }
             abandonInlineUnlock(lockGroup = false)
@@ -1567,10 +1643,21 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         ui.showState(snapshot.state)
         val state = snapshot.state
         if (state is PhrasePanelState.Content) {
-            adapter.submitEntries(state.entries)
+            val encrypted = snapshot.selectedGroup?.encrypted == true
+            if (expandedEntryId != null && state.entries.none { it.id == expandedEntryId }) {
+                expandedEntryId = null
+            }
+            adapter.submitEntries(
+                state.entries,
+                secretContent = encrypted,
+                expandedEntryId = expandedEntryId,
+            )
         } else {
+            expandedEntryId = null
             adapter.submitEntries(emptyList())
         }
+        // 展开态可能在本次渲染中被重置（切换分组/锁定/条目消失），最终按实际状态刷新截屏保护。
+        updatePhraseWindowSecurity()
     }
 
     /** 用当前字段构造 reducer 输入并归约。 */
