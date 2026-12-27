@@ -180,6 +180,9 @@ sealed interface PhraseAddError {
     /** 目标分组不存在（可能被其他页面删除）。 */
     data object GroupNotFound : PhraseAddError
 
+    /** Fcitx 仍有未提交的拼音/预编辑文本（保存前需先完成或清空当前输入）。 */
+    data object ComposingPending : PhraseAddError
+
     /** 仓库/加密写入失败（通用保存失败）。 */
     data object SaveFailed : PhraseAddError
 }
@@ -368,6 +371,13 @@ class PhraseAddOverlayController {
     /** 记录当前展示的错误。 */
     fun setError(error: PhraseAddError) {
         this.error = error
+    }
+
+    /** 清除当前错误提示（不改变草稿/保存态；保存中不清理，避免覆盖保存结果）。 */
+    fun clearError() {
+        if (!saving) {
+            this.error = null
+        }
     }
 
     /**

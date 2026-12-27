@@ -95,6 +95,9 @@ object PhraseUiController {
     /** 待展示的解锁错误（一次性）。 */
     private var pendingUnlockError: PhraseUnlockError? = null
 
+    /** IME 内新增浮层“去解锁”请求：面板重新挂载后自动进入该锁定加密组的内联解锁（一次性）。 */
+    private var pendingAddUnlockGroupId: Long? = null
+
     /**
      * 正在运行的常用语 Activity 流程计数。
      *
@@ -254,6 +257,39 @@ object PhraseUiController {
     }
 
     /**
+     * 记录 IME 内新增浮层“去解锁”请求；面板重新挂载并加载分组后一次性消费。
+     *
+     * 只保存分组 id，不携带草稿/明文；调用方为浮层关闭前选中的加密分组。
+     *
+     * @param groupId 待解锁的加密分组 id。
+     */
+    fun requestPhraseAddUnlock(groupId: Long) {
+        synchronized(lock) {
+            pendingAddUnlockGroupId = groupId
+        }
+    }
+
+    /**
+     * 一次性消费新增浮层“去解锁”请求。
+     *
+     * @return 待解锁分组 id；没有请求时为 null。
+     */
+    fun consumePhraseAddUnlock(): Long? = synchronized(lock) {
+        val id = pendingAddUnlockGroupId
+        pendingAddUnlockGroupId = null
+        id
+    }
+
+    /**
+     * 清除尚未消费的新增浮层“去解锁”请求（生命周期清理/测试隔离）。
+     */
+    fun clearPhraseAddUnlock() {
+        synchronized(lock) {
+            pendingAddUnlockGroupId = null
+        }
+    }
+
+    /**
      * 标记一个常用语 Activity 流程开始（Activity.onCreate 调用）。
      *
      * 仅用于保护旧 `PhraseWindow` 的 detach 不在解锁流程中锁定会话；不会获取或保存任何密钥。
@@ -322,6 +358,7 @@ object PhraseUiController {
             pendingRestore = null
             pendingSelection = null
             pendingUnlockError = null
+            pendingAddUnlockGroupId = null
             activityFlowDepth = 0
             addOverlayFlowDepth = 0
         }

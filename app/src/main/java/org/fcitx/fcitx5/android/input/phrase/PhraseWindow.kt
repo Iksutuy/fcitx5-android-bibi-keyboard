@@ -167,6 +167,9 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
     /** 当前唯一长按展开的条目 id；null 表示全部折叠。切换分组/锁定/清空时重置。 */
     private var expandedEntryId: Long? = null
 
+    /** 由新增浮层“去解锁”进入的内联解锁目标分组；成功后提示用户重新点击 + 新增。 */
+    private var pendingAddUnlockPromptGroupId: Long? = null
+
     private var groupsJob: Job? = null
     private var entriesJob: Job? = null
     private var lockWatchJob: Job? = null
@@ -293,6 +296,7 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
         loadedGroupId = null
         entries = emptyList()
         expandedEntryId = null
+        pendingAddUnlockPromptGroupId = null
         vaultLocked = false
         panelError = null
         dismissActiveDialog()
@@ -437,6 +441,29 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
             render()
         }
         maybeConsumeRestoredSelection()
+        maybeConsumePendingAddUnlock()
+    }
+
+    /**
+     * 消费新增浮层“去解锁”请求：加载分组后自动进入该锁定加密组的既有面板内联解锁；
+     * 已解锁时仅提示用户可重新点击 +，不打开解锁页。普通组/分组不存在时忽略。
+     */
+    private fun maybeConsumePendingAddUnlock() {
+        val groupId = PhraseUiController.consumePhraseAddUnlock() ?: return
+        val manager = vaultManager ?: return
+        val group = groups.firstOrNull { it.id == groupId } ?: return
+        if (!group.encrypted) return
+        if (manager.isUnlocked(groupId)) {
+            showSnackbar(R.string.phrase_add_unlock_done, Snackbar.LENGTH_SHORT)
+            return
+        }
+        if (selectedGroupId != groupId) {
+            selectedGroupId = groupId
+            PhraseUiController.selectGroup(groupId)
+            loadSelectedGroup()
+        }
+        pendingAddUnlockPromptGroupId = groupId
+        openInlineUnlock(groupId)
     }
 
     /** 分组加载失败：清空条目并显示错误态，不记录异常消息以外泄敏感数据。 */
@@ -1140,6 +1167,10 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
                 }
                 vaultLocked = false
                 refresh()
+                if (pendingAddUnlockPromptGroupId == submit.groupId) {
+                    pendingAddUnlockPromptGroupId = null
+                    showSnackbar(R.string.phrase_add_unlock_done, Snackbar.LENGTH_LONG)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -1302,6 +1333,7 @@ class PhraseWindow : InputWindow.ExtendedInputWindow<PhraseWindow>() {
      *   分组/指纹入口）；卸载时由调用方统一决定是否 `lockAll()`，传 false 避免重复锁定。
      */
     private fun abandonInlineUnlock(lockGroup: Boolean) {
+        pendingAddUnlockPromptGroupId = null
         inlineUnlockJob?.cancel()
         inlineUnlockJob = null
         inlineSubmitJob?.cancel()

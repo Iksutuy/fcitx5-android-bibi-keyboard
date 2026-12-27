@@ -126,6 +126,7 @@ class PhraseUiControllerTest {
         assertNull(PhraseUiController.consumeRestore())
         assertNull(PhraseUiController.consumeSelection())
         assertNull(PhraseUiController.consumeUnlockError())
+        assertNull(PhraseUiController.consumePhraseAddUnlock())
         assertFalse(PhraseUiController.isActivityFlowActive())
         assertFalse(PhraseUiController.isPhraseAddOverlayFlowActive())
     }
@@ -164,4 +165,20 @@ class PhraseUiControllerTest {
         PhraseUiController.endPhraseAddOverlayFlow()
         assertFalse(PhraseUiController.isPhraseAddOverlayFlowActive())
     }
+
+    /** 新增浮层“去解锁”请求只保存分组 id、一次性消费，并可显式清除。 */
+    @Test
+    fun `phrase add unlock request is one shot and clearable`() {
+        PhraseUiController.clearPhraseAddUnlock()
+        assertNull(PhraseUiController.consumePhraseAddUnlock())
+        PhraseUiController.requestPhraseAddUnlock(2L)
+        PhraseUiController.requestPhraseAddUnlock(3L)
+        assertEquals(3L, PhraseUiController.consumePhraseAddUnlock())
+        assertNull(PhraseUiController.consumePhraseAddUnlock())
+
+        PhraseUiController.requestPhraseAddUnlock(4L)
+        PhraseUiController.clearPhraseAddUnlock()
+        assertNull(PhraseUiController.consumePhraseAddUnlock())
+    }
+
 }

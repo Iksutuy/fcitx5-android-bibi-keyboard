@@ -27,6 +27,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.input.FcitxInputMethodService
+import org.fcitx.fcitx5.android.input.phrase.PhraseAddOverlayInput
 import org.fcitx.fcitx5.android.R
 import timber.log.Timber
 
@@ -156,7 +157,9 @@ object AsrkbSpeechClient {
                                                     callbackInputConnection
                                                 )
                                             ) return@launch
-                                            service.currentInputConnection?.setComposingText(text, 1)
+                                            if (!PhraseAddOverlayInput.isActive()) {
+                                                service.currentInputConnection?.setComposingText(text, 1)
+                                            }
                                         }
                                         reply?.writeNoException(); true
                                     }
@@ -187,9 +190,12 @@ object AsrkbSpeechClient {
                                                     callbackInputConnection
                                                 )
                                             ) return@launch
-                                            service.finishComposing()
-                                            service.commitText(text)
-                                            startCorrectionObservation(service, callbackSessionId, text)
+                                            // 常用语浮层激活时语音结果整体丢弃，不写入宿主也不混入浮层草稿。
+                                            if (!PhraseAddOverlayInput.isActive()) {
+                                                service.finishComposing()
+                                                service.commitText(text)
+                                                startCorrectionObservation(service, callbackSessionId, text)
+                                            }
                                         }
                                         reply?.writeNoException(); true
                                     }

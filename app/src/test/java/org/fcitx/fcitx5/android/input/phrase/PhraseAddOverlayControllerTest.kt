@@ -91,6 +91,9 @@ class PhraseAddOverlayControllerTest {
         assertEquals(2L, controller.selectedGroupId)
         assertFalse(controller.selectGroup(999L))
         assertFalse(controller.selectGroup(2L))
+        controller.setError(PhraseAddError.ComposingPending)
+        controller.clearError()
+        assertNull(controller.error)
     }
 
     /** 保存前校验：非法草稿返回错误；加密组未解锁要求解锁；解锁后返回待保存快照。 */

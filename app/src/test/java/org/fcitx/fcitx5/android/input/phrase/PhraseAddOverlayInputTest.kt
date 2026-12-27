@@ -98,6 +98,11 @@ class PhraseAddOverlayInputTest {
         assertTrue(receiver.texts.isEmpty())
         assertEquals(0, receiver.backspaces)
         assertEquals(0, receiver.returns)
+        // reset 完成前桥必须保持 active closing；只有显式注销后才停止消费。
+        PhraseAddOverlayInput.unregister(this)
+        assertFalse(PhraseAddOverlayInput.isActive())
+        assertFalse(PhraseAddOverlayInput.isClosing())
+        assertFalse(PhraseAddOverlayInput.consumeCommitText("迟到"))
     }
 
     /** 生命周期释放清空接收器并复位关闭标记；重新注册恢复正常转发。 */

@@ -13,8 +13,9 @@ package org.fcitx.fcitx5.android.input.phrase
  * 发送按键。返回 false 只在未注册时出现，此时走原输入路径。
  *
  * 关闭期：`beginClosing` 后仍消费事件但丢弃内容（吞掉 Fcitx `reset()` 可能补发的 preedit 提交），
- * 直到 `unregister`/`releaseActive` 完成；因此关闭瞬间也不会把组合文本泄漏给宿主。生命周期
- * 清理（InputView 卸载/替换、服务销毁、锁屏/锁定、窗口切换）调用 [releaseActive] 无条件清空。
+ * 直到统一关闭流程在 reset 完成 + 宽限期后调用 `unregister`；生命周期清理（InputView 卸载/替换、
+ * 服务销毁、锁屏/锁定、窗口切换、键盘隐藏/失焦）同样走该流程，不直接清空桥。
+ * [releaseActive] 仅作为无所有者的兜底/测试清理，生产生命周期不得绕过 reset 直接调用。
  *
  * 线程：注册/派发都在 IME 主线程；内部短锁保护字段，绝不在持锁时调用接收器。
  */
@@ -76,7 +77,7 @@ object PhraseAddOverlayInput {
         }
     }
 
-    /** 生命周期清理：无条件清空当前接收器与关闭标记，不依赖某个所有者。 */
+    /** 兜底/测试清理：无条件清空当前接收器与关闭标记，不依赖某个所有者；生产退出路径应先完成 reset。 */
     fun releaseActive() {
         synchronized(lock) {
             owner = null

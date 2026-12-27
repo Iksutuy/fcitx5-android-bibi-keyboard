@@ -71,15 +71,34 @@ class InputDeviceManager(private val onChange: (Boolean) -> Unit) {
     }
 
     /**
+     * 浮层激活时强制虚拟键盘模式（卡片挂在 InputView 的 keyboardView 上，物理键盘模式会隐藏
+     * InputView 导致卡片不可见）；从物理模式恢复时 setter 会同步恢复 InputView/CandidatesView 可见性。
+     */
+    fun forceVirtualKeyboardForOverlay() {
+        if (!isVirtualKeyboard) {
+            isVirtualKeyboard = true
+        }
+    }
+
+    /**
+     * @param forceVirtualKeyboard 是否强制虚拟键盘（IME 内新增常用语浮层激活时为 true）
      * @return should use virtual keyboard
      */
-    fun evaluateOnStartInputView(info: EditorInfo, service: FcitxInputMethodService): Boolean {
+    fun evaluateOnStartInputView(
+        info: EditorInfo,
+        service: FcitxInputMethodService,
+        forceVirtualKeyboard: Boolean = false,
+    ): Boolean {
         startedInputView = true
         isNullInputType = info.isTypeNull()
-        isVirtualKeyboard = when (candidatesViewMode) {
-            FloatingCandidatesMode.SystemDefault -> service.superEvaluateInputViewShown()
-            FloatingCandidatesMode.InputDevice -> isVirtualKeyboard
-            FloatingCandidatesMode.Disabled -> true
+        isVirtualKeyboard = if (forceVirtualKeyboard) {
+            true
+        } else {
+            when (candidatesViewMode) {
+                FloatingCandidatesMode.SystemDefault -> service.superEvaluateInputViewShown()
+                FloatingCandidatesMode.InputDevice -> isVirtualKeyboard
+                FloatingCandidatesMode.Disabled -> true
+            }
         }
         return isVirtualKeyboard
     }

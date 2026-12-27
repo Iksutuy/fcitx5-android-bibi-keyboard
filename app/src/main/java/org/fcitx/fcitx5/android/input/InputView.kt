@@ -23,7 +23,6 @@ import androidx.core.view.updateLayoutParams
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -154,7 +153,14 @@ class InputView(
                 }
 
                 override fun onGroupClicked(groupId: Long) {
-                    if (phraseAddOverlayController.selectGroup(groupId)) renderPhraseAddOverlay()
+                    if (phraseAddOverlayController.selectGroup(groupId)) {
+                        markPhraseAddOverlayGroupIfLocked()
+                        renderPhraseAddOverlay()
+                    }
+                }
+
+                override fun onUnlockClicked() {
+                    requestUnlockForPhraseAddOverlay()
                 }
 
                 override fun onSaveClicked() {
@@ -178,14 +184,17 @@ class InputView(
     /** 浮层是否正在执行关闭（等待 Fcitx reset 后注销输入桥/重新挂载面板）。 */
     private var phraseAddOverlayClosing: Boolean = false
 
-    /** 关闭期协程句柄；生命周期清理时取消，避免迟到的重新挂载。 */
-    private var phraseAddOverlayCloseJob: Job? = null
-
-    /** 浮层会话代次：保存/关闭/清理递增，用于丢弃迟到保存结果。 */
+    /** 浮层会话代次：关闭开始时递增，用于丢弃迟到保存结果。 */
     private var phraseAddOverlayGeneration: Long = 0L
 
-    /** 上次渲染时错误行是否可见；变化时刷新 IME insets，保证卡片高度变化后仍可触控。 */
-    private var phraseAddOverlayErrorShown: Boolean = false
+    /** 关闭完成后是否重新挂载 PhraseWindow 刷新条目；生命周期清理会取消该请求。 */
+    private var phraseAddOverlayReattachRequested: Boolean = false
+
+    /** 关闭完成后重新挂载 PhraseWindow 时要选中的分组 id。 */
+    private var phraseAddOverlayReattachGroupId: Long? = null
+
+    /** 上次渲染的错误对象；变化时刷新 IME insets，保证错误行/解锁按钮高度变化后仍可触控。 */
+    private var phraseAddOverlayRenderedError: PhraseAddError? = null
 
     /** 浮层输入接收器：只路由到内存草稿并刷新视图，绝不触碰宿主 InputConnection。 */
     private val phraseAddOverlayReceiver = object : PhraseAddOverlayInput.Receiver {
@@ -515,6 +524,11 @@ class InputView(
             ?: return false
         PhraseUiController.selectGroup(targetGroupId)
         if (!phraseAddOverlayController.open(targetGroupId, groups)) return false
+        // 物理键盘模式会隐藏 InputView（卡片随之不可见）：打开浮层前强制虚拟键盘模式。
+        service.ensurePhraseAddOverlayVirtualKeyboard()
+        phraseAddOverlayReattachRequested = false
+        phraseAddOverlayReattachGroupId = null
+        markPhraseAddOverlayGroupIfLocked()
         PhraseUiController.beginPhraseAddOverlayFlow()
         phraseAddOverlayFlowActive = true
         // 切回 Fcitx 键盘窗口：保持键盘可见，卡片位于键盘上方；旧 PhraseWindow.onDetached 由
@@ -544,11 +558,46 @@ class InputView(
             error = controller.error,
             saving = controller.saving,
         )
-        val errorShown = controller.error != null
-        if (errorShown != phraseAddOverlayErrorShown) {
-            phraseAddOverlayErrorShown = errorShown
-            refreshImeInsetsForPhraseAddOverlay()
+        val renderedError = controller.error
+        if (renderedError != phraseAddOverlayRenderedError) {
+            phraseAddOverlayRenderedError = renderedError
+            // post 到布局后再刷新，覆盖错误行/解锁按钮首次显示引起的高度变化。
+            phraseAddOverlayHost.post { refreshImeInsetsForPhraseAddOverlay() }
         }
+    }
+
+    /**
+     * 根据当前选中分组与 vault 状态标记加密组锁定错误（用于浮层内切换分组时立即提示并显示
+     * “去解锁”操作）；普通/已解锁分组不在此设置错误。
+     */
+    private fun markPhraseAddOverlayGroupIfLocked() {
+        val group = phraseAddOverlayController.groups
+            .firstOrNull { it.id == phraseAddOverlayController.selectedGroupId } ?: return
+        if (!group.encrypted) return
+        val manager = PhraseVaultManager.peekInstance()
+        if (manager == null || !manager.isUnlocked(group.id)) {
+            phraseAddOverlayController.setError(PhraseAddError.GroupLocked)
+        }
+    }
+
+    /**
+     * “去解锁”操作：关闭浮层（清空草稿）并请求重新挂载的 PhraseWindow 自动进入该锁定加密组的
+     * 既有面板内联解锁；解锁成功后由 PhraseWindow 提示用户重新点击 + 新增。
+     */
+    private fun requestUnlockForPhraseAddOverlay() {
+        val controller = phraseAddOverlayController
+        if (!controller.isOpen || controller.saving || phraseAddOverlayClosing) return
+        val groupId = controller.selectedGroupId ?: return
+        val group = controller.groups.firstOrNull { it.id == groupId } ?: return
+        if (!group.encrypted) return
+        val manager = PhraseVaultManager.peekInstance()
+        if (manager != null && manager.isUnlocked(groupId)) {
+            controller.clearError()
+            renderPhraseAddOverlay()
+            return
+        }
+        PhraseUiController.requestPhraseAddUnlock(groupId)
+        finishPhraseAddOverlay(reattachPanel = true, savedGroupId = groupId)
     }
 
     /**
@@ -560,6 +609,12 @@ class InputView(
     private fun savePhraseAddOverlay() {
         val controller = phraseAddOverlayController
         if (!controller.isOpen || controller.saving) return
+        // 拼音/预编辑未提交时保存会丢失当前输入：拒绝保存并提示先完成或清空组合输入。
+        if (service.hasPendingPhraseAddOverlayComposition()) {
+            controller.setError(PhraseAddError.ComposingPending)
+            renderPhraseAddOverlay()
+            return
+        }
         val manager = PhraseVaultManager.peekInstance()
         val unlockedGroupIds = manager?.let { vaultManager ->
             controller.groups
@@ -645,42 +700,76 @@ class InputView(
             if (reattachPanel) reattachPhrasePanel(savedGroupId)
             return
         }
+        if (reattachPanel) {
+            phraseAddOverlayReattachRequested = true
+            phraseAddOverlayReattachGroupId =
+                savedGroupId ?: phraseAddOverlayController.selectedGroupId
+        } else {
+            phraseAddOverlayReattachRequested = false
+            phraseAddOverlayReattachGroupId = null
+        }
+        beginPhraseAddOverlayClose(refreshInsets = true)
+    }
+
+    /** 浮层激活/关闭期按物理 Back/Escape：显式取消浮层（清空草稿并重新挂载常用语面板）。 */
+    internal fun cancelPhraseAddOverlayByBackKey() {
+        if (!phraseAddOverlayController.isOpen && !PhraseAddOverlayInput.isActive()) return
+        finishPhraseAddOverlay(reattachPanel = true)
+    }
+
+    /**
+     * 统一关闭流程（保存成功/取消/Back/生命周期退出共用）：
+     * 置关闭标记/代次 → 输入桥进入 closing（继续吞事件）→ 清草稿/卡片/锁监听 → 请求 Fcitx reset →
+     * 等待 reset（带超时）并宽限一小段时间 → 注销输入桥 → 清服务组合态 → 清 FLAG_SECURE/流程计数，
+     * 最后按请求重新挂载 PhraseWindow。生命周期清理不取消本协程，只取消 reattach 请求。
+     */
+    private fun beginPhraseAddOverlayClose(refreshInsets: Boolean) {
+        if (phraseAddOverlayClosing) return
         phraseAddOverlayClosing = true
         phraseAddOverlayGeneration += 1L
         val closeGeneration = phraseAddOverlayGeneration
-        val targetGroupId = savedGroupId ?: phraseAddOverlayController.selectedGroupId
-        clearPhraseAddOverlayState()
+        // 先置 closing：清草稿/卡片期间及 reset 完成前，输入桥继续消费事件但丢弃内容。
         PhraseAddOverlayInput.beginClosing()
+        clearPhraseAddOverlayState(refreshInsets)
         val resetJob = service.postFcitxJob { reset() }
-        val closeJob = service.lifecycleScope.launch {
+        service.lifecycleScope.launch {
             try {
                 withTimeoutOrNull(PHRASE_ADD_OVERLAY_CLOSE_TIMEOUT_MS) { resetJob.join() }
                 delay(PHRASE_ADD_OVERLAY_CLOSE_GRACE_MS)
             } finally {
-                // 生命周期清理/锁定会递增代次并取消本协程：此时绝不重新挂载面板或清掉新状态。
-                val stillCurrent = closeGeneration == phraseAddOverlayGeneration
-                val shouldReattach = reattachPanel && phraseAddOverlayClosing && stillCurrent
-                if (stillCurrent) {
+                // 生命周期清理不取消协程，只把 reattach 请求置 false；代次确保旧视图/旧会话
+                // 的迟到结果不会清掉新 InputView 已注册的浮层状态。
+                if (closeGeneration == phraseAddOverlayGeneration) {
                     PhraseAddOverlayInput.unregister(this@InputView)
-                    service.clearPhraseComposingStateForOverlay()
+                    // 新 InputView 可能已注册新浮层：桥仍激活时绝不重置其组合态/安全标记。
+                    if (!PhraseAddOverlayInput.isActive()) {
+                        service.clearPhraseComposingStateForOverlay()
+                    }
                     applyPhraseAddOverlaySecurity(active = false)
                     endPhraseAddOverlayFlow()
                     phraseAddOverlayClosing = false
-                    phraseAddOverlayCloseJob = null
+                    val shouldReattach = phraseAddOverlayReattachRequested &&
+                        !PhraseAddOverlayInput.isActive()
+                    val targetGroupId = phraseAddOverlayReattachGroupId
+                    phraseAddOverlayReattachRequested = false
+                    phraseAddOverlayReattachGroupId = null
+                    if (shouldReattach) reattachPhrasePanel(targetGroupId)
                 }
-                if (shouldReattach) reattachPhrasePanel(targetGroupId)
             }
         }
-        phraseAddOverlayCloseJob = closeJob
     }
 
-    /** 清空浮层草稿/视图/宿主高度并移除锁监听（不注销输入桥/流程计数/安全标记）。 */
-    private fun clearPhraseAddOverlayState() {
+    /**
+     * 清空浮层草稿/视图/宿主高度并移除锁监听（不注销输入桥/流程计数/安全标记）。
+     *
+     * @param refreshInsets false 表示生命周期/卸载路径，不主动刷新 IME insets。
+     */
+    private fun clearPhraseAddOverlayState(refreshInsets: Boolean = true) {
         if (phraseAddOverlayController.isOpen) {
             phraseAddOverlayController.close()
             phraseAddOverlayUi.clearSensitive()
         }
-        setPhraseAddOverlayHostHeight(0)
+        setPhraseAddOverlayHostHeight(0, refreshInsets = refreshInsets)
         if (phraseAddOverlayLockListenerRegistered) {
             service.phraseSessionController.removeLockListener(this)
             phraseAddOverlayLockListenerRegistered = false
@@ -700,22 +789,27 @@ class InputView(
 
     /**
      * 服务/生命周期清理（InputView 卸载/替换、服务销毁、锁屏/锁定、窗口切换、键盘隐藏）：
-     * 取消关闭期协程、清空草稿与卡片、注销输入桥/锁监听/流程计数并清除 FLAG_SECURE。
+     * 立即清空草稿/卡片/锁监听并取消重新挂载请求，然后走统一关闭流程（closing→reset→宽限期→
+     * 注销桥→清组合态）；不直接注销输入桥，确保 reset 完成前事件仍被吞掉。
      */
     internal fun clearPhraseAddOverlayForLifecycle() {
+        // 生命周期退出不重新挂载面板；若正在等待“去解锁”后的重新挂载，同时丢弃该请求。
+        val hadPendingReattach = phraseAddOverlayReattachRequested
+        phraseAddOverlayReattachRequested = false
+        phraseAddOverlayReattachGroupId = null
+        if (hadPendingReattach) PhraseUiController.clearPhraseAddUnlock()
         val hadOverlay = phraseAddOverlayController.isOpen ||
             PhraseAddOverlayInput.isActive() ||
             phraseAddOverlayFlowActive ||
             phraseAddOverlayClosing
         if (!hadOverlay) return
-        phraseAddOverlayCloseJob?.cancel()
-        phraseAddOverlayCloseJob = null
-        phraseAddOverlayGeneration += 1L
-        clearPhraseAddOverlayState()
-        PhraseAddOverlayInput.unregister(this)
-        endPhraseAddOverlayFlow()
-        phraseAddOverlayClosing = false
-        applyPhraseAddOverlaySecurity(active = false)
+        if (!phraseAddOverlayClosing) {
+            // 统一关闭流程：closing→清草稿→reset→宽限期→注销→清组合态；不在此直接注销桥。
+            beginPhraseAddOverlayClose(refreshInsets = false)
+        } else {
+            // 已有正常关闭协程在等 reset：立即清草稿/卡片/锁监听，保留 reset 等待与桥关闭期。
+            clearPhraseAddOverlayState(refreshInsets = false)
+        }
     }
 
     /** 成对结束浮层流程计数（仅当前 InputView 登记过时执行）。 */
@@ -736,18 +830,22 @@ class InputView(
     }
 
     /** 调整浮层宿主高度：0 隐藏（不占位），WRAP_CONTENT 显示卡片；并刷新 IME insets。 */
-    private fun setPhraseAddOverlayHostHeight(newHeight: Int) {
+    private fun setPhraseAddOverlayHostHeight(newHeight: Int, refreshInsets: Boolean = true) {
         phraseAddOverlayHost.updateLayoutParams { height = newHeight }
         phraseAddOverlayHost.requestLayout()
+        if (!refreshInsets) return
         refreshImeInsetsForPhraseAddOverlay()
+        // 首次打开时高度/布局尚未完成，post 到下一帧再刷新一次，避免首帧 contentTopInsets 仍按旧高度。
+        phraseAddOverlayHost.post { refreshImeInsetsForPhraseAddOverlay() }
     }
 
     /**
      * keyboardView 高度随卡片变化后刷新 IME insets（contentTopInsets/可触控区域），否则卡片可能
-     * 落在旧触控区域外；仅在输入视图处于显示状态时调用，避免键盘已隐藏时被误重新显示。
+     * 落在旧触控区域外；仅在视图仍附着且输入视图处于显示状态时调用，避免键盘已隐藏/卸载时被
+     * 误重新显示。
      */
     private fun refreshImeInsetsForPhraseAddOverlay() {
-        if (service.isInputViewShown) {
+        if (isAttachedToWindow && service.isInputViewShown) {
             service.updateInputViewShown()
         }
     }

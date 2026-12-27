@@ -18,6 +18,7 @@ import android.widget.Toast
 import androidx.core.content.ContextCompat
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.input.FcitxInputMethodService
+import org.fcitx.fcitx5.android.input.phrase.PhraseAddOverlayInput
 import java.util.Locale
 import timber.log.Timber
 
@@ -566,7 +567,10 @@ object SystemSpeechRecognizerClient {
                         // Fcitx's composing state (and any app composing text) before
                         // commitText, duplicating the partial. commitText replaces the
                         // raw composing text directly.
-                        service.commitText(text)
+                        // 常用语浮层激活时语音最终结果丢弃，不写入宿主也不混入浮层草稿。
+                        if (!PhraseAddOverlayInput.isActive()) {
+                            service.commitText(text)
+                        }
                         partialShown = false
                         endSession(clearPartial = false, cancel = false, keepRecognizer = true)
                     } catch (t: Throwable) {
@@ -587,6 +591,8 @@ object SystemSpeechRecognizerClient {
                 if (text.isBlank()) return
                 runOnMain(service) {
                     if (!gate.isActive(token)) return@runOnMain
+                    // 常用语浮层激活时语音 partial 不得写入宿主 InputConnection。
+                    if (PhraseAddOverlayInput.isActive()) return@runOnMain
                     val connection = service.currentInputConnection ?: return@runOnMain
                     runCatching { connection.setComposingText(text, 1) }
                         .onSuccess {
@@ -674,7 +680,7 @@ object SystemSpeechRecognizerClient {
             drainListenerInstalled = false
         }
         runOnMain(oldService) {
-            if (partial != null) {
+            if (partial != null && !PhraseAddOverlayInput.isActive()) {
                 runCatching { partial.setComposingText("", 1) }
                 runCatching { partial.finishComposingText() }
             }

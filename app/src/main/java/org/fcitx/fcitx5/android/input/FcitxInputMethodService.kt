@@ -283,6 +283,9 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         get() = selection.latest
 
     private val composing = CursorRange()
+
+    /** 浮层激活时是否吞掉了 Back/Escape 的按下事件；对应抬起仍须消费，避免漏给宿主/引擎。 */
+    private var phraseAddOverlayBackKeyHeld = false
     private var composingText = FormattedText.Empty
 
     private fun resetComposingState() {
@@ -318,9 +321,9 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     internal fun cleanupPhraseInlineUnlockForViewLifecycle(sourceInputView: InputView? = null) {
         if (sourceInputView != null && inputView !== sourceInputView) return
         PhraseInlineUnlockHardwareInput.releaseActive()
-        // IME 内新增常用语浮层同样依赖 InputView 生命周期：清空草稿/明文、注销输入接收器并结束流程。
+        // IME 内新增常用语浮层同样依赖 InputView 生命周期：走统一关闭流程（closing→清草稿→
+        // reset→宽限期→注销→清组合态），reset 完成前输入桥继续吞掉事件，不能在此直接释放。
         inputView?.clearPhraseAddOverlayForLifecycle()
-        PhraseAddOverlayInput.releaseActive()
         window.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
     }
 
@@ -335,6 +338,31 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         inputView?.openPhraseAddOverlay(groupId, groups) == true
 
     /**
+     * 浮层打开时强制切回虚拟键盘模式，避免物理键盘模式隐藏 InputView 导致卡片不可见。
+     *
+     * 由 `InputView.openPhraseAddOverlay` 在控制器成功打开后调用；onKeyDown/onViewClicked/
+     * onUpdateEditorToolType/onStartInputView 在浮层激活期间同样禁止切回物理键盘模式。
+     */
+    internal fun ensurePhraseAddOverlayVirtualKeyboard() {
+        inputDeviceMgr.forceVirtualKeyboardForOverlay()
+    }
+
+    /**
+     * 浮层是否仍有未提交的 Fcitx 组合/预编辑文本（拼音未选词等）。
+     *
+     * 保存前用于拒绝保存并提示用户先完成或清空当前输入，避免未提交 preedit 被丢弃；
+     * 只读取服务/引擎缓存，不触碰宿主 InputConnection。
+     *
+     * @return 存在非空组合文本返回 true。
+     */
+    internal fun hasPendingPhraseAddOverlayComposition(): Boolean {
+        val panelPreedit = fcitx.runImmediately { inputPanelCached.preedit }
+        val clientPreedit = fcitx.runImmediately { clientPreeditCached }
+        // 浮层激活时服务不跟踪 preedit（ClientPreedit 被拦截），以引擎缓存为准，避免旧 composing 误报。
+        return panelPreedit.isNotEmpty() || clientPreedit.isNotEmpty()
+    }
+
+    /**
      * 浮层关闭时复位服务内的组合状态跟踪（宿主从未收到 composing text，无需清理宿主）。
      */
     internal fun clearPhraseComposingStateForOverlay() {
@@ -342,13 +370,13 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     /**
-     * 新增常用语浮层的生命周期清理：清空 InputView 上的卡片/草稿并注销输入接收器。
+     * 新增常用语浮层的生命周期清理：交给 InputView 统一关闭流程（closing→清草稿→reset→
+     * 宽限期→注销→清组合态），不在此直接释放输入桥，确保 reset 完成前事件继续被吞掉。
      *
      * 由服务级清理（InputView 卸载/替换、onDestroy、窗口切换、锁屏/失焦等）调用。
      */
     internal fun clearPhraseAddOverlayForLifecycle() {
         inputView?.clearPhraseAddOverlayForLifecycle()
-        PhraseAddOverlayInput.releaseActive()
     }
 
     /**
@@ -675,6 +703,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     private fun handleDeleteSurrounding(before: Int, after: Int) {
+        if (PhraseAddOverlayInput.isActive()) return
         val ic = currentInputConnection ?: return
         if (before > 0) {
             selection.predictOffset(-before)
@@ -687,6 +716,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     private fun handleBackspaceKey() {
+        if (PhraseAddOverlayInput.isActive()) return
         val lastSelection = selection.latest
         if (lastSelection.isNotEmpty()) {
             selection.predict(lastSelection.start)
@@ -718,6 +748,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     private fun handleReturnKey() {
+        if (PhraseAddOverlayInput.isActive()) return
         currentInputEditorInfo.run {
             if (inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_NULL ||
                 imeOptions.hasFlag(EditorInfo.IME_FLAG_NO_ENTER_ACTION)
@@ -746,6 +777,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     private fun handleArrowKey(keyCode: Int) {
+        if (PhraseAddOverlayInput.isActive()) return
         val type = currentInputEditorInfo.inputType and InputType.TYPE_MASK_CLASS
         val variation = currentInputEditorInfo.inputType and InputType.TYPE_MASK_VARIATION
         if (type == InputType.TYPE_NULL ||
@@ -819,6 +851,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         level = DeprecationLevel.WARNING,
     )
     fun commitPhrase(text: String): Boolean {
+        if (PhraseAddOverlayInput.isActive()) return false
         if (currentInputConnection == null) return false
         commitText(text)
         return true
@@ -838,6 +871,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
      * @return 已提交返回 true；请求无效/目标不匹配/无输入连接返回 false。
      */
     fun commitPhrase(text: String, request: PhraseFillRequest, confirmed: Boolean = false): Boolean {
+        if (PhraseAddOverlayInput.isActive()) return false
         val current = currentPhraseTarget()
         val result = phraseSessionController.takeForCommit(request.handle, confirmed)
         if (result !is PhraseFillTakeResult.Accepted) return false
@@ -966,6 +1000,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     private fun sendDownKeyEvent(eventTime: Long, keyEventCode: Int, metaState: Int = 0) {
+        if (PhraseAddOverlayInput.isActive()) return
         currentInputConnection?.sendKeyEvent(
             KeyEvent(
                 eventTime,
@@ -982,6 +1017,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     private fun sendUpKeyEvent(eventTime: Long, keyEventCode: Int, metaState: Int = 0) {
+        if (PhraseAddOverlayInput.isActive()) return
         currentInputConnection?.sendKeyEvent(
             KeyEvent(
                 eventTime,
@@ -997,7 +1033,26 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         )
     }
 
+    /**
+     * 文本编辑窗口：向宿主发送一次删除键（浮层激活时拒绝，不触碰宿主 InputConnection）。
+     */
+    fun sendBackspaceKeyEvent() {
+        if (PhraseAddOverlayInput.isActive()) return
+        sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+    }
+
+    /**
+     * 文本编辑窗口：执行宿主上下文菜单动作（全选/剪切/复制/粘贴）；浮层激活时拒绝。
+     *
+     * @param actionId `android.R.id.*` 上下文菜单动作 id。
+     */
+    fun performHostContextMenuAction(actionId: Int) {
+        if (PhraseAddOverlayInput.isActive()) return
+        currentInputConnection?.performContextMenuAction(actionId)
+    }
+
     fun deleteSelection() {
+        if (PhraseAddOverlayInput.isActive()) return
         val lastSelection = selection.latest
         if (lastSelection.isEmpty()) return
         selection.predict(lastSelection.start)
@@ -1010,6 +1065,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         ctrl: Boolean = false,
         shift: Boolean = false
     ) {
+        if (PhraseAddOverlayInput.isActive()) return
         var metaState = 0
         val eventTime = SystemClock.uptimeMillis()
         if (alt) {
@@ -1040,6 +1096,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     fun applySelectionOffset(offsetStart: Int, offsetEnd: Int = 0) {
+        if (PhraseAddOverlayInput.isActive()) return
         val lastSelection = selection.latest
         currentInputConnection?.also {
             val start = max(lastSelection.start + offsetStart, 0)
@@ -1051,6 +1108,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     fun cancelSelection() {
+        if (PhraseAddOverlayInput.isActive()) return
         val lastSelection = selection.latest
         if (lastSelection.isEmpty()) return
         val end = lastSelection.end
@@ -1097,7 +1155,9 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     override fun onWindowHidden() {
         VoiceInputClient.onInputViewHidden()
         asrkbClipboardSyncBridge.windowHidden()
-        // 键盘隐藏/切应用：先清理新增浮层草稿与输入桥，避免明文/状态残留。
+        phraseAddOverlayBackKeyHeld = false
+        // 键盘隐藏/切应用：先走统一关闭流程（closing→清草稿→reset→宽限期→注销→清组合态），
+        // 避免明文/组合态残留或 reset 完成前漏给宿主。
         clearPhraseAddOverlayForLifecycle()
         // 键盘/IME 窗口隐藏：锁屏状态无条件锁定；否则内部 Activity 流程期间跳过，其余情况锁定。
         handlePhraseKeyboardOrDeviceLocked()
@@ -1194,9 +1254,31 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         return false
     }
 
+    /**
+     * 浮层激活时 Back/Escape 是否应作为取消键处理（不转发宿主/引擎）。
+     *
+     * @param keyCode Android KeyEvent 键码。
+     * @return Back 或 Escape 返回 true。
+     */
+    private fun isPhraseAddOverlayBackKey(keyCode: Int): Boolean =
+        keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         // 面板内解锁激活时：物理键盘按键全部由解锁页消费，绝不转发到宿主应用/InputConnection。
         if (PhraseInlineUnlockHardwareInput.dispatch(event)) return true
+        val overlayActive = PhraseAddOverlayInput.isActive()
+        if (overlayActive) {
+            // 浮层激活：禁止 evaluateOnKeyDown 切到物理键盘模式隐藏 InputView；Back/Escape 按下
+            // 即显式取消浮层，其余物理按键只转发 Fcitx 引擎/由关闭期桥消费，绝不漏给宿主。
+            if (isPhraseAddOverlayBackKey(keyCode)) {
+                phraseAddOverlayBackKeyHeld = true
+                // Back/Escape：显式取消浮层并清空草稿（重新挂载常用语面板），不吞死；抬起仍消费。
+                inputView?.cancelPhraseAddOverlayByBackKey()
+                return true
+            }
+            forwardKeyEvent(event)
+            return true
+        }
         // request to show floating CandidatesView when pressing physical keyboard
         if (inputDeviceMgr.evaluateOnKeyDown(event, this)) {
             postFcitxJob {
@@ -1204,13 +1286,23 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             }
             forceShowSelf()
         }
-        return forwardKeyEvent(event) || PhraseAddOverlayInput.isActive() || super.onKeyDown(keyCode, event)
+        return forwardKeyEvent(event) || super.onKeyDown(keyCode, event)
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
         // 解锁页激活时同样消费抬起事件，避免任何按键进入 Fcitx 引擎/宿主应用。
         if (PhraseInlineUnlockHardwareInput.dispatch(event)) return true
-        return forwardKeyEvent(event) || PhraseAddOverlayInput.isActive() || super.onKeyUp(keyCode, event)
+        val overlayActive = PhraseAddOverlayInput.isActive()
+        if (overlayActive || (phraseAddOverlayBackKeyHeld && isPhraseAddOverlayBackKey(keyCode))) {
+            val cancelKey = isPhraseAddOverlayBackKey(keyCode)
+            if (cancelKey) {
+                phraseAddOverlayBackKeyHeld = false
+                return true
+            }
+            forwardKeyEvent(event)
+            return true
+        }
+        return forwardKeyEvent(event) || super.onKeyUp(keyCode, event)
     }
 
     // Added in API level 14, deprecated in 29
@@ -1218,13 +1310,19 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     override fun onViewClicked(focusChanged: Boolean) {
         super.onViewClicked(focusChanged)
-        inputDeviceMgr.evaluateOnViewClicked(this)
+        // 浮层激活期间禁止切到物理键盘模式隐藏 InputView/卡片。
+        if (!PhraseAddOverlayInput.isActive()) {
+            inputDeviceMgr.evaluateOnViewClicked(this)
+        }
     }
 
     @RequiresApi(34)
     override fun onUpdateEditorToolType(toolType: Int) {
         super.onUpdateEditorToolType(toolType)
-        inputDeviceMgr.evaluateOnUpdateEditorToolType(toolType, this)
+        // 浮层激活期间禁止切到物理键盘模式（touch 事件也不改变 InputView 可见性）。
+        if (!PhraseAddOverlayInput.isActive()) {
+            inputDeviceMgr.evaluateOnUpdateEditorToolType(toolType, this)
+        }
     }
 
     private var firstBindInput = true
@@ -1290,8 +1388,11 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         // initialSel{Start,End} is outdated. but it's the client app's responsibility to send
         // right cursor position, try to workaround this would simply introduce more bugs.
         selection.resetTo(attribute.initialSelStart, attribute.initialSelEnd)
-        resetComposingState()
+        phraseAddOverlayBackKeyHeld = false
+        // 先启动浮层统一关闭（bridge closing 吞事件 + reset），桥仍激活时组合态由关闭流程
+        // 在 reset/宽限期后统一清理，避免提前清空导致宿主收到残留 preedit。
         clearPhraseAddOverlayForLifecycle()
+        if (!PhraseAddOverlayInput.isActive()) resetComposingState()
         val flags = CapabilityFlags.fromEditorInfo(attribute)
         capabilityFlags = flags
         // EditorInfo may change between onStartInput and onStartInputView
@@ -1326,7 +1427,12 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         postFcitxJob {
             focus(true)
         }
-        if (inputDeviceMgr.evaluateOnStartInputView(info, this)) {
+        if (inputDeviceMgr.evaluateOnStartInputView(
+                info,
+                this,
+                forceVirtualKeyboard = PhraseAddOverlayInput.isActive(),
+            )
+        ) {
             // because onStartInputView will always be called after onStartInput,
             // editorInfo and capFlags should be up-to-date
             inputView?.startInput(info, capabilityFlags, restarting)
@@ -1427,6 +1533,11 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         newComposingEnd: Int,
         updateIndex: Int
     ) {
+        if (PhraseAddOverlayInput.isActive()) {
+            // 浮层激活：只记录宿主选区，绝不 restore composing region 或驱动引擎光标。
+            selection.resetTo(newSelStart, newSelEnd)
+            return
+        }
         if (selection.consume(newSelStart, newSelEnd)) {
             // try restore composing range in case it was dropped by InputFilter
             // but only when prediction matches, since InputFilter can also change editor content
@@ -1487,6 +1598,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     // because of https://android.googlesource.com/platform/frameworks/base.git/+/refs/tags/android-11.0.0_r45/core/java/android/view/inputmethod/BaseInputConnection.java#851
     // it's not possible to set cursor inside composing text
     private fun updateComposingText(text: FormattedText) {
+        if (PhraseAddOverlayInput.isActive()) return
         val ic = currentInputConnection ?: return
         val lastSelection = selection.latest
         ic.beginBatchEdit()
@@ -1543,6 +1655,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
      * Also updates internal composing state of [FcitxInputMethodService].
      */
     fun finishComposing() {
+        if (PhraseAddOverlayInput.isActive()) return
         val ic = currentInputConnection ?: return
         if (composing.isEmpty()) return
         composing.clear()
@@ -1622,11 +1735,13 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         VoiceInputClient.onInputViewHidden()
         decorLocationUpdated = false
         inputDeviceMgr.onFinishInputView()
-        currentInputConnection?.apply {
-            finishComposingText()
-            monitorCursorAnchor(false)
+        if (!PhraseAddOverlayInput.isActive()) {
+            currentInputConnection?.apply {
+                finishComposingText()
+                monitorCursorAnchor(false)
+            }
+            resetComposingState()
         }
-        resetComposingState()
         postFcitxJob {
             focusOutIn()
         }
@@ -1636,6 +1751,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
 
     override fun onFinishInput() {
         Timber.d("onFinishInput")
+        phraseAddOverlayBackKeyHeld = false
         clearPhraseAddOverlayForLifecycle()
         // 输入会话结束/焦点丢失：清空连接身份与跟踪目标；非内部 Activity 流程时锁定加密会话。
         resetPhraseConnectionTracking()
@@ -1649,7 +1765,8 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     override fun onUnbindInput() {
-        // 输入连接解绑（IME 切换/客户端解绑）：先通知会话控制器，再清空本地连接/目标跟踪。
+        // 输入连接解绑（IME 切换/客户端解绑）：先走浮层统一关闭，再通知会话控制器并清空本地跟踪。
+        clearPhraseAddOverlayForLifecycle()
         phraseSessionController.onInputUnbound()
         resetPhraseConnectionTracking()
         phraseInputTracker.onFinishInput()

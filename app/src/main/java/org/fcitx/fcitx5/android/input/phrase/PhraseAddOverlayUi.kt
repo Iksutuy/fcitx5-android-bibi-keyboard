@@ -36,9 +36,11 @@ import splitties.views.dsl.core.Ui
  * 卡片由 `InputView` 挂载在 Fcitx 键盘上方；输入文本全部来自 [PhraseAddOverlayInput] 拦截的
  * Fcitx committed text（支持拼音候选、中文、emoji），本 UI 只渲染草稿并转发点击：
  * - 标题/内容为只读 `TextView`，聚焦字段用强调色描边并在末尾显示主题色光标；点击切换焦点；
- * - 分组为横向可滚动的主题化 chip 行，点击切换保存目标分组（不关闭浮层、不丢草稿）；
+ * - 分组为横向可滚动的主题化 chip 行，点击切换保存目标分组（不关闭浮层、不丢草稿）；切换到
+ *   未解锁的加密组时显示错误与“去解锁”操作；
  * - 保存/取消按钮、错误文案（资源化，不展示异常 message/用户输入）；保存中禁用按钮并显示
- *   “保存中…”；
+ *   “保存中…”；preedit 未提交时提示先完成或清空输入；
+ * - 卡片根容器限制最大高度并支持纵向滚动，避免小屏/横屏时卡片+键盘超出屏幕；
  * - 所有颜色/圆角/描边来自当前键盘 [Theme] 经 [PhraseDialogStyle.palette] 映射；不硬编码色值。
  *
  * 不包含任何明文持久化：草稿只保存在调用方 [PhraseAddOverlayController]/[PhraseAddDraftModel]
@@ -60,6 +62,9 @@ class PhraseAddOverlayUi(
         /** 点击分组 chip 切换目标分组。 */
         fun onGroupClicked(groupId: Long)
 
+        /** 点击错误行的“去解锁”操作（目标加密组未解锁）。 */
+        fun onUnlockClicked()
+
         /** 点击保存。 */
         fun onSaveClicked()
 
@@ -77,6 +82,11 @@ class PhraseAddOverlayUi(
         /** 卡片内边距（dp）。 */
         const val CARD_PADDING_HORIZONTAL_DP = 10
         const val CARD_PADDING_VERTICAL_DP = 8
+
+        /** 卡片最大高度上限（dp）与按屏幕高度自适应比例；超出后在卡片内纵向滚动。 */
+        const val CARD_MAX_HEIGHT_DP = 260
+        const val CARD_MIN_MAX_HEIGHT_DP = 120
+        const val CARD_MAX_HEIGHT_SCREEN_RATIO = 0.35f
 
         /** 卡片标题字号（sp）。 */
         const val TITLE_TEXT_SIZE_SP = 15f
@@ -231,7 +241,34 @@ class PhraseAddOverlayUi(
         setTextColor(palette.errorText)
         textSize = ERROR_TEXT_SIZE_SP
         includeFontPadding = false
+        maxLines = 2
+        ellipsize = TextUtils.TruncateAt.END
         visibility = View.GONE
+    }
+
+    /** 加密组未解锁时的“去解锁”操作按钮；仅 `GroupLocked` 错误显示。 */
+    private val unlockButton = createActionButton(
+        textRes = R.string.phrase_add_go_unlock,
+        primary = false,
+        onClick = { listener?.onUnlockClicked() },
+    ).apply { visibility = View.GONE }
+
+    /** 错误行：左侧错误文案、右侧“去解锁”操作（默认整行隐藏）。 */
+    private val errorRow = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        visibility = View.GONE
+        addView(
+            errorView,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        addView(
+            unlockButton,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ctx.dp(ACTION_MIN_HEIGHT_DP),
+            ).apply { leftMargin = ctx.dp(CHIP_GAP_DP) },
+        )
     }
 
     /** 取消按钮（次要样式）。 */
@@ -268,8 +305,8 @@ class PhraseAddOverlayUi(
         )
     }
 
-    /** 整张卡片：主题底色/圆角/描边；点击卡片本身不关闭浮层。 */
-    override val root: View = LinearLayout(ctx).apply {
+    /** 卡片内容：标题、字段、分组、错误行与按钮，由带高度上限的卡片滚动容器包裹。 */
+    private val cardContent = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(
             ctx.dp(CARD_PADDING_HORIZONTAL_DP),
@@ -277,19 +314,6 @@ class PhraseAddOverlayUi(
             ctx.dp(CARD_PADDING_HORIZONTAL_DP),
             ctx.dp(CARD_PADDING_VERTICAL_DP),
         )
-        background = cardBackground()
-        isClickable = true
-        layoutParams = FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply {
-            setMargins(
-                ctx.dp(CARD_MARGIN_HORIZONTAL_DP),
-                ctx.dp(CARD_MARGIN_VERTICAL_DP),
-                ctx.dp(CARD_MARGIN_HORIZONTAL_DP),
-                ctx.dp(CARD_MARGIN_VERTICAL_DP),
-            )
-        }
         addView(
             titleView,
             LinearLayout.LayoutParams(
@@ -319,7 +343,7 @@ class PhraseAddOverlayUi(
             ).apply { topMargin = ctx.dp(6) },
         )
         addView(
-            errorView,
+            errorRow,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -332,6 +356,41 @@ class PhraseAddOverlayUi(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = ctx.dp(6) },
         )
+    }
+
+    /** 卡片根容器：最大高度上限 + 纵向滚动，小屏/横屏时卡片+键盘不超出屏幕。 */
+    private val cardScroll = MaxHeightScrollView(ctx, maxCardHeightPx()).apply {
+        isFillViewport = false
+        isVerticalScrollBarEnabled = true
+        isClickable = true
+        background = cardBackground()
+        layoutParams = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply {
+            setMargins(
+                ctx.dp(CARD_MARGIN_HORIZONTAL_DP),
+                ctx.dp(CARD_MARGIN_VERTICAL_DP),
+                ctx.dp(CARD_MARGIN_HORIZONTAL_DP),
+                ctx.dp(CARD_MARGIN_VERTICAL_DP),
+            )
+        }
+        addView(
+            cardContent,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+    }
+
+    /** 整张卡片：主题底色/圆角/描边；点击卡片本身不关闭浮层。 */
+    override val root: View = cardScroll
+
+    /** 卡片最大高度（px）：取固定上限与屏幕高度比例的较小值，并保底最小可用高度。 */
+    private fun maxCardHeightPx(): Int {
+        val adaptive = (ctx.resources.displayMetrics.heightPixels * CARD_MAX_HEIGHT_SCREEN_RATIO).toInt()
+        return minOf(ctx.dp(CARD_MAX_HEIGHT_DP), maxOf(ctx.dp(CARD_MIN_MAX_HEIGHT_DP), adaptive))
     }
 
     /** 上次渲染的 groups 引用与选中组，避免每次输入都重建 chip 行。 */
@@ -382,13 +441,19 @@ class PhraseAddOverlayUi(
 
         renderGroups(groups, selectedGroupId)
 
+        val showUnlock = error == PhraseAddError.GroupLocked
         if (error != null) {
+            errorRow.visibility = View.VISIBLE
             errorView.visibility = View.VISIBLE
             errorView.text = errorText(error)
         } else {
+            errorRow.visibility = View.GONE
             errorView.visibility = View.GONE
             errorView.text = ""
         }
+        unlockButton.visibility = if (showUnlock) View.VISIBLE else View.GONE
+        unlockButton.isEnabled = !saving
+        unlockButton.alpha = if (saving) DISABLED_ALPHA else 1f
 
         cancelButton.isEnabled = !saving
         cancelButton.alpha = if (saving) DISABLED_ALPHA else 1f
@@ -408,8 +473,11 @@ class PhraseAddOverlayUi(
         titleField.text = ""
         contentField.text = ""
         contentScroll.scrollTo(0, 0)
+        cardScroll.scrollTo(0, 0)
         errorView.text = ""
         errorView.visibility = View.GONE
+        errorRow.visibility = View.GONE
+        unlockButton.visibility = View.GONE
         groupChips.removeAllViews()
         renderedGroups = null
         renderedSelectedGroupId = null
@@ -462,6 +530,7 @@ class PhraseAddOverlayUi(
     private fun errorText(error: PhraseAddError): String = when (error) {
         is PhraseAddError.Validation -> ctx.getString(PhraseErrorMessages.stringRes(error.error))
         PhraseAddError.GroupLocked -> ctx.getString(R.string.phrase_add_unlock_required)
+        PhraseAddError.ComposingPending -> ctx.getString(R.string.phrase_add_composing_pending)
         PhraseAddError.GroupNotFound -> ctx.getString(R.string.phrase_error_group_not_found)
         PhraseAddError.SaveFailed -> ctx.getString(R.string.phrase_error_save)
     }
@@ -558,3 +627,21 @@ class PhraseAddOverlayUi(
 
 /** 保存中按钮的禁用透明度。 */
 private const val DISABLED_ALPHA = 0.5f
+
+/**
+ * 带最大高度上限的纵向 ScrollView：卡片内容超过上限时在卡片内部滚动，而不是把 IME 窗口推出屏幕。
+ *
+ * @param context 上下文。
+ * @param maxHeightPx 最大高度（px）。
+ */
+private class MaxHeightScrollView(
+    context: Context,
+    private val maxHeightPx: Int,
+) : ScrollView(context) {
+
+    /** 测量时把高度约束为至多 [maxHeightPx]。 */
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val capped = View.MeasureSpec.makeMeasureSpec(maxHeightPx, View.MeasureSpec.AT_MOST)
+        super.onMeasure(widthMeasureSpec, capped)
+    }
+}

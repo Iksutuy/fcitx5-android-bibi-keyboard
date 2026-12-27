@@ -15,21 +15,23 @@
 
 ### 卡片 UI 与主题
 
-- `PhraseAddOverlayUi`：卡片标题（`phrase_add`）、标题/内容只读 `TextView`（主题化圆角描边，聚焦字段强调色 2dp 描边 + 末尾主题色光标；点击切换焦点，不依赖系统 EditText/IME）、分组横向 chip 行（`phrase_edit_group_label`）、错误文案行、取消/保存按钮（保存中显示 `phrase_add_saving` 并禁用按钮）。
-- 所有颜色/圆角/描边来自当前键盘 `Theme` 经 `PhraseDialogStyle.palette(theme, keyRadiusDp, keyBorder)` 映射（卡片 `cardBackground`、字段 `fieldBackground`、强调 `accentBackground`、错误 `errorText` 等），不硬编码色值；`InputView` 在主题变化重建时随之重建。
-- 点击卡片外部不会关闭浮层或丢失草稿；取消按钮/系统返回（键盘隐藏/失焦）才会关闭且不保存。卡片本身可点击消费触摸，不穿透到宿主应用。
-- 分组 chip 点击只切换保存目标分组，保留草稿；目标加密组未解锁时保存被拒绝并提示 `phrase_add_unlock_required`，不清空草稿；保存成功后立即重新挂载 `PhraseWindow` 刷新目标分组条目，取消同理立即返回当前分组（不依赖下次打开面板）。
+- `PhraseAddOverlayUi`：卡片标题（`phrase_add`）、标题/内容只读 `TextView`（主题化圆角描边，聚焦字段强调色 2dp 描边 + 末尾主题色光标；点击切换焦点，不依赖系统 EditText/IME）、分组横向 chip 行（`phrase_edit_group_label`）、错误文案行 + 锁定加密组的“去解锁”按钮（`phrase_add_go_unlock`）、取消/保存按钮（保存中显示 `phrase_add_saving` 并禁用按钮）。卡片根容器为带最大高度上限（固定 260dp 与屏幕高度 35% 取小、保底 120dp）的 `MaxHeightScrollView`，小屏/横屏时卡片内部纵向滚动，避免卡片+键盘超出屏幕。
+- 所有颜色/圆角/描边来自当前键盘 `Theme` 经 `PhraseDialogStyle.palette(theme, keyRadiusDp, keyBorder)` 映射（卡片 `cardBackground`、字段 `fieldBackground`、强调 `accentBackground`、错误 `errorText` 等），不硬编码色值；`InputView` 在主题变化重建时随之重建（重建路径会关闭浮层并清空草稿）。
+- 点击卡片外部不会关闭浮层或丢失草稿；取消按钮、物理 Back/Escape（显式取消并返回常用语面板）、键盘隐藏/失焦/锁定（生命周期退出不重新挂载）会关闭且不保存。卡片本身可点击消费触摸，不穿透到宿主应用。
+- 分组 chip 点击只切换保存目标分组，保留草稿；切到未解锁加密组或保存时为锁定加密组时展示 `phrase_add_unlock_required`，错误行提供“去解锁”：关闭浮层（清空草稿）并重新挂载 `PhraseWindow`，通过 `PhraseUiController` 一次性请求自动进入该组既有面板内联解锁；解锁成功后提示 `phrase_add_unlock_done`（重新点击 + 新增），已解锁时直接提示。保存成功后立即重新挂载 `PhraseWindow` 刷新目标分组条目，取消同理立即返回当前分组（不依赖下次打开面板）。
 
 ### 文本输入（中文/任意文本，不退化为 ASCII）
 
 - 新增纯 JVM `PhraseAddDraftModel`/`PhraseAddOverlayController`：标题单行（丢弃 CR/LF、最多 120 码点）、内容多行（最多 8192 码点）、退格按 Unicode 码点删除（emoji 代理对不拆开）、Return 标题→内容/内容换行、字段切换、清空；校验复用 `PhraseEditPolicy.validateDraft` 与数据层规则。
-- 新增 `PhraseAddOverlayInput` 进程内接收器桥（单一所有者、短锁保护；`beginClosing` 关闭期仍消费但丢弃）：`InputView` 打开浮层时注册、关闭/取消/锁定/窗口切换/键盘隐藏/InputView 生命周期清理时注销并清空草稿/视图。
+- 新增 `PhraseAddOverlayInput` 进程内接收器桥（单一所有者、短锁保护；`beginClosing` 关闭期仍消费但丢弃）：`InputView` 打开浮层时注册；保存/取消/Back/键盘隐藏/失焦/切窗/锁定/`onStartInput`/InputView 生命周期清理全部走统一关闭流程（置 closing → 清草稿/卡片/锁监听 → `postFcitxJob { reset() }` → reset 完成（500ms 超时）+ 100ms 宽限期 → 注销桥 → 清服务组合态 → 重新挂载面板仅保存/取消/Back 路径）。reset 完成前桥保持 active closing，事件继续被吞掉，避免未提交拼音 preedit 在退出后被 emoji/候选提交到宿主。
 - `FcitxInputMethodService.handleFcitxEvent` 最前面调用 `handlePhraseAddOverlayEvent`：
   - `CommitStringEvent`（含 Fcitx 拼音候选选中的 committed text）→ `consumeCommitText` 追加到当前字段；
   - `KeyEvent`：Backspace 删末尾码点、Return 换行/切字段；虚拟键盘 unicode 字符与物理键盘缓存事件的普通可打印字符追加到草稿；组合态内的退格/候选由 Fcitx 自己处理（不会进入此事件分支）；
   - `ClientPreeditEvent` / `DeleteSurroundingEvent` 直接消费，不写宿主 `InputConnection`；
   - `commitText(...)` 入口另有浮层守卫：`CommitAction` 等直提交文本只进草稿，绝不 `commitText` 给宿主。
-- 物理键盘在 `onKeyDown/onKeyUp` 继续转发给 Fcitx 引擎（`forwardKeyEvent`），但 `forwardKeyEvent` 未消费时叠加 `PhraseAddOverlayInput.isActive()` 兜底返回 true，绝不走宿主 `super` 路径；拦截函数内无 `currentInputConnection`/`sendKeyEvent`/`deleteSurroundingText`/`sendDownUpKeyEvents`。
+- 物理键盘在 `onKeyDown/onKeyUp` 浮层激活分支转发给 Fcitx 引擎（`forwardKeyEvent`）并始终返回 true，绝不走 `super`/宿主路径；Back/Escape 按下即显式取消浮层、抬起继续消费；浮层激活期间跳过 `evaluateOnKeyDown`、`onViewClicked`、`onUpdateEditorToolType` 的物理模式切换并在打开/`onStartInputView` 时强制虚拟键盘模式，避免 InputView/卡片被隐藏。拦截函数内无 `currentInputConnection`/`sendKeyEvent`/`deleteSurroundingText`/`sendDownUpKeyEvents`。
+- 服务层对所有宿主 InputConnection 变更入口统一守卫（浮层激活/关闭期间消费或拒绝）：`handleDeleteSurrounding`、`handleBackspaceKey`、`handleReturnKey`、`handleArrowKey`、`commitText`（转草稿）、`commitPhrase` 两重载、`sendDownKeyEvent/sendUpKeyEvent`、`sendCombinationKeyEvents`（工具栏撤销/重做）、`deleteSelection`/`applySelectionOffset`/`cancelSelection`（退格滑动选区）、`finishComposing`、`handleCursorUpdate`、`updateComposingText`、`onFinishInputView` 的 `finishComposingText`，以及新增 `sendBackspaceKeyEvent`/`performHostContextMenuAction`（文本编辑窗口剪切/复制/粘贴/全选/退格不再直连当前连接）；语音 partial/最终结果与 `TextEditingWindow` 的直接宿主调用同步加守卫/改用服务入口。
+- 保存前通过 `hasPendingPhraseAddOverlayComposition()` 检测引擎 `inputPanelCached.preedit`/`clientPreeditCached` 非空时拒绝保存并提示 `phrase_add_composing_pending`，避免未提交 preedit 丢失。
 - 组合预编辑/候选 UI 仍由 `InputView`/`CandidatesView` 各自消费事件流渲染；宿主从未收到 composing text，关闭时 `beginClosing` 吞掉 Fcitx `reset()` 可能补发的提交，随后 `unregister` 并复位服务内组合状态跟踪。
 - 草稿只存在内存 `StringBuilder` 与视图中，不写 Intent/SharedPreferences/日志/磁盘；关闭、保存、取消、锁定、IME detach、InputView 生命周期与锁屏/失焦/键盘隐藏均清空明文引用。
 
@@ -64,14 +66,26 @@
 - 新增/更新 JVM 测试：
   - `PhraseAddDraftModelTest`：标题单行/换行丢弃/120 码点截断、内容多行/中文/emoji/8192 码点上限、退格按码点删除（代理对整体删除）、Return 焦点切换与换行、字段切换、清空、复用 `PhraseEditPolicy` 校验；
   - `PhraseAddOverlayControllerTest`：打开分组选择/回退、关闭后拒绝输入并清空、编辑清错/切字段/切分组、保存前校验与加密组未解锁/已解锁计划、保存中状态与失败/成功恢复；
-  - `PhraseAddOverlayInputTest`：未激活不消费、注册后转发、所有者注销语义、关闭期消费但丢弃、释放/重新注册与测试清理；
-  - `PhraseAddOverlayWiringTest`：`PhraseWindow` 新增入口不启动 Activity/Intent、编辑已有条目仍走编辑页、旧 dialogMode 路径已移除、服务端拦截位于正常 commit/forward 之前且拦截函数不触碰宿主连接、`commitText` 入口守卫、`InputView` 在键盘上方挂载/切回键盘/仓库与 vault 保存/FLAG_SECURE/生命周期清理、浮层 UI 读取键盘主题与控件文案、新增双语文案存在性；
-  - `PhraseUiControllerTest`：新增浮层流程计数独立/嵌套/成对结束与测试清理；
+  - `PhraseAddOverlayInputTest`：未激活不消费、注册后转发、所有者注销语义、关闭期消费但丢弃且只在显式注销后停止消费、释放/重新注册与测试清理；
+  - `PhraseAddOverlayWiringTest`：`PhraseWindow` 新增入口不启动 Activity/Intent、编辑已有条目仍走编辑页、旧 dialogMode 路径已移除、服务端拦截位于正常 commit/forward 之前且拦截函数不触碰宿主连接、`commitText` 入口守卫；C1 宿主变更入口守卫清单（滑动选区/撤销重做/剪切粘贴/光标更新/文本编辑/语音）；C2 切窗/隐藏/失焦/锁屏/onStartInput/onUnbindInput 统一关闭顺序；Back/Escape 与物理键盘模式；保存 preedit 拒绝与“去解锁”内联解锁；`InputView` 在键盘上方挂载/切回键盘/仓库与 vault 保存/FLAG_SECURE/生命周期清理；浮层 UI 主题/控件/高度滚动/双语文案；
+  - `PhraseUiControllerTest`：新增浮层流程计数独立/嵌套/成对结束、新增浮层“去解锁”请求一次性消费/清除与测试清理；
   - 既有 `PhraseContentPreviewTest`、`PhraseEntryExpandWiringTest`、`PhraseInlineUnlockWiringTest`、`PhraseEntryUiTest` 等保持通过。
 - 文档：本验收说明；KDoc/双语字符串已随源码更新。
 - 未在本地运行 Gradle/编译（按约束禁止）；由云端 CI 编译/单元测试验证。
 
-## 五、安全残余与未验证事项
+## 五、PR #51 复审修复摘要（C1/C2/I3-I7 + Minor）
+
+- **C1 宿主隔离**：服务层补齐所有宿主 InputConnection 变更入口守卫（见上文文本输入节），并将 `TextEditingWindow` 的剪切/复制/粘贴/全选/退格改为服务入口 `performHostContextMenuAction`/`sendBackspaceKeyEvent`，语音 partial/最终结果加浮层守卫；静态测试逐入口断言守卫在宿主调用之前。
+- **C2 组合态退出**：所有生命周期退出统一走 `InputView.beginPhraseAddOverlayClose`（closing → 清草稿/卡片 → reset → 宽限期 → 注销 → 清组合态）；`FcitxInputMethodService` 不再在清理时直接 `releaseActive` 绕过 reset；`onFinishInputView` 的 `finishComposingText` 与 `onStartInput` 的 `resetComposingState` 在桥仍激活时延后到关闭流程。
+- **I3 Back/Escape**：浮层激活时物理 Back/Escape 按下即调用 `InputView.cancelPhraseAddOverlayByBackKey()` 显式取消（清草稿、返回常用语面板），抬起仍消费不泄漏。
+- **I4 物理键盘模式**：浮层激活期间 `onKeyDown` 不调用 `evaluateOnKeyDown`，`onViewClicked`/`onUpdateEditorToolType` 跳过模式切换，`onStartInputView` 强制虚拟键盘，`InputView` 打开时调用 `ensurePhraseAddOverlayVirtualKeyboard()` 恢复 InputView 可见性。
+- **I5 未提交 preedit**：保存前检测引擎 preedit 缓存非空即拒绝并提示 `phrase_add_composing_pending`；错误行/卡片高度变化刷新 IME insets。
+- **I6 锁定加密组**：浮层内切到锁定加密组立即标记 `GroupLocked` 并显示“去解锁”按钮；点击后关闭浮层并请求 `PhraseWindow` 自动进入既有内联解锁，解锁成功提示 `phrase_add_unlock_done`（草稿在离开浮层时清空，不跨解锁保留）。
+- **I7 测试**：`PhraseAddOverlayWiringTest` 扩展 C1/C2/I3-I7 静态与顺序断言，`PhraseAddOverlayInputTest`/`PhraseUiControllerTest` 扩展关闭期/去解锁请求纯 JVM 用例。
+- **Minor**：卡片最大高度 + 纵向滚动；IME insets 首次布局 post 刷新（`isAttachedToWindow && isInputViewShown` 保护）；KDoc/命名清理。动态主题切换仍按既有 InputView 重建路径关闭浮层并清空草稿，未做跨重建草稿保留。
+- 仍**未在本地运行 Gradle/编译/测试**（按约束禁止）；需云端 CI 重跑并复审。
+
+## 六、安全残余与未验证事项
 
 - **加密内容折叠态最多展示前 2 个 Unicode 码点**（若内容本身 ≤2 码点则全遮罩）；这是为了在列表中区分条目而保留的最小前缀，仍可能泄露极短前缀信息；敏感内容请避免放在开头。加密折叠态在面板、管理页、搜索页均设置“加密内容已隐藏 / Encrypted content hidden”无障碍说明。长按展开加密条目的完整内容属于用户主动动作，展开期间明文驻留内存与视图，面板展开期间 IME 窗口开启 `FLAG_SECURE`，收起/切换分组/锁定/清空/面板 detach 会清空；但进程内存残余、系统截屏/录屏（仅 IME 窗口 `FLAG_SECURE`，宿主应用窗口与其他路径仍受平台限制）仍属平台限制。
 - **加密标题未遮罩（I4 已接受残余）**：折叠态与展开态均完整显示条目标题；若用户把秘密写在标题中可能直接可见，**不声称标题已保护**。现有数据模型标题/内容分离，建议敏感信息放在内容中；后续如需可再评估标题折叠遮罩方案。
