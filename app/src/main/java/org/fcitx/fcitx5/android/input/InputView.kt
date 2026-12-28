@@ -51,6 +51,13 @@ import org.fcitx.fcitx5.android.input.keyboard.CommonKeyActionListener
 import org.fcitx.fcitx5.android.input.keyboard.KeyboardHeightPercentBase.DisplayMetrics
 import org.fcitx.fcitx5.android.input.keyboard.KeyboardHeightPercentBase.RealSize
 import org.fcitx.fcitx5.android.input.keyboard.KeyboardWindow
+import org.fcitx.fcitx5.android.input.handwriting.HandwritingPrivacyPolicy
+import org.fcitx.fcitx5.android.input.handwriting.HandwritingRouteEvent
+import org.fcitx.fcitx5.android.input.handwriting.HandwritingRouteRequest
+import org.fcitx.fcitx5.android.input.handwriting.HandwritingWindow
+import org.fcitx.fcitx5.android.input.handwriting.HandwritingWindowKind
+import org.fcitx.fcitx5.android.input.handwriting.HandwritingWindowRoute
+import org.fcitx.fcitx5.android.input.handwriting.HandwritingWindowRouter
 import org.fcitx.fcitx5.android.input.phrase.PhraseAddError
 import org.fcitx.fcitx5.android.input.phrase.PhraseAddField
 import org.fcitx.fcitx5.android.input.phrase.PhraseAddOverlayController
@@ -132,6 +139,15 @@ class InputView(
     private val kawaiiBar = KawaiiBarComponent()
     private val horizontalCandidate = HorizontalCandidateComponent()
     private val keyboardWindow = KeyboardWindow()
+
+    /** 手写窗口纯逻辑路由（enabled/敏感/当前窗口/会话 token/物理键盘/浮层）。 */
+    private val handwritingRouter = HandwritingWindowRouter()
+
+    /** 手写偏好（持久化开关/仅 Wi-Fi/语言；不保存笔迹）。 */
+    private val handwritingPrefs = AppPrefs.getInstance().handwriting
+
+    /** 当前挂载或最近一次挂载的手写窗口；detach/清理后置空。 */
+    private var activeHandwritingWindow: HandwritingWindow? = null
     private val symbolPicker = symbolPicker()
     private val emojiPicker = emojiPicker()
     private val emoticonPicker = emoticonPicker()
@@ -448,10 +464,209 @@ class InputView(
         // spike 通过后不能只改常量：需真机验收 + flag=true 下旧窗口 onDetached 受保护、新窗口
         // onAttached 成功消费 restore 的测试/验收。
         if (service.phraseSessionController.shouldRestorePhraseWindow()) {
+            releaseHandwritingForLifecycle()
             windowManager.attachWindow(PhraseWindow())
             return
         }
-        if (focusChangeResetKeyboard || !restarting) {
+        routeHandwriting(
+            event = HandwritingRouteEvent.StartInput,
+            info = info,
+            capFlags = capFlags,
+            physicalKeyboard = false,
+            restarting = restarting,
+            forceAttachKeyboard = false,
+        )
+    }
+
+    /**
+     * 更多菜单切换手写开关后重新路由（由服务 `rerouteHandwritingWindow` 调用；不启动 Activity）。
+     *
+     * @param info 当前新鲜 EditorInfo；null 时路由 fail-closed 回键盘。
+     * @param capFlags 新鲜 CapabilityFlags。
+     * @param physicalKeyboard 当前是否物理键盘模式。
+     */
+    internal fun applyHandwritingRouteForToggle(
+        info: EditorInfo?,
+        capFlags: CapabilityFlags,
+        physicalKeyboard: Boolean,
+    ) {
+        routeHandwriting(
+            event = HandwritingRouteEvent.Toggle,
+            info = info,
+            capFlags = capFlags,
+            physicalKeyboard = physicalKeyboard,
+            restarting = false,
+            forceAttachKeyboard = true,
+        )
+    }
+
+    /**
+     * IME 窗口隐藏：释放当前手写窗口会话（保留窗口实例供 onWindowShown 重建）；幂等。
+     */
+    internal fun onHandwritingWindowHidden() {
+        val current = activeHandwritingWindow ?: return
+        if (!windowManager.isAttached(current)) return
+        current.onWindowHidden()
+    }
+
+    /**
+     * IME 窗口重新显示：若当前仍是手写窗口，则按最新 EditorInfo/token 重新路由并重建会话；
+     * 已不满足条件时强制键盘。幂等。
+     */
+    internal fun onHandwritingWindowShown() {
+        val current = activeHandwritingWindow ?: return
+        if (!windowManager.isAttached(current)) return
+        val info = service.currentInputEditorInfo
+        val flags = info?.let { CapabilityFlags.fromEditorInfo(it) }
+            ?: CapabilityFlags.DefaultFlags
+        routeHandwriting(
+            event = HandwritingRouteEvent.StartInput,
+            info = info,
+            capFlags = flags,
+            physicalKeyboard = !service.isVirtualKeyboardMode(),
+            restarting = true,
+            forceAttachKeyboard = false,
+        )
+    }
+
+    /** 物理键盘模式/输入视图被隐藏：释放手写会话并切回键盘，避免恢复时显示空画布。 */
+    internal fun onHandwritingInputSuppressed() {
+        val current = activeHandwritingWindow ?: return
+        if (!windowManager.isAttached(current)) {
+            activeHandwritingWindow = null
+            current.releaseForLifecycle()
+            return
+        }
+        current.releaseForLifecycle()
+        activeHandwritingWindow = null
+        windowManager.attachWindow(KeyboardWindow)
+    }
+
+    /** 当前是否正在显示手写窗口。 */
+    internal fun isHandwritingWindowActive(): Boolean {
+        val current = activeHandwritingWindow ?: return false
+        return windowManager.isAttached(current)
+    }
+
+    /** 返回键盘主路径（临时切回，不修改 enabled 偏好）：释放手写窗口并挂载键盘。 */
+    internal fun backToKeyboardFromHandwriting() {
+        val current = activeHandwritingWindow ?: return
+        if (!windowManager.isAttached(current)) {
+            activeHandwritingWindow = null
+            current.releaseForLifecycle()
+            return
+        }
+        current.releaseForLifecycle()
+        activeHandwritingWindow = null
+        windowManager.attachWindow(KeyboardWindow)
+    }
+
+    /** 输入会话结束：释放手写会话；若手写窗口仍挂载则切回键盘（保证下次显示不会停在空窗口）。 */
+    internal fun onHandwritingFinishInput() {
+        val current = activeHandwritingWindow
+        activeHandwritingWindow = null
+        if (current == null) return
+        val attached = windowManager.isAttached(current)
+        current.releaseForLifecycle()
+        if (attached) {
+            windowManager.attachWindow(KeyboardWindow)
+        }
+    }
+
+    /** 生命周期释放（InputView 卸载/替换/服务销毁）：释放当前手写窗口会话与引用。 */
+    internal fun releaseHandwritingForLifecycle() {
+        val current = activeHandwritingWindow
+        activeHandwritingWindow = null
+        current?.releaseForLifecycle()
+    }
+
+    /**
+     * 手写窗口路由核心：调用纯 JVM Router 并执行窗口切换。
+     *
+     * 关键守卫：
+     * - `currentInputEditorInfo == null`/无会话 token/敏感/物理键盘/常用语浮层 → ShowKeyboard；
+     * - 同会话手写窗口复用，否则新建窗口；
+     * - 离开手写窗口时先释放其协程/后端，再挂载键盘（onDetached 幂等）。
+     */
+    private fun routeHandwriting(
+        event: HandwritingRouteEvent,
+        info: EditorInfo?,
+        capFlags: CapabilityFlags,
+        physicalKeyboard: Boolean,
+        restarting: Boolean,
+        forceAttachKeyboard: Boolean,
+    ) {
+        val current = activeHandwritingWindow
+        val attached = current != null && windowManager.isAttached(current)
+        val currentWindow = when {
+            attached -> HandwritingWindowKind.Handwriting
+            windowManager.isAttached(keyboardWindow) -> HandwritingWindowKind.Keyboard
+            else -> HandwritingWindowKind.Other
+        }
+        val request = HandwritingRouteRequest(
+            enabled = handwritingPrefs.enabled.getValue(),
+            editorInfoKnown = info != null && service.currentInputEditorInfo != null,
+            sensitive = HandwritingPrivacyPolicy.isSensitive(info, capFlags),
+            inputSessionToken = service.currentInputSessionToken(),
+            currentWindow = currentWindow,
+            activeHandwritingSessionToken = current?.sessionToken,
+            physicalKeyboard = physicalKeyboard,
+            phraseOverlayActive = PhraseAddOverlayInput.isActive(),
+        )
+        when (val route = handwritingRouter.route(event, request)) {
+            is HandwritingWindowRoute.ShowHandwriting -> {
+                val editorKey = HandwritingPrivacyPolicy.editorKeyOf(info)
+                val token = request.inputSessionToken
+                if (info == null || editorKey == null || token == null) {
+                    showKeyboardWindow(
+                        fromHandwriting = attached,
+                        force = forceAttachKeyboard || event != HandwritingRouteEvent.StartInput ||
+                            focusChangeResetKeyboard || !restarting,
+                    )
+                    return
+                }
+                if (!route.replace && attached && current != null) {
+                    current.onWindowShown()
+                } else {
+                    current?.releaseForLifecycle()
+                    val window = HandwritingWindow(
+                        inputKey = editorKey,
+                        capabilityFlags = capFlags,
+                        sessionToken = token,
+                        backToKeyboard = { backToKeyboardFromHandwriting() },
+                        closeHandwriting = { service.setHandwritingEnabled(false) },
+                        wifiOnly = { handwritingPrefs.wifiOnly.getValue() },
+                    )
+                    activeHandwritingWindow = window
+                    windowManager.attachWindow(window)
+                }
+            }
+            HandwritingWindowRoute.ShowKeyboard -> {
+                showKeyboardWindow(
+                    fromHandwriting = attached,
+                    force = forceAttachKeyboard || event != HandwritingRouteEvent.StartInput ||
+                        focusChangeResetKeyboard || !restarting,
+                )
+            }
+            HandwritingWindowRoute.Clear -> {
+                if (attached) current?.releaseForLifecycle()
+                activeHandwritingWindow = null
+            }
+        }
+    }
+
+    /**
+     * 切回键盘窗口：若来自手写窗口则无条件释放并挂载键盘；否则按原有 `restarting` 语义决定是否
+     * 重新挂载键盘（避免重启时无谓重建）。
+     */
+    private fun showKeyboardWindow(fromHandwriting: Boolean, force: Boolean) {
+        if (fromHandwriting) {
+            activeHandwritingWindow?.releaseForLifecycle()
+            activeHandwritingWindow = null
+            windowManager.attachWindow(KeyboardWindow)
+            return
+        }
+        if (force) {
             windowManager.attachWindow(KeyboardWindow)
         }
     }
@@ -855,6 +1070,7 @@ class InputView(
         // 内联解锁状态与 IME 窗口 FLAG_SECURE；传入 this 仅在它仍是当前 inputView 时生效，
         // 避免迟到的旧视图清理误伤新视图刚注册的状态。
         service.cleanupPhraseInlineUnlockForViewLifecycle(this)
+        service.cleanupHandwritingForViewLifecycle(this)
         advancedPrefs.unregisterOnChangeListener(onKeyboardSizeChangeListener)
         keyboardPrefs.unregisterOnChangeListener(onKeyboardSizeChangeListener)
         // clear DynamicScope, implies that InputView should not be attached again after detached.

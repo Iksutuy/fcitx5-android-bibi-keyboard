@@ -5,6 +5,7 @@
 package org.fcitx.fcitx5.android.input.status
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.ShapeDrawable
 import android.graphics.drawable.shapes.OvalShape
@@ -14,6 +15,7 @@ import android.util.TypedValue
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
+import android.widget.Switch
 import org.fcitx.fcitx5.android.data.theme.Theme
 import org.fcitx.fcitx5.android.input.AutoScaleTextView
 import org.fcitx.fcitx5.android.input.keyboard.CustomGestureView
@@ -67,6 +69,15 @@ class StatusAreaEntryUi(override val ctx: Context, private val theme: Theme) : U
         setTextColor(theme.keyTextColor)
     }
 
+    /** 可切换条目的真实 Switch；非切换条目隐藏，不拦截根点击（由根视图统一处理开关）。 */
+    val toggleSwitch = Switch(ctx).apply {
+        isClickable = false
+        isFocusable = false
+        visibility = View.GONE
+        scaleX = TOGGLE_SCALE
+        scaleY = TOGGLE_SCALE
+    }
+
     override val root = object : CustomGestureView(ctx) {
         val content = constraintLayout {
             add(bkg, lParams(dp(48), dp(48)) {
@@ -78,6 +89,9 @@ class StatusAreaEntryUi(override val ctx: Context, private val theme: Theme) : U
                 centerOn(bkg)
             })
             add(textIcon, lParams(wrapContent, wrapContent) {
+                centerOn(bkg)
+            })
+            add(toggleSwitch, lParams(wrapContent, wrapContent) {
                 centerOn(bkg)
             })
             add(label, lParams(wrapContent, wrapContent) {
@@ -95,21 +109,40 @@ class StatusAreaEntryUi(override val ctx: Context, private val theme: Theme) : U
     fun setEntry(entry: StatusAreaEntry) {
         val contentColor =
             if (entry.active) theme.genericActiveForegroundColor else theme.keyTextColor
-        if (entry.icon != 0) {
-            icon.visibility = View.VISIBLE
-            textIcon.visibility = View.GONE
-            icon.imageDrawable = ctx.drawable(entry.icon)!!.apply {
-                setTint(contentColor)
-            }
-        } else {
+        val toggleable = entry is StatusAreaEntry.Android && entry.toggleable
+        if (toggleable) {
             icon.visibility = View.GONE
-            textIcon.visibility = View.VISIBLE
-            textIcon.text = getFirstCharacter(entry.label)
-            textIcon.setTextColor(contentColor)
+            textIcon.visibility = View.GONE
+            toggleSwitch.visibility = View.VISIBLE
+            toggleSwitch.isChecked = entry.active
+            toggleSwitch.thumbTintList = ColorStateList.valueOf(contentColor)
+            toggleSwitch.trackTintList = ColorStateList.valueOf(
+                if (entry.active) theme.genericActiveBackgroundColor else theme.dividerColor,
+            )
+            toggleSwitch.contentDescription = entry.label
+        } else {
+            toggleSwitch.visibility = View.GONE
+            if (entry.icon != 0) {
+                icon.visibility = View.VISIBLE
+                textIcon.visibility = View.GONE
+                icon.imageDrawable = ctx.drawable(entry.icon)!!.apply {
+                    setTint(contentColor)
+                }
+            } else {
+                icon.visibility = View.GONE
+                textIcon.visibility = View.VISIBLE
+                textIcon.text = getFirstCharacter(entry.label)
+                textIcon.setTextColor(contentColor)
+            }
         }
         bkgDrawable.paint.color =
             if (entry.active) theme.genericActiveBackgroundColor else theme.keyBackgroundColor
         label.text = entry.label
+    }
+
+    companion object {
+        /** 真实 Switch 与格子尺寸适配的缩放比例。 */
+        private const val TOGGLE_SCALE = 0.85f
     }
 
     private fun getFirstCharacter(s: String): String {

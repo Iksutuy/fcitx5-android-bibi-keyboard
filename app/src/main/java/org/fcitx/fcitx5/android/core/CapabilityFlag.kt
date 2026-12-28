@@ -94,6 +94,28 @@ value class CapabilityFlags constructor(val flags: ULong) {
             CapabilityFlag.CommitStringWithCursor
         )
 
+        /**
+         * 输入类型是否属于明确密码字段的唯一判定来源。
+         *
+         * 覆盖文本密码、Web 密码、可见密码与数字 PIN（`TYPE_NUMBER_VARIATION_PASSWORD`）。
+         * `CapabilityFlags.fromEditorInfo` 与 `PhraseEditorKey.isPasswordField` 共用本函数，
+         * 避免两处分类漂移；纯常量运算，可在 JVM 单测直接验证。
+         *
+         * @param inputType `EditorInfo.inputType` 原始值。
+         * @return 明确密码变体返回 true。
+         */
+        fun isPasswordInputType(inputType: Int): Boolean = when (inputType and InputType.TYPE_MASK_CLASS) {
+            InputType.TYPE_CLASS_TEXT -> {
+                val variation = inputType and InputType.TYPE_MASK_VARIATION
+                variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+                    variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD ||
+                    variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            }
+            InputType.TYPE_CLASS_NUMBER ->
+                (inputType and InputType.TYPE_MASK_VARIATION) == InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            else -> false
+        }
+
         fun fromEditorInfo(info: EditorInfo): CapabilityFlags {
             var flags = DefaultFlags.flags
             info.imeOptions.let {
@@ -158,6 +180,11 @@ value class CapabilityFlags constructor(val flags: ULong) {
                     InputType.TYPE_CLASS_NUMBER -> {
                         flags += CapabilityFlag.NoSpellCheck
                         flags += CapabilityFlag.Number
+                        if ((it and InputType.TYPE_MASK_VARIATION) ==
+                            InputType.TYPE_NUMBER_VARIATION_PASSWORD
+                        ) {
+                            flags += CapabilityFlag.Password
+                        }
                     }
                     InputType.TYPE_CLASS_PHONE -> {
                         flags += CapabilityFlag.NoSpellCheck
