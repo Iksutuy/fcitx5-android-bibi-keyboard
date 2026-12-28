@@ -667,4 +667,27 @@
     <string name="monica_error_scope_not_granted">Monica 未授予所需权限。</string>
     <string name="monica_error_unsupported_entry_type">当前 Monica 版本不支持通过密码桥读取密码条目。</string>
     <string name="monica_error_unknown">Monica 密码桥请求失败。</string>
+    <string name="handwriting">手写输入</string>
+    <string name="handwriting_close">关闭手写</string>
+    <string name="handwriting_recognize">识别</string>
+    <string name="handwriting_canvas_description">手写区域</string>
+    <string name="handwriting_candidate_bar_description">手写候选</string>
+    <string name="handwriting_hint">在此书写</string>
+    <string name="handwriting_recognizing">识别中…</string>
+    <string name="handwriting_recognition_failed">识别失败，请重试</string>
+    <string name="handwriting_candidate_commit_failed">无法插入文字，请重新书写或返回键盘</string>
+    <string name="handwriting_model_not_downloaded">手写模型尚未下载</string>
+    <string name="handwriting_model_downloading">正在下载手写模型…</string>
+    <string name="handwriting_model_download">下载模型</string>
+    <string name="handwriting_model_download_wifi_only">仅 Wi-Fi 下载</string>
+    <string name="handwriting_model_failed">手写模型下载失败</string>
+    <string name="handwriting_model_retry">重试</string>
+    <string name="handwriting_model_cancel">取消下载</string>
+    <string name="handwriting_unsupported_or_plugin">手写输入不可用：请确认已安装并启用手写插件，且设备支持 Google Play 服务。</string>
+    <string name="handwriting_gms_unavailable">需要 Google Play 服务。请安装或启用后再使用手写输入。</string>
+    <string name="handwriting_model_unsupported">此设备不支持手写输入</string>
+    <string name="handwriting_plugin_or_gms_unavailable">请安装或启用手写插件（需要 Google Play 服务）</string>
+    <string name="handwriting_sensitive_unavailable">密码或敏感输入框不可使用手写</string>
+    <string name="handwriting_language">手写语言</string>
+    <string name="handwriting_language_chinese_simplified">中文（简体）</string>
 </resources>

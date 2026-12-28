@@ -22,6 +22,7 @@ import org.fcitx.fcitx5.android.input.keyboard.KeyboardHeightPercentBase
 import org.fcitx.fcitx5.android.input.keyboard.LangSwitchBehavior
 import org.fcitx.fcitx5.android.input.keyboard.SpaceLongPressBehavior
 import org.fcitx.fcitx5.android.input.keyboard.SwipeSymbolDirection
+import org.fcitx.fcitx5.android.input.handwriting.HandwritingLanguage
 import org.fcitx.fcitx5.android.input.keyboard.VoiceInputEngine
 import org.fcitx.fcitx5.android.input.picker.PickerWindow
 import org.fcitx.fcitx5.android.input.popup.EmojiModifier
@@ -435,6 +436,29 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
         )
     }
 
+    /**
+     * 手写输入配置：仅保存模式开关、仅 Wi-Fi 下载与识别语言；绝不保存笔迹、候选或模型内容。
+     * 默认关闭（enabled=false）、仅 Wi-Fi 下载（wifiOnly=true）、中文简体。
+     */
+    inner class Handwriting : ManagedPreferenceCategory(R.string.handwriting, sharedPreferences) {
+        /** 手写模式持久化开关（默认关闭）。 */
+        val enabled = switch(R.string.handwriting, "handwriting_enabled", false)
+
+        /** 模型下载是否仅走 Wi-Fi（默认开启）。 */
+        val wifiOnly = switch(
+            R.string.handwriting_model_download_wifi_only,
+            "handwriting_wifi_only",
+            true,
+        )
+
+        /** 识别语言（首期仅中文简体）。 */
+        val language = enumList(
+            R.string.handwriting_language,
+            "handwriting_language",
+            HandwritingLanguage.ChineseSimplified,
+        )
+    }
+
     private val providers = mutableListOf<ManagedPreferenceProvider>()
 
     fun <T : ManagedPreferenceProvider> registerProvider(
@@ -455,6 +479,7 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
     val clipboard = Clipboard().register()
     val symbols = Symbols().register()
     val phrase = Phrase().register()
+    val handwriting = Handwriting().register()
     val advanced = Advanced().register()
 
     @Keep
@@ -484,7 +509,8 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
                 keyboard,
                 candidates,
                 clipboard,
-                phrase
+                phrase,
+                handwriting
             ).forEach { category ->
                 category.managedPreferences.forEach {
                     it.value.putValueTo(this@edit)

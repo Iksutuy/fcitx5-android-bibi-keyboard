@@ -667,4 +667,27 @@
     <string name="monica_error_scope_not_granted">Monica did not grant the required permission.</string>
     <string name="monica_error_unsupported_entry_type">This Monica build does not support password entries through the bridge.</string>
     <string name="monica_error_unknown">Monica bridge request failed.</string>
+    <string name="handwriting">Handwriting</string>
+    <string name="handwriting_close">Turn off handwriting</string>
+    <string name="handwriting_recognize">Recognize</string>
+    <string name="handwriting_canvas_description">Handwriting area</string>
+    <string name="handwriting_candidate_bar_description">Handwriting candidates</string>
+    <string name="handwriting_hint">Write here</string>
+    <string name="handwriting_recognizing">Recognizing…</string>
+    <string name="handwriting_recognition_failed">Recognition failed. Please try again.</string>
+    <string name="handwriting_candidate_commit_failed">Couldn\'t insert text. Write again or return to keyboard.</string>
+    <string name="handwriting_model_not_downloaded">Handwriting model not downloaded</string>
+    <string name="handwriting_model_downloading">Downloading handwriting model…</string>
+    <string name="handwriting_model_download">Download model</string>
+    <string name="handwriting_model_download_wifi_only">Download on Wi-Fi only</string>
+    <string name="handwriting_model_failed">Handwriting model download failed</string>
+    <string name="handwriting_model_retry">Retry</string>
+    <string name="handwriting_model_cancel">Cancel download</string>
+    <string name="handwriting_unsupported_or_plugin">Handwriting is unavailable. Check that the handwriting plugin is installed and enabled, and that Google Play Services supports this device.</string>
+    <string name="handwriting_gms_unavailable">Google Play Services is required. Install or enable it to use handwriting.</string>
+    <string name="handwriting_model_unsupported">Handwriting is not supported on this device</string>
+    <string name="handwriting_plugin_or_gms_unavailable">Install or enable the handwriting plugin. Google Play Services is required.</string>
+    <string name="handwriting_sensitive_unavailable">Handwriting is unavailable for password or sensitive fields</string>
+    <string name="handwriting_language">Handwriting language</string>
+    <string name="handwriting_language_chinese_simplified">Chinese (Simplified)</string>
 </resources>

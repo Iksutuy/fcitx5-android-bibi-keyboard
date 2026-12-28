@@ -6,6 +6,7 @@ package org.fcitx.fcitx5.android.input.phrase
 
 import android.text.InputType
 import android.view.inputmethod.EditorInfo
+import org.fcitx.fcitx5.android.core.CapabilityFlags
 import java.security.MessageDigest
 
 /**
@@ -67,14 +68,7 @@ data class PhraseEditorKey(
      * 仍会被 [isWebField] 排除出强目标。`IME_FLAG_NO_PERSONALIZED_LEARNING` 不在此列。
      */
     val isPasswordField: Boolean
-        get() = when (inputClass) {
-            InputType.TYPE_CLASS_TEXT -> variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
-                variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD ||
-                variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-
-            InputType.TYPE_CLASS_NUMBER -> variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
-            else -> false
-        }
+        get() = CapabilityFlags.isPasswordInputType(inputType)
 
     /** 是否被应用通过 `IME_FLAG_NO_PERSONALIZED_LEARNING` 标记为敏感输入。 */
     val isSensitiveFlag: Boolean

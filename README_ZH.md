@@ -13,6 +13,7 @@
 - **Monica 密码桥**：通过 AIDL 将 Monica 密码库接入常用语面板，需配合 Monica fork 使用，不改变官方 Monica。
 - **语音输入兼容**：针对 Android / MIUI 的后台麦克风限制与 SpeechRecognizer/AIDL 生命周期竞态提供回退和加固，改善 BiBi Keyboard 语音输入稳定性。
 - **拼音与上游同步**：包含离线拼音错音纠错、区域模糊音预设、可选学习等增强，并持续同步官方 Fcitx5 for Android 上游。
+- **手写输入（可选插件）**：可在键盘内直接书写单个或多个汉字并选择候选。手写界面内置于主应用；ML Kit 识别与模型下载由独立的手写插件 APK 提供，主应用不新增 ML Kit 依赖或网络权限。模型下载需要 Google Play 服务；ML Kit 为闭源组件，手写插件不包含在 F-Droid 构建中。
 
 常用语与加密数据只保存在本机；`phrasedb` 及解锁元数据已从 Android 自动备份和设备迁移中排除。Monica 密码桥不新增网络权限。
 
@@ -49,6 +50,7 @@
 - 使用物理键盘时显示悬浮候选词面板
 - 常用语面板、本地加密分组与 Monica AIDL 密码桥
 - 语音输入兼容与拼音纠错增强
+- 通过可选 ML Kit 插件（`plugin/handwriting-mlkit`）提供手写输入
 
 ### 计划中的功能
 

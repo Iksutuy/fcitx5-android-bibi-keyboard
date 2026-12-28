@@ -318,6 +318,16 @@ jobs:
             --tests "*PhraseBackupRulesTest*" \
             --tests "*MonicaBridge*Test*" \
             --tests "*FcitxRawConfigStoreTest*" \
+            --tests "*Handwriting*Test*" \
+            --no-daemon --console=plain
+          ./gradlew :lib:common:testDebugUnitTest \
+            --tests "*Handwriting*Test*" \
+            --no-daemon --console=plain
+          ./gradlew :lib:handwriting-mlkit:testDebugUnitTest \
+            --tests "*Handwriting*Test*" \
+            --no-daemon --console=plain
+          ./gradlew :plugin:handwriting-mlkit:testDebugUnitTest \
+            --tests "*Handwriting*Test*" \
             --no-daemon --console=plain
 
       - name: Upload generated Room schemas

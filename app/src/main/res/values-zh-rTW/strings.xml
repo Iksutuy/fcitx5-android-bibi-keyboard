@@ -357,4 +357,27 @@
     <string name="asrkb_err_start_failed_with_code">啟動會話失敗（錯誤碼 %1$d）</string>
     <string name="asrkb_err_service_error_with_code">語音服務錯誤（錯誤碼 %1$d）</string>
     <string name="preferred_voice_input">首選語音輸入</string>
+    <string name="handwriting">手寫輸入</string>
+    <string name="handwriting_close">關閉手寫</string>
+    <string name="handwriting_recognize">辨識</string>
+    <string name="handwriting_canvas_description">手寫區域</string>
+    <string name="handwriting_candidate_bar_description">手寫候選</string>
+    <string name="handwriting_hint">在此書寫</string>
+    <string name="handwriting_recognizing">辨識中…</string>
+    <string name="handwriting_recognition_failed">辨識失敗，請重試</string>
+    <string name="handwriting_candidate_commit_failed">無法插入文字，請重新書寫或返回鍵盤</string>
+    <string name="handwriting_model_not_downloaded">手寫模型尚未下載</string>
+    <string name="handwriting_model_downloading">正在下載手寫模型…</string>
+    <string name="handwriting_model_download">下載模型</string>
+    <string name="handwriting_model_download_wifi_only">僅 Wi-Fi 下載</string>
+    <string name="handwriting_model_failed">手寫模型下載失敗</string>
+    <string name="handwriting_model_retry">重試</string>
+    <string name="handwriting_model_cancel">取消下載</string>
+    <string name="handwriting_unsupported_or_plugin">手寫輸入不可用：請確認已安裝並啟用手寫外掛，且裝置支援 Google Play 服務。</string>
+    <string name="handwriting_gms_unavailable">需要 Google Play 服務。請安裝或啟用後再使用手寫輸入。</string>
+    <string name="handwriting_model_unsupported">此裝置不支援手寫輸入</string>
+    <string name="handwriting_plugin_or_gms_unavailable">請安裝或啟用手寫外掛（需要 Google Play 服務）</string>
+    <string name="handwriting_sensitive_unavailable">密碼或敏感輸入框不可使用手寫</string>
+    <string name="handwriting_language">手寫語言</string>
+    <string name="handwriting_language_chinese_simplified">中文（簡體）</string>
 </resources>

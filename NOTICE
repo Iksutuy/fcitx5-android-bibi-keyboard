@@ -42,3 +42,21 @@ The full MIT license text is also available in the pinned submodule at
 submodule's sources/AIDL; the upstream API repository is not modified, and its
 license text is not replaced by this repository's `LICENSE`. The Monica fork
 implementation is GPL-3.0 and is not included in this repository.
+
+## ML Kit Digital Ink / AndroidX WorkManager (optional handwriting plugin only)
+
+- Component / 组件：`com.google.mlkit:digital-ink-recognition:19.0.0` (with
+  `com.google.mlkit:common` and Google Play Services libraries) and its
+  transitive AndroidX WorkManager / Startup dependencies.
+- Location in this repository / 仓库内位置：`lib/handwriting-mlkit` and
+  `plugin/handwriting-mlkit` only. The main keyboard app (`app`) does **not**
+  depend on ML Kit, WorkManager, or network permissions.
+- Distribution / 分发范围：the optional handwriting plugin APK is built and
+  distributed separately from the main keyboard APK. ML Kit Digital Ink is
+  proprietary and subject to the Google ML Kit Terms of Service
+  (<https://developers.google.com/ml-kit/terms>); Google Play Services and
+  AndroidX WorkManager (Apache-2.0) are included only in the plugin APK.
+  Plugin release notes and its About screen must disclose this.
+- F-Droid / F-Droid 说明：the F-Droid build of the main keyboard app remains
+  offline and does not include the optional handwriting plugin. The plugin APK
+  is not part of the F-Droid main-app build because ML Kit is not open source.

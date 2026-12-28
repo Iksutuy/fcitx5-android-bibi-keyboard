@@ -105,6 +105,18 @@ jobs:
           fi
           python3 scripts/check_apk_permissions.py "${apks[@]}"
 
+      - name: Check optional handwriting plugin APK permissions (Ubuntu)
+        if: ${{ startsWith(matrix.os, 'ubuntu') }}
+        run: |
+          mapfile -t plugin_apks < <(
+            find plugin/handwriting-mlkit/build/outputs/apk/release -type f -name '*.apk' | sort
+          )
+          if [ "${#plugin_apks[@]}" -eq 0 ]; then
+            echo "error: no handwriting plugin release APK found" >&2
+            exit 1
+          fi
+          python3 scripts/check_apk_permissions.py --handwriting-plugin "${plugin_apks[@]}"
+
       - name: Upload app
         uses: actions/upload-artifact@v7
         with:

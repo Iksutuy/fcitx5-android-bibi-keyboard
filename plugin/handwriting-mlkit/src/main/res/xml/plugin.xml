@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<plugin xmlns="../../../../../pluginSchema.xsd">
+    <apiVersion>0.1</apiVersion>
+    <description>@string/description</description>
+    <!-- Uses its own AIDL provider action instead of the legacy Messenger service. -->
+    <hasService>false</hasService>
+</plugin>

@@ -2,13 +2,20 @@
 """Source gate: fail if an Android manifest requests network permissions.
 
 The keyboard must work fully offline, so no Android manifest may request
-INTERNET or any other connectivity/LAN-related permission. This reads source
+INTERNET or any other connectivity/LAN-related permission, except the single
+allowlisted optional handwriting plugin manifest below. This reads source
 XML manifests, not APKs; pass merged manifest paths when they are available.
 
 Declarations marked with tools:node="remove" are manifest-merger removal
 directives, not requests, so they are ignored. Only the element carrying the
 remove directive is ignored: a real declaration of the same permission in the
 same or another manifest is still reported.
+
+One explicit exception is allowlisted: the optional handwriting provider
+plugin (Option B, ML Kit model downloads) may declare INTERNET and
+ACCESS_NETWORK_STATE in its own manifest. Every other manifest, including the
+main app and all other libraries/plugins, stays strictly offline, and other
+banned permissions remain rejected even in the plugin manifest.
 """
 
 from __future__ import annotations
@@ -57,6 +64,21 @@ BANNED_PERMISSIONS = frozenset(
 )
 
 
+# Explicit Option B exception: only this optional plugin manifest may request
+# the two network permissions needed by ML Kit Digital Ink model downloads.
+# Keep the path list minimal; the main app and every other manifest must stay
+# offline. The final main-APK gate (check_apk_permissions.py) is unchanged.
+ALLOWED_NETWORK_PERMISSIONS_BY_MANIFEST: dict[Path, frozenset[str]] = {
+    (
+        REPO_ROOT / "plugin" / "handwriting-mlkit" / "src" / "main" / "AndroidManifest.xml"
+    ).resolve(): frozenset(
+        {
+            "android.permission.INTERNET",
+            "android.permission.ACCESS_NETWORK_STATE",
+        }
+    ),
+}
+
 class ManifestError(Exception):
     """Raised when a manifest cannot be read or parsed."""
 
@@ -86,10 +108,20 @@ def collect_permissions(path: Path) -> set[str]:
     return permissions
 
 
-def find_forbidden_permissions(manifests: list[Path]) -> list[tuple[Path, str]]:
+def find_forbidden_permissions(
+    manifests: list[Path],
+    allowed_by_manifest: dict[Path, frozenset[str]] | None = None,
+) -> list[tuple[Path, str]]:
+    allowed_lookup = (
+        ALLOWED_NETWORK_PERMISSIONS_BY_MANIFEST
+        if allowed_by_manifest is None
+        else allowed_by_manifest
+    )
     violations: list[tuple[Path, str]] = []
     for path in manifests:
-        for permission in sorted(collect_permissions(path) & BANNED_PERMISSIONS):
+        allowed = allowed_lookup.get(path.resolve(), frozenset())
+        forbidden = (collect_permissions(path) & BANNED_PERMISSIONS) - allowed
+        for permission in sorted(forbidden):
             violations.append((path, permission))
     return violations
 

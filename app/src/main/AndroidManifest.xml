@@ -26,6 +26,9 @@
             <action android:name="${applicationId}.plugin.MANIFEST" />
         </intent>
         <intent>
+            <action android:name="${applicationId}.plugin.HANDWRITING" />
+        </intent>
+        <intent>
             <action android:name="android.view.InputMethod" />
         </intent>
         <intent>
