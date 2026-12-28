@@ -73,14 +73,14 @@ class HandwritingProviderSessionTest {
         val factory = TestCallbackFactory()
         val versionFailure = runCatching {
             HandwritingProviderSession.create(
-                FakeProvider(protocolVersion = HandwritingProtocol.PROTOCOL_VERSION + 1),
+                FakeProvider(protocolVersionValue = HandwritingProtocol.PROTOCOL_VERSION + 1),
                 factory,
             )
         }.exceptionOrNull() as HandwritingException
         assertEquals(HandwritingError.UNSUPPORTED, versionFailure.error)
 
         val idFailure = runCatching {
-            HandwritingProviderSession.create(FakeProvider(providerId = "other"), factory)
+            HandwritingProviderSession.create(FakeProvider(providerIdValue = "other"), factory)
         }.exceptionOrNull() as HandwritingException
         assertEquals(HandwritingError.UNSUPPORTED, idFailure.error)
     }
@@ -568,8 +568,8 @@ class HandwritingProviderSessionTest {
     }
 
     private class FakeProvider(
-        var protocolVersion: Int = HandwritingProtocol.PROTOCOL_VERSION,
-        var providerId: String = HandwritingProtocol.PROVIDER_ID,
+        var protocolVersionValue: Int = HandwritingProtocol.PROTOCOL_VERSION,
+        var providerIdValue: String = HandwritingProtocol.PROVIDER_ID,
         var modes: IntArray = intArrayOf(HandwritingMode.CHINESE_SIMPLIFIED.code),
     ) : IHandwritingRecognitionProvider {
         var protocolVersionFailure: Exception? = null
@@ -611,10 +611,10 @@ class HandwritingProviderSessionTest {
 
         override fun getProtocolVersion(): Int {
             protocolVersionFailure?.let { throw it }
-            return protocolVersion
+            return protocolVersionValue
         }
 
-        override fun getProviderId(): String = providerId
+        override fun getProviderId(): String = providerIdValue
 
         override fun getSupportedModes(): IntArray = modes
 
