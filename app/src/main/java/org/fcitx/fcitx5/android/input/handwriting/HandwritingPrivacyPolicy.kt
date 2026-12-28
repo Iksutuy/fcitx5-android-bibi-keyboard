@@ -4,8 +4,8 @@
  */
 package org.fcitx.fcitx5.android.input.handwriting
 
+import android.text.InputType
 import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputType
 import org.fcitx.fcitx5.android.core.CapabilityFlag
 import org.fcitx.fcitx5.android.core.CapabilityFlags
 import org.fcitx.fcitx5.android.input.phrase.PhraseEditorKey
