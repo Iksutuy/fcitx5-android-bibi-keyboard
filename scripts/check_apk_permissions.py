@@ -63,6 +63,33 @@ PERMISSION_LINE_RE = re.compile(
 AAPT2_TIMEOUT_SECONDS = 300
 
 
+# Optional handwriting plugin APK (Option B): ML Kit/WorkManager legitimately
+# require network + WorkManager permissions. The main app and all other APKs
+# stay governed by BANNED_PERMISSIONS. This allowlist is intentionally exact
+# and is only enabled with --handwriting-plugin; any unexpected permission
+# (including other dangerous permissions) fails the gate.
+HANDWRITING_PLUGIN_ALLOWED_PERMISSIONS = frozenset(
+    {
+        "android.permission.INTERNET",
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.WAKE_LOCK",
+        "android.permission.RECEIVE_BOOT_COMPLETED",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.REQUEST_DELETE_PACKAGES",
+    }
+)
+HANDWRITING_PLUGIN_DYNAMIC_RECEIVER_SUFFIX = (
+    ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+)
+
+
+def is_allowed_handwriting_plugin_permission(permission: str) -> bool:
+    """Return whether a permission is allowed in the optional handwriting plugin APK."""
+    return permission in HANDWRITING_PLUGIN_ALLOWED_PERMISSIONS or permission.endswith(
+        HANDWRITING_PLUGIN_DYNAMIC_RECEIVER_SUFFIX
+    )
+
+
 class ApkPermissionError(Exception):
     """Raised when an APK cannot be inspected reliably."""
 
@@ -242,6 +269,23 @@ def find_forbidden_permissions(
     return violations
 
 
+def find_unexpected_handwriting_plugin_permissions(
+    apks: Sequence[Path], aapt2: Path
+) -> list[tuple[Path, str]]:
+    """Return permissions outside the bounded allowlist for plugin APKs."""
+    violations: list[tuple[Path, str]] = []
+    for apk in apks:
+        output = dump_permissions(aapt2, apk)
+        try:
+            permissions = parse_permissions(output)
+        except ApkPermissionError as exc:
+            raise ApkPermissionError(f"{apk}: {exc}") from exc
+        for permission in sorted(permissions):
+            if not is_allowed_handwriting_plugin_permission(permission):
+                violations.append((apk, permission))
+    return violations
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
@@ -263,6 +307,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="built APK file(s) to inspect",
     )
     parser.add_argument(
+        "--handwriting-plugin",
+        action="store_true",
+        help=(
+            "gate the optional handwriting plugin APK instead: allow only "
+            "the bounded ML Kit/WorkManager permission set and reject any "
+            "unexpected permission (main app gate remains unchanged)"
+        ),
+    )
+    parser.add_argument(
         "--aapt2",
         metavar="PATH",
         default=None,
@@ -281,30 +334,49 @@ def main(argv: list[str] | None = None) -> int:
             if not apk.is_file():
                 raise ApkPermissionError(f"APK not found: {apk}")
         aapt2 = find_aapt2(args.aapt2)
-        violations = find_forbidden_permissions(args.apks, aapt2)
+        if args.handwriting_plugin:
+            violations = find_unexpected_handwriting_plugin_permissions(
+                args.apks, aapt2
+            )
+        else:
+            violations = find_forbidden_permissions(args.apks, aapt2)
     except ApkPermissionError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
     if violations:
-        print(
-            "error: forbidden network permission(s) found in final APK; "
-            "this keyboard must work fully offline:",
-            file=sys.stderr,
-        )
+        if args.handwriting_plugin:
+            print(
+                "error: unexpected permission(s) in optional handwriting plugin APK; "
+                "only the bounded ML Kit/WorkManager allowlist is permitted:",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                "error: forbidden network permission(s) found in final APK; "
+                "this keyboard must work fully offline:",
+                file=sys.stderr,
+            )
         for apk, permission in violations:
             print(f"  {apk}: {permission}", file=sys.stderr)
-        print(
-            "Remove the dependency or manifest entry that requests these "
-            "permissions.",
-            file=sys.stderr,
-        )
+        if not args.handwriting_plugin:
+            print(
+                "Remove the dependency or manifest entry that requests these "
+                "permissions.",
+                file=sys.stderr,
+            )
         return 1
 
-    print(
-        f"OK: no forbidden network permissions in {len(args.apks)} APK(s) "
-        f"checked with aapt2 {aapt2}."
-    )
+    if args.handwriting_plugin:
+        print(
+            f"OK: handwriting plugin APK(s) request only the bounded allowlist "
+            f"({len(args.apks)} APK(s) checked with aapt2 {aapt2})."
+        )
+    else:
+        print(
+            f"OK: no forbidden network permissions in {len(args.apks)} APK(s) "
+            f"checked with aapt2 {aapt2}."
+        )
     return 0
 
 

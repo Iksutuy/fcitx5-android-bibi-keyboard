@@ -359,6 +359,41 @@ class CliTests(TempTestCase):
         self.assertEqual(result.returncode, 2)
 
 
+class HandwritingPluginAllowlistTests(TempTestCase):
+    PLUGIN_OUTPUT = (
+        "package: org.fcitx.fcitx5.android.plugin.handwriting_mlkit\n"
+        "uses-permission: name='android.permission.INTERNET'\n"
+        "uses-permission: name='android.permission.ACCESS_NETWORK_STATE'\n"
+        "uses-permission: name='android.permission.WAKE_LOCK'\n"
+        "uses-permission: name='android.permission.RECEIVE_BOOT_COMPLETED'\n"
+        "uses-permission: name='android.permission.FOREGROUND_SERVICE'\n"
+        "uses-permission: name='android.permission.REQUEST_DELETE_PACKAGES'\n"
+        "uses-permission: name='org.fcitx.fcitx5.android.plugin.handwriting_mlkit.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'\n"
+    )
+
+    def test_bounded_plugin_permissions_pass(self):
+        apk = self.make_apk("plugin.apk")
+        aapt2 = self.make_fake_aapt2(stdout=self.PLUGIN_OUTPUT)
+        result = self.run_cli("--handwriting-plugin", "--aapt2", aapt2, apk)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("bounded allowlist", result.stdout)
+
+    def test_unexpected_plugin_permission_fails(self):
+        apk = self.make_apk("plugin.apk")
+        output = self.PLUGIN_OUTPUT + "uses-permission: name='android.permission.RECORD_AUDIO'\n"
+        aapt2 = self.make_fake_aapt2(stdout=output)
+        result = self.run_cli("--handwriting-plugin", "--aapt2", aapt2, apk)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("android.permission.RECORD_AUDIO", result.stderr)
+        self.assertIn("unexpected permission", result.stderr.lower())
+
+    def test_main_gate_still_rejects_plugin_network_permissions(self):
+        apk = self.make_apk("app.apk")
+        aapt2 = self.make_fake_aapt2(stdout=self.PLUGIN_OUTPUT)
+        result = self.run_cli("--aapt2", aapt2, apk)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("android.permission.INTERNET", result.stderr)
+
 class BlacklistConsistencyTests(unittest.TestCase):
     def test_apk_gate_uses_the_same_blacklist_as_the_manifest_gate(self):
         self.assertEqual(
