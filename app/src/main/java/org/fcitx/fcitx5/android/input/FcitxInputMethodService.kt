@@ -293,6 +293,9 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
 
     /** 浮层激活时是否吞掉了 Back/Escape 的按下事件；对应抬起仍须消费，避免漏给宿主/引擎。 */
     private var phraseAddOverlayBackKeyHeld = false
+
+    /** 手写窗口激活时是否吞掉了 Back 按下事件；对应抬起仍须消费，避免漏给宿主/引擎。 */
+    private var handwritingBackKeyHeld = false
     private var composingText = FormattedText.Empty
 
     private fun resetComposingState() {
@@ -522,7 +525,21 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         setInputView(newInputView)
         inputDeviceMgr.setInputView(newInputView)
         inputView = newInputView
+        rerouteHandwritingWindowAfterViewRebuild()
         return newInputView
+    }
+
+    /**
+     * InputView 重建（主题/配置切换）后按持久化 enabled 与当前 EditorInfo 重新路由手写：
+     * 键盘可见时 enabled=true 且输入可用则重新进入手写；关闭/敏感/TYPE_NULL/物理键盘/浮层
+     * 则保持键盘。未显示输入视图时不提前挂载。
+     */
+    private fun rerouteHandwritingWindowAfterViewRebuild() {
+        if (!isInputViewShown) return
+        val info = currentInputEditorInfo ?: return
+        val flags = CapabilityFlags.fromEditorInfo(info)
+        capabilityFlags = flags
+        inputView?.applyHandwritingRouteForToggle(info, flags, !isVirtualKeyboardMode())
     }
 
     private fun replaceCandidateView(theme: Theme): CandidatesView {
@@ -1281,6 +1298,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         VoiceInputClient.onInputViewHidden()
         asrkbClipboardSyncBridge.windowHidden()
         phraseAddOverlayBackKeyHeld = false
+        handwritingBackKeyHeld = false
         // 窗口隐藏：释放手写会话（保留窗口实例供 onWindowShown 重建），避免迟到候选提交。
         inputView?.onHandwritingWindowHidden()
         handwritingSessionToken = null
@@ -1409,6 +1427,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         }
         // 手写窗口 Back 仅 best-effort：临时返回键盘（不改 enabled），不承诺一定被 IME 截获。
         if (keyCode == KeyEvent.KEYCODE_BACK && inputView?.isHandwritingWindowActive() == true) {
+            handwritingBackKeyHeld = true
             inputView?.backToKeyboardFromHandwriting()
             return true
         }
@@ -1433,6 +1452,11 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
                 return true
             }
             forwardKeyEvent(event)
+            return true
+        }
+        // 手写窗口 Back 按下已被消费：对应抬起同样消费，避免漏给宿主/引擎。
+        if (handwritingBackKeyHeld && keyCode == KeyEvent.KEYCODE_BACK) {
+            handwritingBackKeyHeld = false
             return true
         }
         return forwardKeyEvent(event) || super.onKeyUp(keyCode, event)
@@ -1522,6 +1546,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         // right cursor position, try to workaround this would simply introduce more bugs.
         selection.resetTo(attribute.initialSelStart, attribute.initialSelEnd)
         phraseAddOverlayBackKeyHeld = false
+        handwritingBackKeyHeld = false
         // 先启动浮层统一关闭（bridge closing 吞事件 + reset），桥仍激活时组合态由关闭流程
         // 在 reset/宽限期后统一清理，避免提前清空导致宿主收到残留 preedit。
         clearPhraseAddOverlayForLifecycle()
@@ -1533,6 +1558,10 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         Timber.d("onStartInput: initialSel=${selection.current}, restarting=$restarting")
         // 记录宿主包名/EditorInfo/连接身份并通知会话控制器；任何会话变化先校验/清理待填充请求。
         trackPhraseInputStart(attribute)
+        // 已有手写窗口时在 onStartInput 即按新 EditorInfo/token 清理或重定向（敏感/TYPE_NULL/
+        // 关闭/物理键盘/浮层回键盘；仍可用则替换为新会话窗口），不等 onStartInputView。
+        handwritingSessionToken = null
+        inputView?.onHandwritingStartInput(attribute, flags)
         val isNullType = attribute.isTypeNull()
         // wait until InputContext created/activated
         postFcitxJob {
@@ -1866,6 +1895,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
 
     override fun onFinishInputView(finishingInput: Boolean) {
         Timber.d("onFinishInputView: finishingInput=$finishingInput")
+        handwritingBackKeyHeld = false
         inputView?.onHandwritingWindowHidden()
         clearPhraseAddOverlayForLifecycle()
         // 键盘隐藏的锁定统一在 onWindowHidden 处理（避免 onFinishInputView/onWindowHidden 双次
@@ -1890,6 +1920,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     override fun onFinishInput() {
         Timber.d("onFinishInput")
         phraseAddOverlayBackKeyHeld = false
+        handwritingBackKeyHeld = false
         clearPhraseAddOverlayForLifecycle()
         // 手写窗口：结束会话、释放协程/后端并切回键盘；提交 token 立即失效。
         inputView?.onHandwritingFinishInput()

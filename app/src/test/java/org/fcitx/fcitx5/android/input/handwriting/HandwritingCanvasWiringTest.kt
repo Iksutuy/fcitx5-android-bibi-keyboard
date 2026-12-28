@@ -14,9 +14,11 @@ import java.io.File
  *
  * 检查：Canvas 为主题笔迹色、复用 Path/Paint、合并历史触点、用 `postInvalidateOnAnimation`
  * 与帧合并、仅 `isShown`/`onWindowVisibilityChanged` 可见时绘制、无 Bitmap/截图、无日志、
- * 处理 `ACTION_CANCEL` 并暴露 `undo`/`clear`/`hasInk`；笔迹缓冲不接收 language。
+ * 处理 `ACTION_CANCEL` 并暴露 `undo`/`clear`/`hasInk`、使用 HandwritingPathCache 按身份同步
+ * Path、可被 render 的 invalidateInk 触发重绘、多指抬起不误取消；笔迹缓冲不接收 language。
  *
- * 局限：真机触控、笔迹延迟、分辨率/旋转适配需云端 CI 与设备验收。
+ * 局限：本文件是静态源码扫描；Path 缓存与渲染变化检测行为由 HandwritingPathCacheTest /
+ * HandwritingInkRenderDetectorTest 覆盖；真机触控、笔迹延迟、分辨率/旋转适配需云端 CI 与设备验收。
  */
 class HandwritingCanvasWiringTest {
 
@@ -64,6 +66,10 @@ class HandwritingCanvasWiringTest {
         assertTrue(source.contains("getHistoricalX"))
         assertTrue(source.contains("getHistoricalY"))
         assertTrue(source.contains("getHistoricalEventTime"))
+        assertTrue(source.contains("HandwritingPathCache"))
+        assertTrue(source.contains("invalidateInk()"))
+        assertTrue(source.contains("pointerId != MotionEvent.INVALID_POINTER_ID"))
+        assertTrue(source.contains("ACTION_POINTER_UP"))
     }
 
     @Test

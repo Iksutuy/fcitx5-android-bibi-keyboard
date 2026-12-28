@@ -132,9 +132,14 @@ class HandwritingInkBufferTest {
             assertTrue(inkBuffer.beginStroke(i.toFloat(), 0f, i * 100L))
             assertTrue(inkBuffer.endStroke())
         }
+        val beforeTrim = inkBuffer.renderingStrokes()
         // 第三个 stroke 开始时最旧的已完成 stroke 被丢弃
         assertTrue(inkBuffer.beginStroke(9f, 9f, 300L))
         assertTrue(inkBuffer.endStroke())
+        val afterTrim = inkBuffer.renderingStrokes()
+        assertTrue("remaining older stroke keeps list identity", beforeTrim[1] === afterTrim[0])
+        assertTrue("new stroke has a new list identity", afterTrim[1] !== beforeTrim[1])
+        assertTrue("dropped stroke list is gone", beforeTrim[0] !== afterTrim[0])
         val ink = inkBuffer.snapshot()!!
         assertEquals(2, ink.strokes.size)
         assertEquals(1f, ink.strokes[0].points[0].x)

@@ -682,6 +682,9 @@
     <string name="handwriting_model_download_wifi_only">Download on Wi-Fi only</string>
     <string name="handwriting_model_failed">Handwriting model download failed</string>
     <string name="handwriting_model_retry">Retry</string>
+    <string name="handwriting_model_cancel">Cancel download</string>
+    <string name="handwriting_unsupported_or_plugin">Handwriting is unavailable. Check that the handwriting plugin is installed and enabled, and that Google Play Services supports this device.</string>
+    <string name="handwriting_gms_unavailable">Google Play Services is required. Install or enable it to use handwriting.</string>
     <string name="handwriting_model_unsupported">Handwriting is not supported on this device</string>
     <string name="handwriting_plugin_or_gms_unavailable">Install or enable the handwriting plugin. Google Play Services is required.</string>
     <string name="handwriting_sensitive_unavailable">Handwriting is unavailable for password or sensitive fields</string>

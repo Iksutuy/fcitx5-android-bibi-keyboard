@@ -7,11 +7,14 @@ package org.fcitx.fcitx5.android.input.handwriting
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -77,6 +80,12 @@ class HandwritingUi(
         /** 模型卡片下载/重试动作。 */
         fun onModelAction()
 
+        /** 模型卡片下载中取消动作。 */
+        fun onModelCancel()
+
+        /** 模型卡片“仅 Wi-Fi 下载”开关变化。 */
+        fun onWifiOnlyChanged(wifiOnly: Boolean)
+
         /** 候选被选中。 */
         fun onCandidateSelected(candidate: HandwritingCandidate)
     }
@@ -86,6 +95,18 @@ class HandwritingUi(
 
     /** 屏幕密度。 */
     private val density: Float = ctx.resources.displayMetrics.density
+
+    /** 主线程 Handler：用于临时错误提示自动消失。 */
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    /** 临时错误自动隐藏任务。 */
+    private val clearTransientErrorRunnable = Runnable { hideStatusCard() }
+
+    /** 笔迹变化检测器：外部清空/提交后驱动 Canvas 重绘。 */
+    private val inkRenderDetector = HandwritingInkRenderDetector()
+
+    /** 避免程序化同步 CheckBox 时触发监听器。 */
+    private var suppressWifiToggleCallback: Boolean = false
 
     /** 手写画布（背景为圆角主题色，笔迹色取主题）。 */
     val canvas = HandwritingCanvas(ctx, inkColor = theme.keyTextColor).apply {
@@ -162,7 +183,7 @@ class HandwritingUi(
         visibility = View.GONE
     }
 
-    /** 模型卡片主操作按钮（下载/重试）。 */
+    /** 模型卡片主操作按钮（下载/重试/取消下载）；点击行为按当前卡片在 renderStatus 设置。 */
     private val modelActionButton = Button(ctx).apply {
         isAllCaps = false
         setTextColor(theme.keyTextColor)
@@ -175,7 +196,27 @@ class HandwritingUi(
         minimumHeight = 0
         setPadding(dp(ACTION_PADDING_HORIZONTAL_DP), 0, dp(ACTION_PADDING_HORIZONTAL_DP), 0)
         visibility = View.GONE
-        setOnClickListener { this@HandwritingUi.listener?.onModelAction() }
+    }
+
+    /** 模型卡片“仅 Wi-Fi 下载”开关（模型未下载/失败时可修改并持久化到 prefs）。 */
+    private val wifiOnlyToggle = CheckBox(ctx).apply {
+        setText(R.string.handwriting_model_download_wifi_only)
+        setTextColor(theme.candidateLabelColor)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, STATUS_DETAIL_SIZE_SP)
+        includeFontPadding = false
+        buttonTintList = ColorStateList.valueOf(theme.keyTextColor)
+        visibility = View.GONE
+        setOnCheckedChangeListener { _, checked ->
+            if (!suppressWifiToggleCallback) {
+                if (checked) {
+                    statusDetail.setText(R.string.handwriting_model_download_wifi_only)
+                    statusDetail.visibility = View.VISIBLE
+                } else {
+                    statusDetail.visibility = View.GONE
+                }
+                this@HandwritingUi.listener?.onWifiOnlyChanged(checked)
+            }
+        }
     }
 
     /** 状态卡片容器（文案 + 操作按钮）。 */
@@ -192,6 +233,10 @@ class HandwritingUi(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                 ))
                 addView(statusDetail, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ))
+                addView(wifiOnlyToggle, LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                 ))
@@ -297,8 +342,15 @@ class HandwritingUi(
         sensitive: Boolean,
         pluginUnavailable: Boolean = false,
     ) {
-        val hasInk = this@HandwritingUi.listener?.strokes()?.any { it.isNotEmpty() } == true
-        val interactive = !sensitive && !pluginUnavailable
+        mainHandler.removeCallbacks(clearTransientErrorRunnable)
+        val strokes = this@HandwritingUi.listener?.strokes() ?: emptyList()
+        val hasInk = strokes.any { it.isNotEmpty() }
+        val pluginErrorState = state is HandwritingState.Error &&
+            (state.error == HandwritingError.PLUGIN_UNAVAILABLE ||
+                state.error == HandwritingError.UNSUPPORTED)
+        val unavailableModel = modelState == HandwritingModelState.UNSUPPORTED ||
+            modelState == HandwritingModelState.GMS_UNAVAILABLE
+        val interactive = !sensitive && !pluginUnavailable && !pluginErrorState && !unavailableModel
         canvas.isEnabled = interactive
         val inkButtonsEnabled = interactive && hasInk
         undoButton.setEnabledWithAlpha(inkButtonsEnabled)
@@ -315,8 +367,21 @@ class HandwritingUi(
             candidateBar.clear()
         }
 
-        val spec = resolveStatus(state, modelState, wifiOnly, hasInk, sensitive, pluginUnavailable)
-        renderStatus(spec)
+        val tokens = strokes.map { it as Any }
+        val counts = IntArray(strokes.size) { strokes[it].size }
+        if (inkRenderDetector.hasInkChanged(tokens, counts)) {
+            canvas.invalidateInk()
+        }
+
+        val spec = HandwritingStatusResolver.resolve(
+            state = state,
+            modelState = modelState,
+            wifiOnly = wifiOnly,
+            hasInk = hasInk,
+            sensitive = sensitive,
+            pluginUnavailable = pluginUnavailable,
+        )
+        renderStatus(spec, wifiOnly)
     }
 
     /** 插件后端初始化失败：显示安装/启用插件提示并禁用画布。 */
@@ -340,23 +405,28 @@ class HandwritingUi(
         )
     }
 
-    /** 提交候选失败时临时显示错误文案（保留候选/笔迹）。 */
+    /** 提交候选失败时临时显示错误文案（保留候选/笔迹）；超过超时时间自动隐藏。 */
     fun showTransientError(textRes: Int) {
+        mainHandler.removeCallbacks(clearTransientErrorRunnable)
         statusContainer.visibility = View.VISIBLE
         statusText.setText(textRes)
         statusText.setTextColor(theme.accentKeyBackgroundColor)
         statusDetail.visibility = View.GONE
         modelActionButton.visibility = View.GONE
+        wifiOnlyToggle.visibility = View.GONE
+        mainHandler.postDelayed(
+            clearTransientErrorRunnable,
+            HandwritingCanvasMetrics.TRANSIENT_ERROR_TIMEOUT_MS,
+        )
     }
 
     /** 窗口释放/隐藏时清理视觉效果与按钮状态，不回调 Listener。 */
     fun resetVisuals() {
+        mainHandler.removeCallbacks(clearTransientErrorRunnable)
         candidateBar.clear()
-        statusContainer.visibility = View.GONE
-        statusText.text = ""
-        statusDetail.visibility = View.GONE
-        modelActionButton.visibility = View.GONE
+        hideStatusCard()
         canvas.clearVisuals()
+        inkRenderDetector.reset()
         canvas.isEnabled = false
         undoButton.setEnabledWithAlpha(false)
         clearButton.setEnabledWithAlpha(false)
@@ -365,80 +435,19 @@ class HandwritingUi(
         closeHandwritingButton.setEnabledWithAlpha(true)
     }
 
-    /** 解析当前应显示的状态文案/操作；null 表示不显示状态卡片。 */
-    private fun resolveStatus(
-        state: HandwritingState,
-        modelState: HandwritingModelState,
-        wifiOnly: Boolean,
-        hasInk: Boolean,
-        sensitive: Boolean,
-        pluginUnavailable: Boolean,
-    ): StatusSpec? = when {
-        sensitive -> StatusSpec(
-            textRes = R.string.handwriting_sensitive_unavailable,
-            error = true,
-        )
-        pluginUnavailable -> StatusSpec(
-            textRes = R.string.handwriting_plugin_or_gms_unavailable,
-            error = true,
-        )
-        state is HandwritingState.Error && state.error == HandwritingError.DOWNLOAD_FAILED -> StatusSpec(
-            textRes = R.string.handwriting_model_failed,
-            detailRes = wifiOnly.takeIf { it }?.let { R.string.handwriting_model_download_wifi_only },
-            actionRes = R.string.handwriting_model_retry,
-            error = true,
-        )
-        modelState != HandwritingModelState.READY -> modelStatusSpec(modelState, wifiOnly)
-        state is HandwritingState.Error && state.error == HandwritingError.RECOGNITION_FAILED -> StatusSpec(
-            textRes = R.string.handwriting_recognition_failed,
-            error = true,
-        )
-        state is HandwritingState.Error -> null
-        state is HandwritingState.Recognizing -> StatusSpec(
-            textRes = R.string.handwriting_recognizing,
-        )
-        state is HandwritingState.Candidates -> null
-        state is HandwritingState.ModelRequired -> modelStatusSpec(state.modelState, wifiOnly)
-        state is HandwritingState.Idle && !hasInk -> StatusSpec(
-            textRes = R.string.handwriting_hint,
-        )
-        else -> null
+    /** 隐藏状态卡片并重置所有状态卡片子视图。 */
+    private fun hideStatusCard() {
+        statusContainer.visibility = View.GONE
+        statusText.text = ""
+        statusDetail.visibility = View.GONE
+        modelActionButton.visibility = View.GONE
+        wifiOnlyToggle.visibility = View.GONE
     }
 
-    /** 模型未就绪时的卡片文案与操作。 */
-    private fun modelStatusSpec(modelState: HandwritingModelState, wifiOnly: Boolean): StatusSpec? =
-        when (modelState) {
-            HandwritingModelState.NOT_DOWNLOADED -> StatusSpec(
-                textRes = R.string.handwriting_model_not_downloaded,
-                detailRes = wifiOnly.takeIf { it }?.let { R.string.handwriting_model_download_wifi_only },
-                actionRes = R.string.handwriting_model_download,
-            )
-            HandwritingModelState.DOWNLOADING -> StatusSpec(
-                textRes = R.string.handwriting_model_downloading,
-            )
-            HandwritingModelState.FAILED -> StatusSpec(
-                textRes = R.string.handwriting_model_failed,
-                detailRes = wifiOnly.takeIf { it }?.let { R.string.handwriting_model_download_wifi_only },
-                actionRes = R.string.handwriting_model_retry,
-                error = true,
-            )
-            HandwritingModelState.UNSUPPORTED -> StatusSpec(
-                textRes = R.string.handwriting_model_unsupported,
-                actionRes = R.string.handwriting_model_retry,
-                error = true,
-            )
-            HandwritingModelState.GMS_UNAVAILABLE -> StatusSpec(
-                textRes = R.string.handwriting_plugin_or_gms_unavailable,
-                actionRes = R.string.handwriting_model_retry,
-                error = true,
-            )
-            HandwritingModelState.READY -> null
-        }
-
-    /** 将 [StatusSpec] 应用到视图。 */
-    private fun renderStatus(spec: StatusSpec?) {
+    /** 将 [HandwritingStatusSpec] 应用到视图。 */
+    private fun renderStatus(spec: HandwritingStatusSpec?, wifiOnly: Boolean) {
         if (spec == null) {
-            statusContainer.visibility = View.GONE
+            hideStatusCard()
             return
         }
         statusContainer.visibility = View.VISIBLE
@@ -452,9 +461,29 @@ class HandwritingUi(
         } else {
             statusDetail.visibility = View.GONE
         }
-        if (spec.actionRes != null) {
-            modelActionButton.setText(spec.actionRes)
+        val showWifiToggle = spec.actionRes == R.string.handwriting_model_download ||
+            spec.actionRes == R.string.handwriting_model_retry
+        if (showWifiToggle) {
+            suppressWifiToggleCallback = true
+            wifiOnlyToggle.isChecked = wifiOnly
+            suppressWifiToggleCallback = false
+            wifiOnlyToggle.visibility = View.VISIBLE
+        } else {
+            wifiOnlyToggle.visibility = View.GONE
+        }
+        val actionRes = spec.actionRes
+        if (actionRes != null) {
+            modelActionButton.setText(actionRes)
             modelActionButton.visibility = View.VISIBLE
+            if (spec.actionIsCancel) {
+                modelActionButton.setOnClickListener {
+                    this@HandwritingUi.listener?.onModelCancel()
+                }
+            } else {
+                modelActionButton.setOnClickListener {
+                    this@HandwritingUi.listener?.onModelAction()
+                }
+            }
         } else {
             modelActionButton.visibility = View.GONE
         }
@@ -475,14 +504,6 @@ class HandwritingUi(
 
     /** dp 转像素。 */
     private fun dp(value: Int): Int = (value * density).toInt()
-
-    /** 状态卡片渲染描述。 */
-    private data class StatusSpec(
-        val textRes: Int,
-        val detailRes: Int? = null,
-        val actionRes: Int? = null,
-        val error: Boolean = false,
-    )
 
     companion object {
         /** 状态主文案字号（sp）。 */

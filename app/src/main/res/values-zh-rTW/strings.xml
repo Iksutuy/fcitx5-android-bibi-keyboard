@@ -372,6 +372,9 @@
     <string name="handwriting_model_download_wifi_only">僅 Wi-Fi 下載</string>
     <string name="handwriting_model_failed">手寫模型下載失敗</string>
     <string name="handwriting_model_retry">重試</string>
+    <string name="handwriting_model_cancel">取消下載</string>
+    <string name="handwriting_unsupported_or_plugin">手寫輸入不可用：請確認已安裝並啟用手寫外掛，且裝置支援 Google Play 服務。</string>
+    <string name="handwriting_gms_unavailable">需要 Google Play 服務。請安裝或啟用後再使用手寫輸入。</string>
     <string name="handwriting_model_unsupported">此裝置不支援手寫輸入</string>
     <string name="handwriting_plugin_or_gms_unavailable">請安裝或啟用手寫外掛（需要 Google Play 服務）</string>
     <string name="handwriting_sensitive_unavailable">密碼或敏感輸入框不可使用手寫</string>

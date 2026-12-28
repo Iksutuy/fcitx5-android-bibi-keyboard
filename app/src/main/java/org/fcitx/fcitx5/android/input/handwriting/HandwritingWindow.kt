@@ -43,6 +43,7 @@ import org.fcitx.fcitx5.android.input.wm.InputWindow
  * @param backToKeyboard 返回键盘回调（临时切回，不改开关）。
  * @param closeHandwriting 关闭手写回调（持久化 enabled=false 并切回键盘）。
  * @param wifiOnly 当前是否仅 Wi-Fi 下载模型。
+ * @param onWindowDetached 窗口 detach 回调（InputView 用于清理 activeHandwritingWindow 引用）。
  */
 class HandwritingWindow(
     private val inputKey: PhraseEditorKey?,
@@ -51,6 +52,7 @@ class HandwritingWindow(
     private val backToKeyboard: () -> Unit,
     private val closeHandwriting: () -> Unit,
     private val wifiOnly: () -> Boolean,
+    private val onWindowDetached: (HandwritingWindow) -> Unit = { _ -> },
 ) : InputWindow.SimpleInputWindow<HandwritingWindow>() {
 
     /** IME 服务依赖。 */
@@ -120,6 +122,14 @@ class HandwritingWindow(
             session?.controller?.onModelAction(wifiOnly())
         }
 
+        override fun onModelCancel() {
+            session?.controller?.onModelCancel()
+        }
+
+        override fun onWifiOnlyChanged(wifiOnly: Boolean) {
+            AppPrefs.getInstance().handwriting.wifiOnly.setValue(wifiOnly)
+        }
+
         override fun onCandidateSelected(candidate: HandwritingCandidate) {
             val controller = session?.controller ?: return
             val selected = controller.onCandidateSelected(candidate)
@@ -144,6 +154,7 @@ class HandwritingWindow(
 
     override fun onDetached() {
         releaseForLifecycle()
+        onWindowDetached(this)
     }
 
     /**
@@ -193,6 +204,7 @@ class HandwritingWindow(
             ui?.renderPluginUnavailable()
             return
         }
+        val availabilityProbe = PackageManagerHandwritingPluginProbe(appContext)
         val job = SupervisorJob()
         val scope = CoroutineScope(job + Dispatchers.Main.immediate)
         val controller = HandwritingController(
@@ -201,6 +213,7 @@ class HandwritingWindow(
             mode = AppPrefs.getInstance().handwriting.language.getValue().mode,
             pauseMs = HandwritingRecognitionPolicy.DEFAULT_PAUSE_MS,
             commit = { text -> service.commitHandwriting(text) },
+            pluginAvailability = { availabilityProbe.current() },
         )
         controller.onEditorInfoChanged(inputKey, capabilityFlags)
         val canvas = ui?.canvas

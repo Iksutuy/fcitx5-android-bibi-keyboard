@@ -28,6 +28,7 @@ class HandwritingCanvasMetricsTest {
         assertTrue(HandwritingCanvasMetrics.FRAME_MIN_INTERVAL_MS > 0L)
         assertTrue(HandwritingCanvasMetrics.CANVAS_HEIGHT_DP > 0)
         assertTrue(HandwritingCanvasMetrics.CANVAS_CORNER_RADIUS_DP > 0)
+        assertTrue(HandwritingCanvasMetrics.TRANSIENT_ERROR_TIMEOUT_MS in 500L..10_000L)
     }
 
     @Test

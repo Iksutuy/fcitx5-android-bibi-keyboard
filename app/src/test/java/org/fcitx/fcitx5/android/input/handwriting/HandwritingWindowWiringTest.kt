@@ -19,8 +19,9 @@ import java.io.File
  * Service commitHandwriting 守卫、onStartInputView 重算 flags、token 清理、物理键盘/敏感强制
  * 键盘；双语字符串、图标与 AppPrefs 键存在。
  *
- * 局限：源码扫描不能替代 Robolectric/androidTest 与真机验收；窗口 attach/detach、提交守卫、
- * 更多菜单开关、隐藏恢复等运行时行为需云端 CI 与设备验收确认。
+ * 局限：本文件是静态源码扫描（子串断言），不执行运行时行为、不替代 Robolectric/androidTest 与
+ * 真机验收；Controller 状态机、路由、状态解析、Path 缓存/渲染检测等纯 JVM 行为由对应行为测试
+ * 覆盖；窗口 attach/detach、提交守卫、更多菜单开关、隐藏恢复等仍需求云端 CI 与设备验收确认。
  */
 class HandwritingWindowWiringTest {
 
@@ -63,6 +64,11 @@ class HandwritingWindowWiringTest {
         assertTrue(source.contains("service.endHandwritingSession"))
         assertTrue(source.contains("service.prepareHandwritingInputWindow()"))
         assertTrue(source.contains("service.commitHandwriting(text)"))
+        assertTrue(source.contains("PackageManagerHandwritingPluginProbe(appContext)"))
+        assertTrue(source.contains("pluginAvailability = { availabilityProbe.current() }"))
+        assertTrue(source.contains("onWindowDetached(this)"))
+        assertTrue(source.contains("onModelCancel"))
+        assertTrue(source.contains("onWifiOnlyChanged"))
         assertFalse("No Activity launches from IME window", source.contains("startActivity"))
         assertFalse("No Intent", source.contains("Intent("))
         assertFalse("No Activity import", source.contains("import android.app.Activity"))
@@ -82,8 +88,21 @@ class HandwritingWindowWiringTest {
         assertTrue(ui.contains("R.string.handwriting_close"))
         assertTrue(ui.contains("R.string.handwriting_model_download"))
         assertTrue(ui.contains("R.string.handwriting_model_retry"))
-        assertTrue(ui.contains("R.string.handwriting_sensitive_unavailable"))
-        assertTrue(ui.contains("R.string.handwriting_plugin_or_gms_unavailable"))
+        val resolver = source(
+            "app/src/main/java/org/fcitx/fcitx5/android/input/handwriting/HandwritingStatusResolver.kt",
+        )
+        assertTrue(resolver.contains("R.string.handwriting_sensitive_unavailable"))
+        assertTrue(resolver.contains("R.string.handwriting_plugin_or_gms_unavailable"))
+        assertTrue(resolver.contains("R.string.handwriting_unsupported_or_plugin"))
+        assertTrue(resolver.contains("R.string.handwriting_gms_unavailable"))
+        assertTrue(ui.contains("HandwritingStatusResolver.resolve"))
+        assertTrue(ui.contains("HandwritingInkRenderDetector"))
+        assertTrue(ui.contains("canvas.invalidateInk()"))
+        assertTrue(ui.contains("CheckBox(ctx)"))
+        assertTrue(ui.contains("onWifiOnlyChanged"))
+        assertTrue(ui.contains("onModelCancel"))
+        assertTrue(ui.contains("postDelayed"))
+        assertTrue(ui.contains("TRANSIENT_ERROR_TIMEOUT_MS"))
         assertFalse("No black full screen background", ui.contains("Color.BLACK"))
         assertFalse("No Activity", ui.contains("startActivity"))
         assertTrue(source(candidatePath).contains("HorizontalScrollView"))
@@ -109,6 +128,10 @@ class HandwritingWindowWiringTest {
         assertTrue(source.contains("windowManager.attachWindow(KeyboardWindow)"))
         assertTrue(source.contains("isHandwritingWindowActive"))
         assertTrue(source.contains("backToKeyboardFromHandwriting"))
+        assertTrue(source.contains("onHandwritingStartInput"))
+        assertTrue(source.contains("onWindowDetached = { detached ->"))
+        assertTrue(source.contains("val tracked = activeHandwritingWindow"))
+        assertTrue(source.contains("if (tracked != null && !attached)"))
     }
 
     @Test
@@ -128,6 +151,10 @@ class HandwritingWindowWiringTest {
         assertTrue(source.contains("onHandwritingFinishInput"))
         assertTrue(source.contains("cleanupHandwritingForViewLifecycle"))
         assertTrue(source.contains("onHandwritingInputSuppressed"))
+        assertTrue(source.contains("onHandwritingStartInput(attribute, flags)"))
+        assertTrue(source.contains("handwritingBackKeyHeld"))
+        assertTrue(source.contains("rerouteHandwritingWindowAfterViewRebuild"))
+        assertTrue(source.contains("inputView?.applyHandwritingRouteForToggle(info, flags, !isVirtualKeyboardMode())"))
         assertTrue(source.contains("KEYCODE_BACK"))
         assertTrue(source.contains("currentInputAllowsHandwriting"))
         assertTrue(source.contains("rerouteHandwritingWindow"))
@@ -155,7 +182,10 @@ class HandwritingWindowWiringTest {
             "handwriting_model_download_wifi_only",
             "handwriting_model_failed",
             "handwriting_model_retry",
+            "handwriting_model_cancel",
             "handwriting_model_unsupported",
+            "handwriting_unsupported_or_plugin",
+            "handwriting_gms_unavailable",
             "handwriting_plugin_or_gms_unavailable",
             "handwriting_sensitive_unavailable",
             "handwriting_language",

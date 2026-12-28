@@ -5,6 +5,7 @@
 package org.fcitx.fcitx5.android.input.handwriting
 
 import android.text.InputType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,6 +18,7 @@ import kotlinx.coroutines.test.runTest
 import org.fcitx.fcitx5.android.common.handwriting.HandwritingBackend
 import org.fcitx.fcitx5.android.common.handwriting.HandwritingCandidate
 import org.fcitx.fcitx5.android.common.handwriting.HandwritingError
+import org.fcitx.fcitx5.android.common.handwriting.HandwritingException
 import org.fcitx.fcitx5.android.common.handwriting.HandwritingMode
 import org.fcitx.fcitx5.android.common.handwriting.HandwritingModelState
 import org.fcitx.fcitx5.android.common.handwriting.HandwritingRecognitionRequest
@@ -56,6 +58,9 @@ class HandwritingControllerTest {
         backend: HandwritingBackend,
         pauseMs: Long = 600L,
         commit: (String) -> Boolean = { false },
+        pluginAvailability: () -> HandwritingPluginAvailability = {
+            HandwritingPluginAvailability.UNKNOWN
+        },
     ): HandwritingController = HandwritingController(
         scope = scope.backgroundScope,
         backend = backend,
@@ -63,6 +68,7 @@ class HandwritingControllerTest {
         pauseMs = pauseMs,
         clock = { 0L },
         commit = commit,
+        pluginAvailability = pluginAvailability,
     )
 
     private fun HandwritingController.drawStroke(
@@ -521,6 +527,178 @@ class HandwritingControllerTest {
         advanceUntilIdle()
         assertEquals(1, backend.requests.size)
     }
+
+    @Test
+    fun `missing plugin shows plugin unavailable without calling backend and blocks retries`() = runTest {
+        val backend = FakeHandwritingBackend(HandwritingModelState.NOT_DOWNLOADED)
+        val controller = newController(
+            this,
+            backend,
+            pluginAvailability = { HandwritingPluginAvailability.MISSING },
+        )
+        advanceUntilIdle()
+
+        assertEquals(
+            HandwritingState.Error(HandwritingError.PLUGIN_UNAVAILABLE),
+            controller.state.value,
+        )
+        assertTrue(backend.refreshModes.isEmpty())
+        controller.drawStroke()
+        assertFalse(controller.hasInk())
+        controller.onModelRequested(wifiOnly = false)
+        controller.onModelRetry(wifiOnly = false)
+        controller.onModelAction(wifiOnly = false)
+        advanceUntilIdle()
+        assertTrue(backend.downloads.isEmpty())
+        assertTrue(backend.requests.isEmpty())
+        assertEquals(
+            HandwritingState.Error(HandwritingError.PLUGIN_UNAVAILABLE),
+            controller.state.value,
+        )
+    }
+
+    @Test
+    fun `incompatible plugin maps to unsupported and blocks downloads`() = runTest {
+        val backend = FakeHandwritingBackend(HandwritingModelState.NOT_DOWNLOADED)
+        val controller = newController(
+            this,
+            backend,
+            pluginAvailability = { HandwritingPluginAvailability.INCOMPATIBLE },
+        )
+        advanceUntilIdle()
+
+        assertEquals(
+            HandwritingState.Error(HandwritingError.UNSUPPORTED),
+            controller.state.value,
+        )
+        assertTrue(backend.refreshModes.isEmpty())
+        controller.onModelRequested(wifiOnly = false)
+        advanceUntilIdle()
+        assertTrue(backend.downloads.isEmpty())
+    }
+
+    @Test
+    fun `plugin unavailable download exception maps to plugin error and disables retry loop`() = runTest {
+        val backend = FakeHandwritingBackend(HandwritingModelState.NOT_DOWNLOADED)
+        backend.downloadHandler = { _, _ ->
+            throw HandwritingException(HandwritingError.PLUGIN_UNAVAILABLE)
+        }
+        val controller = newController(this, backend)
+        advanceUntilIdle()
+
+        controller.onModelRequested(wifiOnly = false)
+        advanceUntilIdle()
+        assertEquals(1, backend.downloads.size)
+        assertEquals(
+            HandwritingState.Error(HandwritingError.PLUGIN_UNAVAILABLE),
+            controller.state.value,
+        )
+
+        controller.onModelRetry(wifiOnly = false)
+        controller.onModelRequested(wifiOnly = false)
+        advanceUntilIdle()
+        assertEquals(1, backend.downloads.size)
+        assertEquals(
+            HandwritingState.Error(HandwritingError.PLUGIN_UNAVAILABLE),
+            controller.state.value,
+        )
+    }
+
+    @Test
+    fun `unsupported download exception maps to unsupported without retry`() = runTest {
+        val backend = FakeHandwritingBackend(HandwritingModelState.NOT_DOWNLOADED)
+        backend.downloadHandler = { _, _ ->
+            throw HandwritingException(HandwritingError.UNSUPPORTED)
+        }
+        val controller = newController(this, backend)
+        advanceUntilIdle()
+
+        controller.onModelRequested(wifiOnly = false)
+        advanceUntilIdle()
+        assertEquals(
+            HandwritingState.Error(HandwritingError.UNSUPPORTED),
+            controller.state.value,
+        )
+        controller.onModelRetry(wifiOnly = false)
+        advanceUntilIdle()
+        assertEquals(1, backend.downloads.size)
+    }
+
+    @Test
+    fun `plugin unavailable recognition exception retains ink and reports plugin error`() = runTest {
+        val backend = FakeHandwritingBackend()
+        backend.recognizeHandler = {
+            throw HandwritingException(HandwritingError.PLUGIN_UNAVAILABLE)
+        }
+        val controller = newController(this, backend)
+        advanceUntilIdle()
+
+        controller.drawStroke()
+        controller.recognizeNow()
+        advanceUntilIdle()
+
+        assertEquals(1, backend.requests.size)
+        assertEquals(
+            HandwritingState.Error(HandwritingError.PLUGIN_UNAVAILABLE),
+            controller.state.value,
+        )
+        assertTrue(controller.hasInk())
+    }
+
+    @Test
+    fun `cancelling download resets waiting state and allows retry`() = runTest {
+        val backend = FakeHandwritingBackend(HandwritingModelState.NOT_DOWNLOADED)
+        val gate = CompletableDeferred<Unit>()
+        backend.downloadHandler = { _, _ ->
+            backend.setModelState(HandwritingModelState.DOWNLOADING)
+            gate.await()
+        }
+        val controller = newController(this, backend)
+        advanceUntilIdle()
+
+        controller.onModelRequested(wifiOnly = true)
+        runCurrent()
+        assertEquals(
+            HandwritingState.ModelRequired(HandwritingModelState.DOWNLOADING),
+            controller.state.value,
+        )
+
+        controller.onModelCancel()
+        advanceUntilIdle()
+        assertEquals(1, backend.downloads.size)
+        assertEquals(
+            HandwritingState.ModelRequired(HandwritingModelState.NOT_DOWNLOADED),
+            controller.state.value,
+        )
+
+        backend.downloadHandler = { _, _ -> backend.setModelState(HandwritingModelState.READY) }
+        controller.onModelRequested(wifiOnly = true)
+        advanceUntilIdle()
+        assertEquals(2, backend.downloads.size)
+        assertEquals(HandwritingState.Idle, controller.state.value)
+    }
+
+    @Test
+    fun `plugin becomes available on window show recovers from plugin error`() = runTest {
+        val backend = FakeHandwritingBackend(HandwritingModelState.READY)
+        var availability = HandwritingPluginAvailability.MISSING
+        val controller = newController(
+            this,
+            backend,
+            pluginAvailability = { availability },
+        )
+        advanceUntilIdle()
+        assertEquals(
+            HandwritingState.Error(HandwritingError.PLUGIN_UNAVAILABLE),
+            controller.state.value,
+        )
+
+        availability = HandwritingPluginAvailability.AVAILABLE
+        controller.onWindowShown()
+        advanceUntilIdle()
+        assertEquals(HandwritingState.Idle, controller.state.value)
+        assertTrue(backend.refreshModes.isNotEmpty())
+    }
 }
 
 /**
@@ -553,10 +731,10 @@ private class FakeHandwritingBackend(
     var closed = false
 
     /** refresh 行为。 */
-    var refreshHandler: suspend (HandwritingMode) -> Unit = {}
+    var refreshHandler: suspend (HandwritingMode) -> Unit = { _ -> }
 
     /** download 行为。 */
-    var downloadHandler: suspend (HandwritingMode, Boolean) -> Unit = {}
+    var downloadHandler: suspend (HandwritingMode, Boolean) -> Unit = { _, _ -> }
 
     /** recognize 行为。 */
     var recognizeHandler: suspend (HandwritingRecognitionRequest) -> List<HandwritingCandidate> = {
@@ -575,7 +753,14 @@ private class FakeHandwritingBackend(
 
     override suspend fun downloadModel(mode: HandwritingMode, wifiOnly: Boolean) {
         downloads += mode to wifiOnly
-        downloadHandler(mode, wifiOnly)
+        try {
+            downloadHandler(mode, wifiOnly)
+        } catch (ce: CancellationException) {
+            if (_modelState.value == HandwritingModelState.DOWNLOADING) {
+                _modelState.value = HandwritingModelState.NOT_DOWNLOADED
+            }
+            throw ce
+        }
     }
 
     override suspend fun recognize(request: HandwritingRecognitionRequest): List<HandwritingCandidate> {

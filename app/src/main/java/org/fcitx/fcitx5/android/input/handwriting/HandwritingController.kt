@@ -16,6 +16,7 @@ import kotlinx.coroutines.launch
 import org.fcitx.fcitx5.android.common.handwriting.HandwritingBackend
 import org.fcitx.fcitx5.android.common.handwriting.HandwritingCandidate
 import org.fcitx.fcitx5.android.common.handwriting.HandwritingError
+import org.fcitx.fcitx5.android.common.handwriting.HandwritingException
 import org.fcitx.fcitx5.android.common.handwriting.HandwritingInk
 import org.fcitx.fcitx5.android.common.handwriting.HandwritingInkPoint
 import org.fcitx.fcitx5.android.common.handwriting.HandwritingMode
@@ -47,6 +48,7 @@ import org.fcitx.fcitx5.android.input.phrase.PhraseEditorKey
  * @param pauseMs 抬手后自动识别 debounce 毫秒数（默认 600，Task 0 可调）。
  * @param clock 单调时钟（毫秒），用于记录活动时间，便于测试注入。
  * @param commit 候选提交回调；返回 true 表示已成功写入宿主输入连接。
+ * @param pluginAvailability 插件 provider 可用性探测（纯 JVM 注入；默认 UNKNOWN 由后端错误兜底）。
  */
 class HandwritingController(
     private val scope: CoroutineScope,
@@ -55,6 +57,9 @@ class HandwritingController(
     pauseMs: Long = HandwritingRecognitionPolicy.DEFAULT_PAUSE_MS,
     private val clock: () -> Long = { System.nanoTime() / 1_000_000L },
     private val commit: (String) -> Boolean = { false },
+    private val pluginAvailability: () -> HandwritingPluginAvailability = {
+        HandwritingPluginAvailability.UNKNOWN
+    },
 ) {
     /** 规范化后的 debounce 毫秒数。 */
     private val pauseMs: Long = HandwritingRecognitionPolicy.normalizePauseMs(pauseMs)
@@ -80,6 +85,10 @@ class HandwritingController(
     /** 当前是否已销毁（不再接受输入/请求）。 */
     @Volatile
     private var closed: Boolean = false
+
+    /** 最近一次探测到的插件 provider 可用性。 */
+    @Volatile
+    private var pluginState: HandwritingPluginAvailability = HandwritingPluginAvailability.UNKNOWN
 
     /** 识别请求递增 id。 */
     private var requestCounter: Long = 0L
@@ -120,7 +129,10 @@ class HandwritingController(
     }
 
     init {
-        refreshModelState()
+        val availability = updatePluginAvailability()
+        if (!applyUnavailableState(availability)) {
+            refreshModelState()
+        }
     }
 
     /**
@@ -131,7 +143,7 @@ class HandwritingController(
      * @param t 事件时间（毫秒）。
      */
     fun onStrokeStart(x: Float, y: Float, t: Long) {
-        if (closed || isSensitive) return
+        if (closed || isSensitive || isPluginUnavailable()) return
         cancelDebounce()
         if (!buffer.beginStroke(x, y, t)) return
         generation += 1L
@@ -147,7 +159,7 @@ class HandwritingController(
      * @param t 事件时间（毫秒）。
      */
     fun onStrokeMove(x: Float, y: Float, t: Long) {
-        if (closed || isSensitive) return
+        if (closed || isSensitive || isPluginUnavailable()) return
         if (buffer.addPoint(x, y, t)) {
             generation += 1L
             lastActivityAt = clock()
@@ -160,7 +172,7 @@ class HandwritingController(
     /** 抬手结束当前 stroke；有笔迹时安排 debounce 自动识别。 */
     fun onStrokeEnd() {
         if (closed) return
-        if (isSensitive) {
+        if (isSensitive || isPluginUnavailable()) {
             buffer.cancelStroke()
             return
         }
@@ -190,19 +202,19 @@ class HandwritingController(
             lastActivityAt = clock()
         }
         invalidateRequests()
-        _state.value = HandwritingState.Idle
+        _state.value = clearedState()
     }
 
     /** 撤销最后一次笔迹并作废在途结果。 */
     fun onUndo() {
-        if (closed || isSensitive) return
+        if (closed || isSensitive || isPluginUnavailable()) return
         cancelDebounce()
         if (buffer.undo()) {
             generation += 1L
             lastActivityAt = clock()
         }
         invalidateRequests()
-        _state.value = HandwritingState.Idle
+        _state.value = clearedState()
     }
 
     /** 清空全部笔迹/候选并作废在途结果。 */
@@ -212,12 +224,12 @@ class HandwritingController(
         generation += 1L
         lastActivityAt = clock()
         invalidateRequests()
-        _state.value = HandwritingState.Idle
+        _state.value = clearedState()
     }
 
     /** 显式识别按钮：取消防抖并立即排队识别（有笔迹时）。 */
     fun recognizeNow() {
-        if (closed || isSensitive) return
+        if (closed || isSensitive || isPluginUnavailable()) return
         cancelDebounce()
         recognizeIfPossible()
     }
@@ -229,7 +241,7 @@ class HandwritingController(
         generation += 1L
         lastActivityAt = clock()
         invalidateRequests()
-        _state.value = HandwritingState.Idle
+        _state.value = clearedState()
     }
 
     /**
@@ -258,7 +270,7 @@ class HandwritingController(
         generation += 1L
         lastActivityAt = clock()
         invalidateRequests()
-        _state.value = HandwritingState.Idle
+        _state.value = clearedState()
         return true
     }
 
@@ -290,7 +302,10 @@ class HandwritingController(
             generation += 1L
             lastActivityAt = clock()
             invalidateRequests()
-            _state.value = HandwritingState.Idle
+            _state.value = clearedState()
+        } else {
+            val availability = updatePluginAvailability()
+            applyUnavailableState(availability)
         }
     }
 
@@ -301,6 +316,9 @@ class HandwritingController(
      */
     fun onModelRequested(wifiOnly: Boolean = true) {
         if (closed || isSensitive) return
+        val availability = updatePluginAvailability()
+        if (applyUnavailableState(availability)) return
+        if (isPluginErrorState()) return
         val current = _state.value
         if (current is HandwritingState.Error && current.error == HandwritingError.DOWNLOAD_FAILED) {
             _state.value = HandwritingState.ModelRequired(backend.modelState.value)
@@ -311,6 +329,10 @@ class HandwritingController(
                 backend.downloadModel(mode, wifiOnly)
             } catch (ce: CancellationException) {
                 throw ce
+            } catch (e: HandwritingException) {
+                if (!closed && !isSensitive) {
+                    handleBackendError(e.error, recognition = false)
+                }
             } catch (t: Throwable) {
                 if (!closed && !isSensitive) {
                     _state.value = HandwritingState.Error(HandwritingError.DOWNLOAD_FAILED)
@@ -326,6 +348,9 @@ class HandwritingController(
      */
     fun onModelRetry(wifiOnly: Boolean = true) {
         if (closed || isSensitive) return
+        val availability = updatePluginAvailability()
+        if (applyUnavailableState(availability)) return
+        if (isPluginErrorState()) return
         val state = _state.value
         if (state is HandwritingState.Error && state.error == HandwritingError.DOWNLOAD_FAILED) {
             onModelRequested(wifiOnly)
@@ -344,6 +369,19 @@ class HandwritingController(
     /** 模型卡片操作别名（由 UI 直接调用）。 */
     fun onModelAction(wifiOnly: Boolean = true) = onModelRetry(wifiOnly)
 
+    /**
+     * 取消正在等待的模型下载：停止当前协程等待并回到模型未下载状态；底层下载 Task 是否可中止
+     * 由插件后端负责（`PluginHandwritingBackend` 在取消时将 DOWNLOADING 复位为 NOT_DOWNLOADED）。
+     */
+    fun onModelCancel() {
+        if (closed) return
+        downloadJob?.cancel()
+        downloadJob = null
+        if (!isSensitive && _state.value !is HandwritingState.Error) {
+            _state.value = HandwritingState.ModelRequired(backend.modelState.value)
+        }
+    }
+
     /** IME 窗口隐藏：清空笔迹/候选并作废在途结果（保留 worker 供同实例 onWindowShown 复用）。 */
     fun onWindowHidden() {
         if (closed) return
@@ -352,12 +390,17 @@ class HandwritingController(
         generation += 1L
         lastActivityAt = clock()
         invalidateRequests()
-        _state.value = HandwritingState.Idle
+        _state.value = clearedState()
     }
 
-    /** IME 窗口重新显示：刷新模型状态并按需提示模型未就绪。 */
+    /** IME 窗口重新显示：重新探测插件可用性并刷新模型状态。 */
     fun onWindowShown() {
         if (closed) return
+        val availability = updatePluginAvailability()
+        if (applyUnavailableState(availability)) return
+        if (isPluginErrorState()) {
+            _state.value = HandwritingState.Idle
+        }
         refreshModelState()
         if (!isSensitive) {
             val model = backend.modelState.value
@@ -426,7 +469,7 @@ class HandwritingController(
 
     /** 检查模型/笔迹/隐私后把请求放入单飞队列。 */
     private fun recognizeIfPossible() {
-        if (closed || isSensitive) return
+        if (closed || isSensitive || isPluginUnavailable()) return
         if (!buffer.hasInk) {
             _state.value = HandwritingState.Idle
             return
@@ -482,6 +525,11 @@ class HandwritingController(
                 )
             } catch (ce: CancellationException) {
                 throw ce
+            } catch (e: HandwritingException) {
+                if (isCurrent(job)) {
+                    handleBackendError(e.error, recognition = true)
+                }
+                continue
             } catch (t: Throwable) {
                 if (isCurrent(job)) {
                     _state.value = HandwritingState.Error(HandwritingError.RECOGNITION_FAILED)
@@ -503,6 +551,7 @@ class HandwritingController(
     private fun isCurrent(job: RecognitionJob): Boolean =
         !closed &&
             !isSensitive &&
+            !isPluginUnavailable() &&
             job.requestId == latestRequestId &&
             job.generation == generation
 
@@ -514,7 +563,7 @@ class HandwritingController(
 
     /** 处理模型状态流变化：未就绪时给出 ModelRequired，就绪后恢复 Idle（保留笔迹）。 */
     private fun handleModelState(state: HandwritingModelState) {
-        if (closed || isSensitive) return
+        if (closed || isSensitive || isPluginUnavailable() || isPluginErrorState()) return
         val current = _state.value
         when {
             state == HandwritingModelState.READY -> {
@@ -536,7 +585,7 @@ class HandwritingController(
 
     /** 发起一次模型状态刷新（忽略异常，保留后端当前 StateFlow 值）。 */
     private fun refreshModelState() {
-        if (closed) return
+        if (closed || isPluginUnavailable()) return
         refreshJob?.cancel()
         refreshJob = scope.launch {
             try {
@@ -545,6 +594,94 @@ class HandwritingController(
                 throw ce
             } catch (t: Throwable) {
                 // 模型状态由 backend.modelState 暴露；刷新失败不覆盖现有状态/笔迹。
+            }
+        }
+    }
+
+    /** 重新探测插件可用性；异常按 UNKNOWN 处理，由后端错误兜底。 */
+    private fun updatePluginAvailability(): HandwritingPluginAvailability {
+        val next = try {
+            pluginAvailability()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            HandwritingPluginAvailability.UNKNOWN
+        }
+        // UNKNOWN 不能覆盖后端已明确报告的 PLUGIN_UNAVAILABLE/UNSUPPORTED；等探测明确恢复。
+        pluginState = if (next == HandwritingPluginAvailability.UNKNOWN && isPluginUnavailable()) {
+            pluginState
+        } else {
+            next
+        }
+        return pluginState
+    }
+
+    /** 插件是否明确不可用（未安装或不兼容）。 */
+    private fun isPluginUnavailable(): Boolean =
+        pluginState == HandwritingPluginAvailability.MISSING ||
+            pluginState == HandwritingPluginAvailability.INCOMPATIBLE
+
+    /** 当前状态是否为插件不可用/不支持错误。 */
+    private fun isPluginErrorState(): Boolean {
+        val current = _state.value
+        return current is HandwritingState.Error &&
+            (current.error == HandwritingError.PLUGIN_UNAVAILABLE ||
+                current.error == HandwritingError.UNSUPPORTED)
+    }
+
+    /** 清理/取消后应回到的状态：插件不可用时保留明确提示而不是吞成 Idle。 */
+    private fun clearedState(): HandwritingState = when (pluginState) {
+        HandwritingPluginAvailability.MISSING ->
+            HandwritingState.Error(HandwritingError.PLUGIN_UNAVAILABLE)
+        HandwritingPluginAvailability.INCOMPATIBLE ->
+            HandwritingState.Error(HandwritingError.UNSUPPORTED)
+        HandwritingPluginAvailability.AVAILABLE,
+        HandwritingPluginAvailability.UNKNOWN -> HandwritingState.Idle
+    }
+
+    /** 将插件可用性探测结果映射为不可用状态；可用/未知返回 false。 */
+    private fun applyUnavailableState(availability: HandwritingPluginAvailability): Boolean {
+        val error = when (availability) {
+            HandwritingPluginAvailability.MISSING -> HandwritingError.PLUGIN_UNAVAILABLE
+            HandwritingPluginAvailability.INCOMPATIBLE -> HandwritingError.UNSUPPORTED
+            HandwritingPluginAvailability.AVAILABLE,
+            HandwritingPluginAvailability.UNKNOWN -> return false
+        }
+        cancelDebounce()
+        buffer.clear()
+        generation += 1L
+        invalidateRequests()
+        if (!isSensitive) {
+            _state.value = HandwritingState.Error(error)
+        }
+        return true
+    }
+
+    /**
+     * 将后端抛出的类型化错误映射为控制器状态（PLUGIN_UNAVAILABLE/UNSUPPORTED/DOWNLOAD_FAILED/
+     * RECOGNITION_FAILED）；不记录笔迹/候选内容。
+     */
+    private fun handleBackendError(error: HandwritingError, recognition: Boolean) {
+        if (closed || isSensitive) return
+        when (error) {
+            HandwritingError.PLUGIN_UNAVAILABLE -> {
+                pluginState = HandwritingPluginAvailability.MISSING
+                _state.value = HandwritingState.Error(HandwritingError.PLUGIN_UNAVAILABLE)
+            }
+            HandwritingError.UNSUPPORTED -> {
+                pluginState = HandwritingPluginAvailability.INCOMPATIBLE
+                _state.value = HandwritingState.Error(HandwritingError.UNSUPPORTED)
+            }
+            HandwritingError.DOWNLOAD_FAILED,
+            HandwritingError.CANCELLED,
+            HandwritingError.DISPOSED -> {
+                _state.value = HandwritingState.Error(
+                    if (recognition) HandwritingError.RECOGNITION_FAILED
+                    else HandwritingError.DOWNLOAD_FAILED
+                )
+            }
+            HandwritingError.RECOGNITION_FAILED -> {
+                _state.value = HandwritingState.Error(HandwritingError.RECOGNITION_FAILED)
             }
         }
     }

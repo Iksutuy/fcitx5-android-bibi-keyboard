@@ -69,6 +69,37 @@ class HandwritingWindowRouterTest {
     }
 
     @Test
+    fun `rebuilt keyboard with enabled re-enters handwriting`() {
+        assertEquals(
+            HandwritingWindowRoute.ShowHandwriting(replace = true),
+            router.route(
+                HandwritingRouteEvent.Toggle,
+                request(
+                    enabled = true,
+                    currentWindow = HandwritingWindowKind.Keyboard,
+                    activeHandwritingSessionToken = null,
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun `stale detached active token is replaced on start input`() {
+        assertEquals(
+            HandwritingWindowRoute.ShowHandwriting(replace = true),
+            router.route(
+                HandwritingRouteEvent.StartInput,
+                request(
+                    enabled = true,
+                    currentWindow = HandwritingWindowKind.Keyboard,
+                    inputSessionToken = 21L,
+                    activeHandwritingSessionToken = 20L,
+                ),
+            ),
+        )
+    }
+
+    @Test
     fun `disabled always routes to keyboard`() {
         assertEquals(
             HandwritingWindowRoute.ShowKeyboard,

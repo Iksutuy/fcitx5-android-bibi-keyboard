@@ -82,6 +82,14 @@ class HandwritingPrivacyPolicyTest {
     }
 
     @Test
+    fun `TYPE_NULL and zero input type fail closed`() {
+        val nullInfo = EditorInfo().apply { inputType = InputType.TYPE_NULL }
+        assertTrue(HandwritingPrivacyPolicy.isSensitive(nullInfo, CapabilityFlags.DefaultFlags))
+        assertTrue(HandwritingPrivacyPolicy.isSensitive(key(InputType.TYPE_NULL), CapabilityFlags.DefaultFlags))
+        assertTrue(HandwritingPrivacyPolicy.isSensitive(key(0), CapabilityFlags.DefaultFlags))
+    }
+
+    @Test
     fun `otp number field without password variation or flags is not covered`() {
         // 已知限制：纯数字 OTP 字段通常只上报 TYPE_CLASS_NUMBER，没有密码变体或敏感标记，
         // 系统层面无法与普通数字输入区分；此测试锁定当前行为并提示设备验收范围。

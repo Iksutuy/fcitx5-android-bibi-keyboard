@@ -52,6 +52,9 @@ object HandwritingCanvasMetrics {
 
     /** 状态文本最大行数，超出时保留在可滚动窗口内。 */
     const val STATUS_MAX_LINES = 3
+
+    /** 候选提交失败等临时错误提示的自动消失时间（毫秒）。 */
+    const val TRANSIENT_ERROR_TIMEOUT_MS = 2500L
 }
 
 /**

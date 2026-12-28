@@ -87,8 +87,8 @@ class HandwritingCanvas @JvmOverloads constructor(
     /** 复用 Path：每个 stroke 一个 Path。 */
     private val paths = ArrayList<Path>()
 
-    /** 每条 Path 已追加到的点数，用于增量同步。 */
-    private val renderedPointCounts = ArrayList<Int>()
+    /** 按 stroke 身份缓存已渲染点数与重置决策（淘汰最旧 stroke 时避免索引错位拼接）。 */
+    private val pathCache = HandwritingPathCache()
 
     /** 帧合并器：限制 MOVE 期间重绘频率。 */
     private val frameCoalescer = HandwritingFrameCoalescer()
@@ -137,6 +137,16 @@ class HandwritingCanvas @JvmOverloads constructor(
     fun clear() {
         listener?.onClear()
         clearRenderedPaths()
+        frameCoalescer.reset()
+        invalidateIfVisible()
+    }
+
+    /**
+     * 外部数据源可能变化（提交/敏感/隐藏清理）时请求重绘，让 [onDraw] 重新同步 Path 缓存。
+     *
+     * 由 HandwritingUi 在检测到 Controller 笔迹变化时调用；不可见时保持安静。
+     */
+    fun invalidateInk() {
         frameCoalescer.reset()
         invalidateIfVisible()
     }
@@ -191,7 +201,7 @@ class HandwritingCanvas @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         if (!shouldDraw()) return
-        val strokes = listener?.strokes() ?: return
+        val strokes = listener?.strokes() ?: emptyList()
         syncPaths(strokes)
         for (i in paths.indices) {
             val points = strokes[i]
@@ -205,27 +215,26 @@ class HandwritingCanvas @JvmOverloads constructor(
     }
 
     /**
-     * 增量同步 Path 缓存：stroke 数量减少（撤销/清空/取消）时裁剪，点数增加时只追加新点。
+     * 增量同步 Path 缓存：按 stroke 身份判断是否重置对应 Path（数量减少时裁剪，点数增加时只追加新点）。
      *
      * @param strokes Controller 提供的只读 stroke 列表。
      */
     private fun syncPaths(strokes: List<List<HandwritingInkPoint>>) {
         while (paths.size > strokes.size) {
             paths.removeAt(paths.lastIndex)
-            renderedPointCounts.removeAt(renderedPointCounts.lastIndex)
         }
         while (paths.size < strokes.size) {
             paths.add(Path())
-            renderedPointCounts.add(0)
         }
+        val tokens = strokes.map { it as Any }
+        val pointCounts = IntArray(strokes.size) { strokes[it].size }
+        val steps = pathCache.sync(tokens, pointCounts)
         for (i in strokes.indices) {
             val points = strokes[i]
             val path = paths[i]
-            var rendered = renderedPointCounts[i]
-            if (points.size < rendered) {
-                path.reset()
-                rendered = 0
-            }
+            val step = steps[i]
+            if (step.needsReset) path.reset()
+            var rendered = step.alreadyRendered
             if (points.isNotEmpty() && rendered == 0) {
                 path.moveTo(points[0].x, points[0].y)
                 rendered = 1
@@ -235,7 +244,6 @@ class HandwritingCanvas @JvmOverloads constructor(
                 path.lineTo(point.x, point.y)
                 rendered += 1
             }
-            renderedPointCounts[i] = rendered
         }
     }
 
@@ -243,7 +251,7 @@ class HandwritingCanvas @JvmOverloads constructor(
     private fun clearRenderedPaths() {
         for (path in paths) path.reset()
         paths.clear()
-        renderedPointCounts.clear()
+        pathCache.clear()
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -272,12 +280,15 @@ class HandwritingCanvas @JvmOverloads constructor(
                 return true
             }
             MotionEvent.ACTION_UP -> {
-                val index = event.findPointerIndex(activePointerId)
-                if (index >= 0) {
-                    listener?.onStrokeMove(event.getX(index), event.getY(index), event.eventTime)
-                    listener?.onStrokeEnd()
-                } else {
-                    listener?.onStrokeCancel()
+                val pointerId = activePointerId
+                if (pointerId != MotionEvent.INVALID_POINTER_ID) {
+                    val index = event.findPointerIndex(pointerId)
+                    if (index >= 0) {
+                        listener?.onStrokeMove(event.getX(index), event.getY(index), event.eventTime)
+                        listener?.onStrokeEnd()
+                    } else {
+                        listener?.onStrokeCancel()
+                    }
                 }
                 finishGesture()
                 return true
@@ -292,6 +303,13 @@ class HandwritingCanvas @JvmOverloads constructor(
             MotionEvent.ACTION_POINTER_UP -> {
                 val pointerIndex = event.actionIndex
                 if (event.getPointerId(pointerIndex) == activePointerId) {
+                    // 主指针抬起：结束当前 stroke；后续 ACTION_UP（剩余手指）因 activePointerId 已失效
+                    // 只做手势清理，不再误发 onStrokeCancel。
+                    listener?.onStrokeMove(
+                        event.getX(pointerIndex),
+                        event.getY(pointerIndex),
+                        event.eventTime,
+                    )
                     listener?.onStrokeEnd()
                     activePointerId = MotionEvent.INVALID_POINTER_ID
                     frameCoalescer.reset()
