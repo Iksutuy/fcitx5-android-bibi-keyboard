@@ -31,6 +31,10 @@ Optional add-on APK for Fcitx5 for Android handwriting input (Option B).
 - A model download cannot be cancelled at the Play Services level; closing the window stops waiting and discards the result.
 - ML Kit model download requires network access; recognition after download is offline.
 
+## Release asset
+
+Starting with the follow-up release workflow, the signed plugin APK is published with the main app release as `Fcitx5-BibiKeyboard-Handwriting-Plugin-<version>.apk`. For the existing `v0.4.13` release, the `Handwriting Plugin Asset` workflow can attach the signed plugin asset to that tag; the main and plugin APKs must be signed with the same repository release key.
+
 ## Licensing / distribution
 
 - ML Kit Digital Ink Recognition is proprietary and subject to Google ML Kit terms; AndroidX WorkManager is Apache-2.0. See the repository [NOTICE](../../NOTICE).
