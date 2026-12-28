@@ -80,3 +80,12 @@
 - “返回键盘”会释放当前手写会话（笔迹不跨窗口保留）；`enabled` 保持 true，语义为临时切回键盘，下一次 `onStartInput`/`onStartInputView` 或 InputView 主题/配置重建会按 `enabled` 重新进入手写；长期停留在键盘需在更多菜单关闭手写开关。
 - 无插件探测为 PackageManager 声明级预判（包名/exported/permission）；完整签名与握手校验仍由 provider 客户端负责，若不匹配则后端返回 `UNSUPPORTED`，UI 仍显示“插件或设备不可用”提示且不提供下载/重试按钮。
 - 打开手写时调用 Fcitx `reset()` 清理组合态；若引擎在 reset 时提交 preedit，该既有行为未在真机验证是否会先落入宿主。
+
+
+## 集成后 CI 与评审证据（已执行）
+
+- PR #52 `feat/handwriting-plugin` 最新提交 `a7c2dac84`；云端 `test` run `52350304899` **pass**（app 手写单测、`:compileDebugAndroidTestKotlin` 等）。
+- 云端 Ubuntu build run `52350304913` **pass**；主 APK 权限门禁通过，实测主 APK 无 `INTERNET`/`ACCESS_NETWORK_STATE`、无 `libdigitalink`（详见 [plugin acceptance](2026-12-28-handwriting-plugin-acceptance.md)）。
+- 独立 UI 评审复核：C1 无插件提示/不循环下载、I2 Canvas stroke 身份缓存、I3 外部清空 invalidate、I5 detach/重建/返回、I6 TYPE_NULL/onStartInput fail-closed 均通过；`HandwritingControllerTest` 的 `backgroundScope` 根因已修复（前台 TestScope），云端测试通过。
+- **仍未验证**：真机窗口 attach/detach、更多开关、返回/关闭/Back、主题切换、提交守卫、敏感/PIN/TYPE_NULL、无插件/GMS、模型下载/离线识别/取消、性能/功耗；静态 wiring 测试不能替代运行时验收。
+- 非阻塞 Minor 记录：Wi-Fi-only 说明在状态卡与 CheckBox 重复、GMS 恢复无窗口内刷新入口、从 KawaiiBar 离开手写后 `enabled=true` 但停在键盘（KDoc 已说明）、`expectedHandwritingPluginPackage` 与协议 helper 重复、PackageManager 探测在主线程。

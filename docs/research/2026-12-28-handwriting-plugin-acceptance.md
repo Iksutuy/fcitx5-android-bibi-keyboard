@@ -1,7 +1,7 @@
 # 手写插件 Provider 实现验收说明（Option B）
 
-> 状态：**实现已完成本地提交；本机未运行 Gradle/编译/单测（按计划与 Lead 约束），真机尚未验证。**
-> 以下打勾项均须在云端 CI 与目标设备实际执行后再勾选；本文不伪造任何通过结果。
+> 状态：**实现已完成；云端 PR #52 `test` 通过（含 `lib:common`、`lib:handwriting-mlkit`、`plugin:handwriting-mlkit`、app 手写单测）、Ubuntu release 构建与主 APK 权限门禁通过；独立静态评审通过；真机/真实 ML Kit/GMS 尚未验证。**
+> 以下未打勾项仍须在目标设备实际执行；本文不伪造任何通过结果。
 
 ## 范围
 
@@ -13,7 +13,7 @@
 - 共享协议与模型：`lib:common` 的 `common.handwriting` 包与 AIDL（`IHandwritingRecognitionProvider` 等）。
 - ML Kit 后端：`lib:handwriting-mlkit`（仅插件依赖，ML Kit 类型不外泄）。
 - 可选插件 APK：`plugin:handwriting-mlkit`（独立 applicationId、自定义 AIDL Service、自行声明网络权限）。
-- UI（窗口/Canvas/Controller/候选栏/开关/隐私）由另一分支实现，本提交未改动。
+- UI（窗口/Canvas/Controller/候选栏/开关/隐私）已由 UI 分支合并到同一 PR；集成后 `test` 通过。
 
 ## 协议与关键契约
 
@@ -136,3 +136,16 @@ find plugin/handwriting-mlkit/build/intermediates -path '*merged_manifest*releas
 3. UI 分支的 Controller 已对 `refreshModelState`/`recognize`/`downloadModel` 做 try/catch；本分支 `refreshModelState` 不因无插件/UNSUPPORTED 抛异常，状态经 StateFlow 暴露。
 4. 权限门禁豁免最小化为单文件白名单；若后续新增需要网络权限的插件，必须另行评审，不得扩大本豁免。
 5. 协议已升至 v2（新增 sessionToken）：旧 v1 插件 APK 会被握手拒绝并显示 `UNSUPPORTED`；升级主应用与插件需配套发布。
+
+
+## 当前云端与 API 证据（已执行）
+
+- PR #52：`feat/handwriting-plugin`；最新代码提交 `a7c2dac84`（GMS 错误码端到端修复）。
+- 云端 `test` run `52350304899`：**pass**（含 `:lib:common`、`:lib:handwriting-mlkit`、`:plugin:handwriting-mlkit` 单测、app `Handwriting*Test`、androidTest 编译）。
+- 云端 `build_pull_request (ubuntu-24.04)` run `52350304913`：**pass**；步骤包含源 manifest 权限门禁、主 app merged manifest 权限门禁、主 APK 权限门禁。macOS runner 本次排队 15 分钟后由 GitHub 取消（runner 未分配），Windows 构建仍在排队/运行，均不改变上述 Linux 证据；非必需检查。
+- 下载该 run 的 Linux 产物后实测：
+  - 主 APK（`app/...-release-unsigned.apk`）`aapt2 dump permissions` **无** `INTERNET`/`ACCESS_NETWORK_STATE`；`unzip -l` **无** `libdigitalink`/ML Kit 条目。
+  - 插件 APK（`plugin/handwriting-mlkit/...-release-unsigned.apk`）权限含 `INTERNET`、`ACCESS_NETWORK_STATE`、`WAKE_LOCK`、`RECEIVE_BOOT_COMPLETED`、`FOREGROUND_SERVICE`、`REQUEST_DELETE_PACKAGES`；包含 `libdigitalink.so`。权限集合与 `scripts/test_check_android_permissions.py` 锁定范围一致。
+  - 两个 APK 均为 **release unsigned**，设备安装需使用仓库正式签名/调试签名构建；当前未生成可安装产物，不当作已完成真机验收。
+- 独立静态评审：provider/core 评审通过（GMS 状态回归已在 `4716b5522`/`a7c2dac84` 修复）；UI 评审通过。评审均无本地 Gradle/设备运行证据。
+- 注意：插件合并 manifest 中 WorkManager/ML Kit 组件尚未纳入 CI 自动门禁（仅源 manifest 白名单 + 手动核对）；设备验证时需 `aapt2 dump xmltree`/`dumpsys package` 复核。
