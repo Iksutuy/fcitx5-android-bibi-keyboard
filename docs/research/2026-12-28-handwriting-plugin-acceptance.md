@@ -148,4 +148,4 @@ find plugin/handwriting-mlkit/build/intermediates -path '*merged_manifest*releas
   - 插件 APK（`plugin/handwriting-mlkit/...-release-unsigned.apk`）权限含 `INTERNET`、`ACCESS_NETWORK_STATE`、`WAKE_LOCK`、`RECEIVE_BOOT_COMPLETED`、`FOREGROUND_SERVICE`、`REQUEST_DELETE_PACKAGES`；包含 `libdigitalink.so`。权限集合与 `scripts/test_check_android_permissions.py` 锁定范围一致。
   - 两个 APK 均为 **release unsigned**，设备安装需使用仓库正式签名/调试签名构建；当前未生成可安装产物，不当作已完成真机验收。
 - 独立静态评审：provider/core 评审通过（GMS 状态回归已在 `4716b5522`/`a7c2dac84` 修复）；UI 评审通过。评审均无本地 Gradle/设备运行证据。
-- 注意：插件合并 manifest 中 WorkManager/ML Kit 组件尚未纳入 CI 自动门禁（仅源 manifest 白名单 + 手动核对）；设备验证时需 `aapt2 dump xmltree`/`dumpsys package` 复核。
+- 插件 APK 权限已纳入自动门禁（`--handwriting-plugin` 有界 allowlist，CI run `52358118055` pass）；插件合并 manifest 的 WorkManager 组件仍建议设备验证时用 `aapt2 dump xmltree`/`dumpsys package` 复核。

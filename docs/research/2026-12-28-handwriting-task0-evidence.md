@@ -4,12 +4,13 @@
 
 - 实现分支：`feat/handwriting-plugin`，PR #52。
 - 主应用不依赖 ML Kit；插件 `plugin/handwriting-mlkit` 独立持有 ML Kit 与模型下载。
-- 云端 `test` pass（run `52350304899`）：四个模块手写单测与插件/主应用编译通过。
-- 云端 Ubuntu release 构建 pass（run `52350304913`）；主 APK 源/合并 manifest 与 APK 权限门禁均通过。
+- 云端 `test` pass（最新代码 run `52358118059`）：四个模块手写单测、Python 门禁测试与插件/主应用编译通过。
+- 云端 Ubuntu release 构建 pass（最新 run `52358118055`）；主 APK 源/合并 manifest、主 APK 权限门禁与插件 APK 权限门禁均通过。
 - 实测产物：
   - 主 APK：无 INTERNET/ACCESS_NETWORK_STATE，无 libdigitalink。
   - 插件 APK：含 INTERNET/ACCESS_NETWORK_STATE + WorkManager 合并权限（WAKE_LOCK/RECEIVE_BOOT_COMPLETED/FOREGROUND_SERVICE）及 libdigitalink。
 - 权限脚本仅精确豁免 `plugin/handwriting-mlkit/src/main/AndroidManifest.xml` 的 INTERNET/ACCESS_NETWORK_STATE；33 个 Python 门禁测试通过；主 APK gate 未放宽。
+- 新增插件 APK 权限自动门禁：`scripts/check_apk_permissions.py --handwriting-plugin` 只允许有界的 ML Kit/WorkManager 权限集合（INTERNET/ACCESS_NETWORK_STATE/WAKE_LOCK/RECEIVE_BOOT_COMPLETED/FOREGROUND_SERVICE/REQUEST_DELETE_PACKAGES + dynamic receiver 权限），任何其他权限失败；主 APK 门禁不变。33 个 APK 门禁 Python 测试通过，CI run `52358118055` 的 Ubuntu build 步骤已执行该门禁并 pass。
 
 ## 尚未完成（必须在真机/目标设备执行）
 
