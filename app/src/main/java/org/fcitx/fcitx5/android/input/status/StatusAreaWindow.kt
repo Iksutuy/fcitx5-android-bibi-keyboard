@@ -26,6 +26,7 @@ import org.fcitx.fcitx5.android.input.dependency.fcitx
 import org.fcitx.fcitx5.android.input.dependency.inputMethodService
 import org.fcitx.fcitx5.android.input.dependency.theme
 import org.fcitx.fcitx5.android.input.editorinfo.EditorInfoWindow
+import org.fcitx.fcitx5.android.input.status.StatusAreaEntry.Android.Type.Handwriting
 import org.fcitx.fcitx5.android.input.status.StatusAreaEntry.Android.Type.InputMethod
 import org.fcitx.fcitx5.android.input.status.StatusAreaEntry.Android.Type.Keyboard
 import org.fcitx.fcitx5.android.input.status.StatusAreaEntry.Android.Type.ReloadConfig
@@ -55,30 +56,40 @@ class StatusAreaWindow : InputWindow.ExtendedInputWindow<StatusAreaWindow>(),
 
     private val editorInfoInspector by AppPrefs.getInstance().internal.editorInfoInspector
 
-    private val staticEntries by lazy {
-        arrayOf(
-            StatusAreaEntry.Android(
-                context.getString(R.string.theme),
-                R.drawable.ic_baseline_palette_24,
-                ThemeList
-            ),
-            StatusAreaEntry.Android(
-                context.getString(R.string.input_method_options),
-                R.drawable.ic_baseline_language_24,
-                InputMethod
-            ),
-            StatusAreaEntry.Android(
-                context.getString(R.string.reload_config),
-                R.drawable.ic_baseline_sync_24,
-                ReloadConfig
-            ),
-            StatusAreaEntry.Android(
-                context.getString(R.string.virtual_keyboard),
-                R.drawable.ic_baseline_keyboard_24,
-                Keyboard
-            )
+    private val handwritingPrefs = AppPrefs.getInstance().handwriting
+
+    /** 最近一次 Fcitx 状态栏动作；切换开关后用于重建完整条目列表（避免丢失 fcitx 条目）。 */
+    private var lastActions: Array<Action> = arrayOf()
+
+    private fun staticEntries(): Array<StatusAreaEntry> = arrayOf<StatusAreaEntry>(
+        StatusAreaEntry.Android(
+            context.getString(R.string.theme),
+            R.drawable.ic_baseline_palette_24,
+            ThemeList
+        ),
+        StatusAreaEntry.Android(
+            context.getString(R.string.input_method_options),
+            R.drawable.ic_baseline_language_24,
+            InputMethod
+        ),
+        StatusAreaEntry.Android(
+            context.getString(R.string.reload_config),
+            R.drawable.ic_baseline_sync_24,
+            ReloadConfig
+        ),
+        StatusAreaEntry.Android(
+            context.getString(R.string.virtual_keyboard),
+            R.drawable.ic_baseline_keyboard_24,
+            Keyboard
+        ),
+        StatusAreaEntry.Android(
+            context.getString(R.string.handwriting),
+            R.drawable.ic_baseline_handwriting_24,
+            Handwriting,
+            active = handwritingPrefs.enabled.getValue(),
+            toggleable = true,
         )
-    }
+    )
 
     private fun activateAction(action: Action) {
         fcitx.launchOnReady {
@@ -152,6 +163,7 @@ class StatusAreaWindow : InputWindow.ExtendedInputWindow<StatusAreaWindow>(),
                         }
                         Keyboard -> AppUtil.launchMainToKeyboard(context)
                         ThemeList -> AppUtil.launchMainToThemeList(context)
+                        Handwriting -> toggleHandwriting()
                     }
                 }
             }
@@ -173,10 +185,37 @@ class StatusAreaWindow : InputWindow.ExtendedInputWindow<StatusAreaWindow>(),
     }
 
     override fun onStatusAreaUpdate(actions: Array<Action>) {
+        lastActions = actions
+        updateEntries()
+    }
+
+    /**
+     * 重建条目列表（静态条目 + Fcitx 动作），使“手写输入”真实 Switch 的 active 状态始终与
+     * 持久化偏好一致。
+     */
+    private fun updateEntries() {
         adapter.entries = arrayOf(
-            *staticEntries,
-            *Array(actions.size) { StatusAreaEntry.fromAction(actions[it]) }
+            *staticEntries(),
+            *Array(lastActions.size) { StatusAreaEntry.fromAction(lastActions[it]) }
         )
+    }
+
+    /**
+     * 切换“手写输入”开关：持久化 enabled；敏感字段/未知 EditorInfo 时仍保存开关但强制键盘并
+     * 提示不可用；随后由服务路由到当前字段对应的手写或键盘窗口（不启动 Activity）。
+     */
+    private fun toggleHandwriting() {
+        val enabled = !handwritingPrefs.enabled.getValue()
+        handwritingPrefs.enabled.setValue(enabled)
+        if (enabled && !service.currentInputAllowsHandwriting()) {
+            Toast.makeText(
+                service,
+                R.string.handwriting_sensitive_unavailable,
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+        updateEntries()
+        service.rerouteHandwritingWindow()
     }
 
     override fun onCreateView() = view

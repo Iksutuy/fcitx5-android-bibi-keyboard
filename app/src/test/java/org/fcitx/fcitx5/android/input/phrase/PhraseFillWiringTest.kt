@@ -104,9 +104,13 @@ class PhraseFillWiringTest {
         val body = source.substring(start, end)
         assertTrue("must ask controller whether to restore", body.contains("shouldRestorePhraseWindow()"))
         val restoreIndex = body.indexOf("windowManager.attachWindow(PhraseWindow())")
-        val keyboardIndex = body.indexOf("windowManager.attachWindow(KeyboardWindow)")
+        val routeIndex = body.indexOf("routeHandwriting(")
         assertTrue("must attach PhraseWindow on restore", restoreIndex >= 0)
-        assertTrue("restore must come before keyboard fallback", keyboardIndex > restoreIndex)
+        assertTrue("restore must come before handwriting/keyboard routing", routeIndex > restoreIndex)
+        // 键盘回退（含原 focusChangeResetKeyboard/!restarting 语义）在 routeHandwriting/showKeyboardWindow 中执行。
+        val routeBody = source.substring(source.indexOf("private fun routeHandwriting("))
+        val keyboardIndex = routeBody.indexOf("windowManager.attachWindow(KeyboardWindow)")
+        assertTrue("must attach keyboard fallback", keyboardIndex >= 0)
     }
 
     /** 服务在输入会话、键盘隐藏、焦点丢失、解绑、屏幕关闭与超时处接入会话控制器。 */

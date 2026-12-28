@@ -14,13 +14,25 @@ sealed class StatusAreaEntry(
     val icon: Int,
     val active: Boolean
 ) {
-    class Android(label: String, icon: Int, val type: Type) :
-        StatusAreaEntry(label, icon, false) {
+    /**
+     * 普通功能条目。
+     *
+     * @property type 点击行为类型。
+     * @property toggleable 是否为可切换开关（StatusAreaEntryUi 渲染真实 Switch）。
+     */
+    class Android(
+        label: String,
+        icon: Int,
+        val type: Type,
+        active: Boolean = false,
+        val toggleable: Boolean = false,
+    ) : StatusAreaEntry(label, icon, active) {
         enum class Type {
             InputMethod,
             ReloadConfig,
             Keyboard,
-            ThemeList
+            ThemeList,
+            Handwriting,
         }
     }
 
