@@ -53,7 +53,7 @@
 **文件：**
 - 修改 `settings.gradle.kts`：`include(":lib:handwriting-mlkit")`。
 - 修改 `gradle/libs.versions.toml`：新增 `mlkit-digital-ink = "com.google.mlkit:digital-ink-recognition:19.0.0"`、`kotlinx-coroutines-test`（若现有目录缺失）；核对 Google Maven 解析。
-- 新增 `lib/handwriting-mlkit/build.gradle.kts`：`lib-convention`；`implementation(libs.mlkit.digital.ink)`；`implementation(libs.kotlinx.coroutines.android)`；`testImplementation(libs.junit)`/`kotlinx-coroutines-test`；不依赖 `:lib:common`（自包含）。
+- 新增 `lib/handwriting-mlkit/build.gradle.kts`：`lib-convention`；`implementation(libs.mlkit.digital.ink)`；`implementation(libs.kotlinx.coroutines)`；`testImplementation(libs.junit)`/`kotlinx-coroutines-test`；不依赖 `:lib:common`（自包含）。
 - 新增 `lib/handwriting-mlkit/src/main/java/org/fcitx/fcitx5/android/common/handwriting/HandwritingModels.kt`：
   - `enum class HandwritingLanguage(val bcp47: String)`：`ChineseSimplified("zh-Hani-CN")`；预留 `English("en")`、`Japanese("ja")`。
   - `data class HandwritingInkPoint(val x: Float, val y: Float, val t: Long)`（构造校验有限坐标/非负时间）。
@@ -85,7 +85,7 @@
 - [ ] 写 mapper/state 失败测试，CI 失败。
 - [ ] 实现 mapper/模型状态/下载等待/异常映射，测试通过。
 - [ ] 实现 backend 并用 fake/静态测试验证调用/关闭/并发；CI 编译通过。
-- [ ] 用 Task 0 设备验证下载/离线/失败/取消/重试，记录证据；commit `feat(handwriting): add mlkit handwriting backend`。
+- [ ] 用 Task 0 设备验证下载/离线/失败/取消/重试，记录证据；确认 recognizer 单例复用/关闭生命周期；commit `feat(handwriting): add mlkit handwriting backend`。
 
 ## Task 3：笔迹缓冲与 Canvas
 
@@ -95,7 +95,7 @@
 - `app/src/main/java/org/fcitx/fcitx5/android/input/handwriting/HandwritingInkBuffer.kt`：
   - `beginStroke/addPoint(x,y,t)/endStroke/undo/clear/snapshot()`；距离/时间采样；`MAX_POINTS_PER_STROKE`、`MAX_TOTAL_POINTS`、`MAX_STROKES` 显式常量（初值 512/4096/64，测试固定）；非有限坐标忽略；空 stroke 丢弃；`snapshot()` 返回不可变数据，不接收 language。
 - `HandwritingCanvasMetrics.kt`：笔宽/采样距离/点上限/重绘策略常量，纯 JVM 可测。
-- `HandwritingCanvas.kt`：自定义 View；`Paint`/`Path` 复用、主题笔迹色、`ACTION_DOWN/MOVE/UP/CANCEL`、历史触点合并（`MotionEvent.historical*`）、`postInvalidateOnAnimation` 帧合并、`undo`/`clear`/`hasInk`；不持有后端；不创建 Bitmap。
+- `HandwritingCanvas.kt`：自定义 View；`Paint`/`Path` 复用、主题笔迹色、`ACTION_DOWN/MOVE/UP/CANCEL`、历史触点合并（`MotionEvent.historical*`）、`postInvalidateOnAnimation` 帧合并、`undo`/`clear`/`hasInk`；`isShown`/`onWindowVisibilityChanged` 控制仅可见时绘制；不持有后端；不创建 Bitmap。
 - `HandwritingInkBufferTest.kt`（单/多 stroke、多字、撤销/清空、非法点、上限、快照不可变）；`HandwritingCanvasMetricsTest.kt`；`HandwritingCanvasWiringTest.kt`（Theme/无 Bitmap/无日志/`ACTION_CANCEL`）。
 
 **步骤：**
@@ -111,7 +111,7 @@
 - `HandwritingController.kt`：
   - 注入 `scope`、`backend`、`language`、`pauseMs`（默认值由 Task 0 确认；代码初值 600L，可配置）、`clock`；`onStrokeStart/Move/End/Undo/Clear/RecognizeNow/CandidateSelected/Back/EditorInfoChanged/ModelRequested/WindowHidden/WindowShown`。
   - 空闲 debounce 后提交；`Mutex` 串行化真实 `recognize`，新请求在旧请求完成前排队/等待，不并发启动 native；代次 token 丢弃迟到结果；新落笔/撤销/清空/隐藏取消等待；候选提交回调由窗口执行，然后清空；错误保留笔迹。
-  - `HandwritingRecognitionPolicy`（纯函数/参数：pause、上限）；`HandwritingPrivacyPolicy`：接收 `EditorInfo` + 新鲜 `CapabilityFlags`，使用 `has(Password)||has(Sensitive)`；不调用不存在的 `hasAny`；识别 `TYPE_NUMBER_VARIATION_PASSWORD`；敏感时取消/清空/拒绝。
+  - `HandwritingRecognitionPolicy`（纯函数/参数：pause、上限）；`HandwritingPrivacyPolicy`：接收 `EditorInfo` + 新鲜 `CapabilityFlags`，使用 `has(Password)||has(Sensitive)`；不调用不存在的 `hasAny`；复用 `PhraseEditorKey.isPasswordOrSensitive`；识别 `TYPE_NUMBER_VARIATION_PASSWORD`；敏感时取消/清空/拒绝。
 - `HandwritingControllerTest.kt`（fake backend + `runTest`）：不落笔识别；抬手 debounce 一次；多字多 stroke 一个 Ink；pause 边界（小于/大于）；显式识别按钮；连续书写取消旧等待；旧请求未完成新请求排队；迟到结果丢弃；候选清空；错误保留；撤销/清空/隐藏/销毁；敏感字段/数字 PIN/可见密码；模型未下载/下载失败/关闭。
 - `HandwritingPrivacyPolicyTest.kt`；`HandwritingControllerWiringTest.kt`（无 Activity/SharedPreferences/日志；只调用 backend）。
 
@@ -125,10 +125,10 @@
 
 **文件：**
 - `HandwritingWindow.kt`：**`SimpleInputWindow`**（保留 KawaiiBar 工具栏和“更多”入口）；**每次 attach 拥有自己的 `SupervisorJob`/Controller/Backend**；`onCreateView` 返回 UI；`onAttached` 清理 Fcitx 组合态、关闭常用语浮层、注册生命周期；`onDetached`/`onWindowHidden` 调用幂等 `release()`；`onWindowShown` 按需重建；`close()` 与在途任务安全。**`InputWindow` 没有 `onWindowHidden/onWindowShown` 钩子**：由 `FcitxInputMethodService.onWindowHidden/onWindowShown` → `InputView` → 当前手写窗路由调用；`onDetached` 与隐藏清理需幂等、顺序可测。
-- `HandwritingWindowRouter.kt`（纯 JVM）：输入 `enabled`、敏感 flags、当前窗口/输入会话 token、物理键盘/浮层状态，输出 `ShowHandwriting/ShowKeyboard/Clear`；`onStartInput`/`onStartInputView` 用新鲜 `EditorInfo` 重算；补 `HandwritingWindowRouterTest`。
+- `HandwritingWindowRouter.kt`（纯 JVM）：输入 `enabled`、敏感 flags、当前窗口/`InputSessionTracker.current()?.inputSessionId`、物理键盘/浮层状态，输出 `ShowHandwriting/ShowKeyboard/Clear`；`onStartInput`/`onStartInputView` 用新鲜 `EditorInfo` 重算；`currentInputEditorInfo == null` 时 fail-closed 回键盘；补 `HandwritingWindowRouterTest`。
 - `HandwritingUi.kt`/`HandwritingCandidateBar.kt`：Canvas + 候选条 + 撤销/清空/识别/返回键盘/模型下载/错误状态；Theme 背景、笔迹色、候选色、按钮色、圆角、错误色；新增/复用明确 drawable；无硬编码文案。
 - 修改 `InputView.kt`：`openHandwritingWindow()`/切换；`InputView.onDetachedFromWindow`、`replaceInputView`、服务 `onDestroy` 调用 `service.cleanupHandwritingForViewLifecycle(sourceInputView)`；`HandwritingWindow` 以 source 校验避免旧视图误伤新视图。
-- 修改 `FcitxInputMethodService.kt`：`onWindowHidden`/`onWindowShown`/`onFinishInput`/`onUnbindInput`/`onDestroy` 调用清理/重建；新增 `commitHandwriting(text): Boolean`：扩展 `InputSessionTracker` 暴露只读 `currentSessionId()`（在 `onStartInput` 重置、`onFinishInput` 失效），窗口在打开时捕获 token；提交瞬间校验 token/非敏感/`currentInputConnection` 非空/常用语浮层未激活；失败返回 false，窗口保留笔迹/不提交；`onKeyDown` 的 Back 仅 best-effort；常用语浮层活跃时拒绝打开手写。
+- 修改 `FcitxInputMethodService.kt`：`onWindowHidden`/`onWindowShown`/`onFinishInput`/`onUnbindInput`/`onDestroy` 调用清理/重建；新增 `commitHandwriting(text): Boolean`：复用 `InputSessionTracker.current()?.inputSessionId`（或只读 helper）作为 token；窗口打开时捕获 token；提交瞬间校验 token/非敏感/`currentInputConnection` 非空/常用语浮层未激活；失败返回 false，窗口保留笔迹/不提交；`onKeyDown` 的 Back 仅 best-effort；常用语浮层活跃时拒绝打开手写。
 - 测试：`HandwritingWindowWiringTest`（标注 Robolectric/androidTest：直接 attach、无 Activity、提交守卫路径、release/cleanup、InputView 替换、常用语冲突拒绝、主题/无黑背景）；`HandwritingWindowRouterTest`、`HandwritingLifecycleTest`（纯状态/行为，JVM 可跑）；不把 StatusArea 开关断言放这里（Task 6）；不把源码字符串扫描当成运行时通过。
 - 设备：画布/候选/返回/提交/隐藏恢复；记录。
 
@@ -144,8 +144,8 @@
 **文件：**
 - 修改 `AppPrefs.kt`：`Handwriting` 分类：`enabled`（默认 false）、`wifiOnly`（默认 true）、`language`（默认 ChineseSimplified）；不存笔迹/候选。
 - 修改 `StatusAreaEntry.kt`：新增 `StatusAreaEntry.Android.Type.Handwriting` 并支持 active/selected 状态（当前 `Android` 固定 active=false，需扩展或新增 Toggle 类型）；`StatusAreaAdapter.kt`/`StatusAreaEntryUi.kt` 渲染真实 `Switch`；`StatusAreaWindow.kt` 添加条目：点击/切换时根据 `service.currentInputEditorInfo` + 新鲜 `CapabilityFlags` 判断敏感；敏感则强制 `attachWindow(KeyboardWindow)` 并清理；否则 `enabled` 更新并切换/返回；不启动 Activity；不通过 `moreButton` 之外新增入口；窗口内提供“返回键盘/关闭手写”可见路径。
-- 修改 `InputView.startInput`/`onStartInputView`：`enabled` 且非敏感 → 进入 `HandwritingWindow`；敏感 → 强制 `KeyboardWindow`；`onStartInputView` 重新计算 `CapabilityFlags.fromEditorInfo(info)`；物理键盘模式/当前输入类型按 D1。
-- 修改 `FcitxInputMethodService`/`CapabilityFlags`：补 `TYPE_NUMBER_VARIATION_PASSWORD`；`PhraseTarget.isPasswordField` 同步复用 `CapabilityFlags.fromEditorInfo` 同一判定（单一来源）；`HandwritingPrivacyPolicy` 使用新鲜 EditorInfo/复用 `PhraseTarget.isPasswordOrSensitive`；验证码只按 App 标记，未覆盖时写入已知限制；补两者对同一 EditorInfo 结论一致的测试。
+- 修改 `InputView.startInput` 与 `FcitxInputMethodService.onStartInputView`：`enabled` 且非敏感 → 进入 `HandwritingWindow`；敏感或 EditorInfo 未知 → 强制 `KeyboardWindow`；`onStartInputView` 重新计算 `CapabilityFlags.fromEditorInfo(info)`；物理键盘模式/当前输入类型按 D1；`currentInputEditorInfo == null` fail-closed。
+- 修改 `FcitxInputMethodService`/`CapabilityFlags`：补 `TYPE_NUMBER_VARIATION_PASSWORD`；`PhraseEditorKey.isPasswordField` 同步复用 `CapabilityFlags.fromEditorInfo` 同一判定（单一来源）；`HandwritingPrivacyPolicy` 使用新鲜 EditorInfo/复用 `PhraseEditorKey.isPasswordOrSensitive`；验证码只按 App 标记，未覆盖时写入已知限制；补两者对同一 EditorInfo 结论一致的测试。
 - 图标/双语字符串：手写、识别、撤销、清空、返回键盘、模型下载/重试/仅 Wi-Fi/失败/敏感禁用；drawable 明确列出（可复用现有图标，缺的 SVG 新增）；所有 Theme 字段列出（笔迹、画布背景、候选背景、按钮、错误/禁用）。
 - 测试：`HandwritingPrefsTest`（内存 SharedPreferences fake）；`HandwritingStatusAreaWiringTest`（标注需 Robolectric 或 androidTest：开关、不 startActivity、敏感强制键盘、关闭恢复、持久化、active 刷新）；`HandwritingPrivacyPolicyTest` 补数字 PIN/可见密码/旧 flags/OTP 未覆盖限制/`onStartInputView` 重算；纯路由决策放 `HandwritingWindowRouterTest`。
 
@@ -161,7 +161,7 @@
 - [ ] 设备矩阵（目标小米 GMS + 无 GMS/禁用 Play Services）：模型下载/离线、单/多字准确率、p50/p95、CPU、内存、发热/电量、空闲基线；使用 `adb shell dumpsys meminfo`、`dumpsys battery`/Battery Historian、Perfetto 等记录；分别测键盘空闲、手写窗空闲、单次识别、连续多字、取消风暴、**每次输入会话 attach/release 与模型状态缓存命中开销**，记录每段请求数；样本/命令/基线写入验收文档，门槛由 Task 0 与用户确认。
 - [ ] 根据数据调整 `pauseMs`、采样距离/点数上限/帧合并；确认串行单飞/隐藏释放/重连重建；不得以未测数值宣称最优。
 - [ ] 验收 `docs/research/2026-12-28-handwriting-acceptance.md`：功能、隐私/权限/WorkManager manifest、GMS/模型许可、性能数据、已知限制（首期中文、ML Kit 非开源、连写准确率波动）、未验证项。
-- [ ] 云端 CI：`:lib:handwriting-mlkit:testDebugUnitTest`、`:app:testDebugUnitTest`、`:app:compileDebugAndroidTestKotlin`、APK；独立 review；按 `feat(handwriting)` 发布（预计 `0.4.13`，以实际 planner 为准）；PR/Release 说明双语分节，README 只写用户可见功能。
+- [ ] 云端 CI：`:lib:handwriting-mlkit:testDebugUnitTest`、`:app:testDebugUnitTest`、`:app:compileDebugAndroidTestKotlin`、APK；独立 review；按 `feat(handwriting)` 发布（预计 `0.4.13`，以实际版本策略为准）；PR/Release 说明双语分节，README 只写用户可见功能；确认 `docs/releases/v0.4.13.md` 自动生成或补充。
 - [ ] 更新 `docs/local/api-index.md`/`changes.md`/记忆库；不要将未验证项写成已通过；发布说明按实际生成/补充 `docs/releases/v0.4.13.md`；如需 F-Droid 变体按 D0 处理。
 - [ ] 最后确认 Task 0/2/5/6 设备证据与性能结果；通过后合并发布。
 

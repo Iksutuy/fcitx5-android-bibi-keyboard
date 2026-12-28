@@ -23,9 +23,9 @@
 
 **D1（开关语义）**：`handwriting.enabled` 是持久化的模式开关：开启后非敏感输入会话显示手写窗口，关闭后恢复普通键盘；新输入会话若仍开启且非敏感则进入手写；密码/敏感字段强制键盘；首期不自动进入物理键盘模式。开关在主键盘工具栏“更多”中可见并可关闭。
 
-**D2（返回/多字触发）**：手写窗口是 `SimpleInputWindow`，保留 KawaiiBar 工具栏与“更多”入口，窗口内提供“返回键盘”按钮作为主路径，并提供“关闭手写”到更多/键盘的路径；系统 Back 只作 best-effort，不承诺一定被 IME 截获。连字采用抬手后空闲 debounce 自动识别（时长由 Task 0 实测确定，初值 600ms，可配置）并提供显式“识别”按钮；不按每笔/每个字切分。
+**D2（返回/多字触发）**：手写窗口是 `SimpleInputWindow`，保留 KawaiiBar 工具栏与“更多”入口，窗口内提供“返回键盘”按钮作为主路径（只临时切回键盘，不改 `enabled`），并提供“关闭手写”按钮（置 `enabled=false`）；系统 Back 只作 best-effort，不承诺一定被 IME 截获。连字采用抬手后空闲 debounce 自动识别（时长由 Task 0 实测确定，初值 600ms，可配置）并提供显式“识别”按钮；不按每笔/每个字切分。
 
-**D3（IME 会话语义/路由）**：新增纯逻辑 `HandwritingWindowRouter`：每次 `onStartInput`/`onStartInputView` 用新鲜 `EditorInfo` 重新判断；`enabled` 且非敏感、非物理键盘、无常用语浮层时进入手写窗口；敏感字段/关闭开关/切到宿主时强制 `KeyboardWindow` 并清空；`onFinishInput`/锁屏/隐藏取消并清理。提交使用 `commitHandwriting(text)`：扩展 `InputSessionTracker` 暴露只读 `currentSessionId()`，核对同一输入会话 token、非敏感、IC 非空、常用语浮层未激活，返回 Boolean；识别结果迟到时不得提交。
+**D3（IME 会话语义/路由）**：新增纯逻辑 `HandwritingWindowRouter`：每次 `onStartInput`/`onStartInputView` 用新鲜 `EditorInfo` 重新判断；`enabled` 且非敏感、非物理键盘、无常用语浮层时进入手写窗口；敏感字段/关闭开关/切到宿主时强制 `KeyboardWindow` 并清空；`onFinishInput`/锁屏/隐藏取消并清理。提交使用 `commitHandwriting(text)`：复用 `InputSessionTracker.current()?.inputSessionId` 作为会话 token，核对同一输入会话 token、非敏感、IC 非空、常用语浮层未激活，返回 Boolean；识别结果迟到时不得提交。
 
 ## 架构
 
@@ -51,7 +51,7 @@ StatusAreaWindow（更多）
 - `HandwritingBackend`：`suspend recognize(ink, language)`、`suspend modelState(language)`、`suspend downloadModel(language, wifiOnly)`、`fun close()`；UI/Controller 不依赖 ML Kit 类型。**取消不是中止 ML Kit 底层任务**：取消仅停止等待并丢弃迟到结果；`MlKitHandwritingBackend` 内部用单线程队列串行化实际 ML Kit 调用，出队前校验代次，保证不并发调用 recognizer；`close()` 不在 `recognize` 进行中直接关闭底层资源（等待/忽略回调后释放）。
 - `HandwritingInkBuffer`：`beginStroke/addPoint/endStroke/undo/clear/snapshot()`；限制坐标点/采样距离/总点数，`snapshot()` 不接收 language。
 - `HandwritingController`：`Idle/Drawing/Recognizing/Candidates/Error/ModelRequired`；注入 `scope`、`backend`、`pauseMs`、`clock`、`language`；单飞 `Mutex`/串行队列，保证同一时刻最多一个真实 `recognize` 在途；请求代次 token；只在空闲/显式识别按钮后识别；保存/隐私/生命周期清理。
-- `HandwritingPrivacyPolicy`：接收当前 `EditorInfo` + 新鲜 `CapabilityFlags`，并复用现有 `PhraseTarget.isPasswordOrSensitive`/`KawaiiBarComponent` 的密码/敏感判定语义；只使用 `CapabilityFlags.has(CapabilityFlag.Password)`/`has(CapabilityFlag.Sensitive)`（不假设存在 `hasAny`）；扩展 `CapabilityFlags.fromEditorInfo` 对 `TYPE_NUMBER_VARIATION_PASSWORD` 的识别；在 `onStartInputView` 重新计算 flags；敏感时强制退出/清空。验证码/OTP 若未被 App 标记为敏感或未被现有规则覆盖，不保证禁用；此限制写入验收文档，不声称可靠识别。
+- `HandwritingPrivacyPolicy`：接收当前 `EditorInfo` + 新鲜 `CapabilityFlags`，并复用现有 `PhraseEditorKey.isPasswordOrSensitive`/`KawaiiBarComponent` 的密码/敏感判定语义；只使用 `CapabilityFlags.has(CapabilityFlag.Password)`/`has(CapabilityFlag.Sensitive)`（不假设存在 `hasAny`）；扩展 `CapabilityFlags.fromEditorInfo` 对 `TYPE_NUMBER_VARIATION_PASSWORD` 的识别；在 `onStartInputView` 重新计算 flags；敏感时强制退出/清空。验证码/OTP 若未被 App 标记为敏感或未被现有规则覆盖，不保证禁用；此限制写入验收文档，不声称可靠识别。
 
 ## 行为约定
 
