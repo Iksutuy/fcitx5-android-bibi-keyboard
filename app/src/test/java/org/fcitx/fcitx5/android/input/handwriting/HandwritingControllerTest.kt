@@ -7,9 +7,14 @@ package org.fcitx.fcitx5.android.input.handwriting
 import android.text.InputType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -36,7 +41,13 @@ import org.junit.Test
  * 覆盖：不落笔不识别、抬手 debounce 边界、多字多 stroke 合并一个请求、显式识别、连续书写取消旧
  * 等待、单飞串行（同一时刻最多一个真实 recognize）、新请求排队/旧请求结果丢弃、迟到结果丢弃、
  * 候选提交成功/失败、错误保留笔迹、撤销/清空/隐藏/销毁、敏感字段清理、模型未下载/下载/失败/重试。
+ *
+ * 测试作用域说明：Controller 的 modelJob/workerJob/refreshJob/下载任务都在注入 scope 上运行。
+ * 不能直接传 `TestScope.backgroundScope`：它带 `BackgroundWork` 标记，`advanceUntilIdle()` 在只剩
+ * backgroundScope 协程时会停止推进，导致 debounce/worker/刷新/下载任务全部不执行；这里用共享同一
+ * `testScheduler` 且不带 `BackgroundWork` 的前台 scope（Job 挂在 backgroundScope 下，测试结束自动取消）。
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class HandwritingControllerTest {
 
     private fun passwordKey(): PhraseEditorKey = PhraseEditorKey.from(
@@ -53,6 +64,18 @@ class HandwritingControllerTest {
         hintText = null,
     )
 
+    /**
+     * 创建共享测试 virtual time 的前台 [CoroutineScope]：不带 BackgroundWork 标记，
+     * `advanceUntilIdle()` 会正常推进 Controller 的 debounce/worker/model/refresh/download 任务；
+     * Job 作为 `backgroundScope` 的子 Job，测试结束时随 backgroundScope 一起取消。
+     */
+    private fun controllerTestScope(scope: TestScope): CoroutineScope {
+        val parentJob = scope.backgroundScope.coroutineContext[Job]
+        return CoroutineScope(
+            SupervisorJob(parentJob) + StandardTestDispatcher(scope.testScheduler),
+        )
+    }
+
     private fun newController(
         scope: TestScope,
         backend: HandwritingBackend,
@@ -62,7 +85,7 @@ class HandwritingControllerTest {
             HandwritingPluginAvailability.UNKNOWN
         },
     ): HandwritingController = HandwritingController(
-        scope = scope.backgroundScope,
+        scope = controllerTestScope(scope),
         backend = backend,
         mode = HandwritingMode.ChineseSimplified,
         pauseMs = pauseMs,
