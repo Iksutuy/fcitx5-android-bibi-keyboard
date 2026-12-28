@@ -167,6 +167,31 @@ class MlKitHandwritingBackendTest {
     }
 
     @Test
+    fun `close fails in-flight download with disposed and closes engine once`() = runTest {
+        val engine = FakeEngine()
+        val gate = CompletableDeferred<Unit>()
+        engine.downloadGates.addLast(gate)
+        val backend = newBackend(engine, testScheduler)
+
+        val job = async { runCatching { backend.downloadModel(mode, wifiOnly = false) } }
+        advanceUntilIdle()
+        assertEquals(HandwritingModelState.DOWNLOADING, backend.modelState.value)
+        assertEquals(1, engine.downloadRequests.size)
+
+        backend.close()
+        advanceUntilIdle()
+        val outcome = job.await()
+        assertTrue(outcome.isFailure)
+        assertEquals(
+            HandwritingError.DISPOSED,
+            (outcome.exceptionOrNull() as HandwritingException).error
+        )
+        assertEquals(1, engine.closeCalls)
+        backend.close()
+        assertEquals(1, engine.closeCalls)
+    }
+
+    @Test
     fun `cancelling download stops waiting and resets state to not downloaded`() = runTest {
         val engine = FakeEngine()
         val gate = CompletableDeferred<Unit>()

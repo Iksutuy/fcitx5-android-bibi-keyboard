@@ -72,7 +72,10 @@ class HandwritingProviderSessionTest {
     fun `handshake rejects protocol version and provider id mismatch`() {
         val factory = TestCallbackFactory()
         val versionFailure = runCatching {
-            HandwritingProviderSession.create(FakeProvider(protocolVersion = 2), factory)
+            HandwritingProviderSession.create(
+                FakeProvider(protocolVersion = HandwritingProtocol.PROTOCOL_VERSION + 1),
+                factory,
+            )
         }.exceptionOrNull() as HandwritingException
         assertEquals(HandwritingError.UNSUPPORTED, versionFailure.error)
 
@@ -225,7 +228,10 @@ class HandwritingProviderSessionTest {
 
         val failure = outcome.await().exceptionOrNull() as HandwritingException
         assertEquals(HandwritingError.CANCELLED, failure.error)
-        assertEquals(listOf(3L), provider.cancelWaitCalls)
+        assertEquals(
+            listOf(3L to session.sessionToken),
+            provider.cancelWaitCalls.map { it.requestId to it.sessionToken },
+        )
 
         callback.onResult(3L, arrayOf("late"))
         session.close()
@@ -270,6 +276,7 @@ class HandwritingProviderSessionTest {
         val failure = outcome.await().exceptionOrNull() as HandwritingException
         assertEquals(HandwritingError.DISPOSED, failure.error)
         assertEquals(1, provider.closeCalls)
+        assertEquals(listOf(session.sessionToken), provider.closeTokens)
 
         callback.onResult(8L, arrayOf("late"))
         session.close()
@@ -277,6 +284,26 @@ class HandwritingProviderSessionTest {
 
         val afterClose = assertHandwritingError { session.recognize(request(9)) }
         assertEquals(HandwritingError.DISPOSED, afterClose.error)
+    }
+
+    @Test
+    fun `close fails pending download with disposed`() = runBlocking {
+        val provider = FakeProvider()
+        provider.onDownload = { _, _, _, _ -> /* keep pending */ }
+        val session = HandwritingProviderSession.create(provider, TestCallbackFactory())
+        val outcome = CompletableDeferred<Result<HandwritingModelState>>()
+        val job = launch(start = CoroutineStart.UNDISPATCHED) {
+            outcome.complete(
+                runCatching { session.downloadModel(mode, wifiOnly = false) {} }
+            )
+        }
+
+        session.close()
+        job.join()
+
+        val failure = outcome.await().exceptionOrNull() as HandwritingException
+        assertEquals(HandwritingError.DISPOSED, failure.error)
+        assertEquals(listOf(session.sessionToken), provider.closeTokens)
     }
 
     @Test
@@ -301,7 +328,7 @@ class HandwritingProviderSessionTest {
     @Test
     fun `download forwards wifiOnly and maps progress to terminal state`() = runBlocking {
         val provider = FakeProvider()
-        provider.onDownload = { modeCode, _, callback ->
+        provider.onDownload = { modeCode, _, _, callback ->
             callback?.onModelState(modeCode, HandwritingModelState.DOWNLOADING.wireCode)
             callback?.onModelState(modeCode, HandwritingModelState.READY.wireCode)
         }
@@ -315,14 +342,17 @@ class HandwritingProviderSessionTest {
             listOf(HandwritingModelState.DOWNLOADING, HandwritingModelState.READY),
             states,
         )
-        assertEquals(listOf(mode.code to true), provider.downloadCalls)
+        assertEquals(
+            listOf(Triple(mode.code, true, session.sessionToken)),
+            provider.downloadCalls.map { Triple(it.mode, it.wifiOnly, it.sessionToken) },
+        )
         session.close()
     }
 
     @Test
     fun `download maps provider error code`() = runBlocking {
         val provider = FakeProvider()
-        provider.onDownload = { modeCode, _, callback ->
+        provider.onDownload = { modeCode, _, _, callback ->
             callback?.onError(modeCode, HandwritingError.DOWNLOAD_FAILED.wireCode)
         }
         val session = HandwritingProviderSession.create(provider, TestCallbackFactory())
@@ -355,7 +385,7 @@ class HandwritingProviderSessionTest {
     fun `cancelled download ignores late callbacks and does not corrupt a later call`() = runBlocking {
         val provider = FakeProvider()
         val callbacks = mutableListOf<IHandwritingModelCallback>()
-        provider.onDownload = { _, _, callback ->
+        provider.onDownload = { _, _, _, callback ->
             if (callback != null) callbacks.add(callback)
         }
         val session = HandwritingProviderSession.create(provider, TestCallbackFactory())
@@ -385,6 +415,111 @@ class HandwritingProviderSessionTest {
         second.join()
         assertEquals(HandwritingModelState.READY, secondOutcome.await().getOrThrow())
         session.close()
+    }
+
+    @Test
+    fun `download failure after progress sends only onError`() = runBlocking {
+        val provider = FakeProvider()
+        provider.onDownload = { modeCode, _, _, callback ->
+            callback?.onModelState(modeCode, HandwritingModelState.DOWNLOADING.wireCode)
+            callback?.onError(modeCode, HandwritingError.DOWNLOAD_FAILED.wireCode)
+        }
+        val session = HandwritingProviderSession.create(provider, TestCallbackFactory())
+        val states = mutableListOf<HandwritingModelState>()
+
+        val failure = assertHandwritingError {
+            session.downloadModel(mode, wifiOnly = false) { states.add(it) }
+        }
+
+        assertEquals(HandwritingError.DOWNLOAD_FAILED, failure.error)
+        assertEquals(listOf(HandwritingModelState.DOWNLOADING), states)
+        session.close()
+    }
+
+    @Test
+    fun `download non-ready terminal state is treated as failure`() = runBlocking {
+        val provider = FakeProvider()
+        provider.onDownload = { modeCode, _, _, callback ->
+            callback?.onModelState(modeCode, HandwritingModelState.FAILED.wireCode)
+        }
+        val session = HandwritingProviderSession.create(provider, TestCallbackFactory())
+
+        val failure = assertHandwritingError {
+            session.downloadModel(mode, wifiOnly = false) {}
+        }
+
+        assertEquals(HandwritingError.DOWNLOAD_FAILED, failure.error)
+        session.close()
+    }
+
+    @Test
+    fun `download times out and ignores late callbacks`() = runBlocking {
+        val provider = FakeProvider()
+        val callbacks = mutableListOf<IHandwritingModelCallback?>()
+        provider.onDownload = { _, _, _, callback -> callbacks.add(callback) }
+        val session = HandwritingProviderSession.create(
+            provider,
+            TestCallbackFactory(),
+            downloadTimeoutMs = 20L,
+        )
+        val states = mutableListOf<HandwritingModelState>()
+
+        val failure = assertHandwritingError {
+            session.downloadModel(mode, wifiOnly = false) { states.add(it) }
+        }
+
+        assertEquals(HandwritingError.DOWNLOAD_FAILED, failure.error)
+        assertTrue(states.isEmpty())
+        callbacks.single()?.onModelState(mode.code, HandwritingModelState.READY.wireCode)
+        session.close()
+    }
+
+    @Test
+    fun `recognize times out and cancels wait with session token`() = runBlocking {
+        val provider = FakeProvider().apply { onRecognize = { /* keep pending */ } }
+        val factory = TestCallbackFactory()
+        val session = HandwritingProviderSession.create(
+            provider,
+            factory,
+            recognizeTimeoutMs = 20L,
+        )
+
+        val failure = assertHandwritingError { session.recognize(request(12)) }
+
+        assertEquals(HandwritingError.RECOGNITION_FAILED, failure.error)
+        assertEquals(
+            listOf(12L to session.sessionToken),
+            provider.cancelWaitCalls.map { it.requestId to it.sessionToken },
+        )
+        factory.lastRecognitionCallback?.onResult(12L, arrayOf("late"))
+        session.close()
+    }
+
+    @Test
+    fun `session tokens are forwarded and unique per session`() = runBlocking {
+        val provider = FakeProvider()
+        provider.onRecognize = { call ->
+            call.callback?.onResult(call.requestId, arrayOf("好"))
+        }
+        val first = HandwritingProviderSession.create(provider, TestCallbackFactory())
+        val second = HandwritingProviderSession.create(provider, TestCallbackFactory())
+
+        assertTrue(first.sessionToken.isNotBlank())
+        assertTrue(second.sessionToken.isNotBlank())
+        assertTrue(first.sessionToken != second.sessionToken)
+
+        assertEquals(listOf("好"), first.recognize(request(5)))
+        assertEquals(listOf("好"), second.recognize(request(5)))
+        assertEquals(
+            listOf(first.sessionToken, second.sessionToken),
+            provider.recognizeCalls.map { it.sessionToken },
+        )
+        first.close()
+        second.close()
+        assertEquals(
+            listOf(first.sessionToken, second.sessionToken),
+            provider.closeTokens,
+        )
     }
 
     private class TestCallbackFactory : HandwritingProviderCallbackFactory {
@@ -443,15 +578,17 @@ class HandwritingProviderSessionTest {
         var getModelStateFailure: Exception? = null
         var lastModelStateCode: Int = HandwritingModelState.READY.wireCode
         val recognizeCalls = mutableListOf<RecognizeCall>()
-        val cancelWaitCalls = mutableListOf<Long>()
-        val downloadCalls = mutableListOf<Pair<Int, Boolean>>()
+        val cancelWaitCalls = mutableListOf<CancelCall>()
+        val downloadCalls = mutableListOf<DownloadCall>()
         val modelStateCalls = mutableListOf<Int>()
+        val closeTokens = mutableListOf<String>()
         var closeCalls: Int = 0
         var onRecognize: ((RecognizeCall) -> Unit)? = null
-        var onDownload: ((Int, Boolean, IHandwritingModelCallback?) -> Unit)? = null
+        var onDownload: ((Int, Boolean, String, IHandwritingModelCallback?) -> Unit)? = null
 
         data class RecognizeCall(
             val requestId: Long,
+            val sessionToken: String,
             val xs: FloatArray?,
             val ys: FloatArray?,
             val ts: LongArray?,
@@ -460,6 +597,14 @@ class HandwritingProviderSessionTest {
             val height: Float,
             val mode: Int,
             val callback: IHandwritingRecognitionCallback?,
+        )
+
+        data class CancelCall(val requestId: Long, val sessionToken: String)
+
+        data class DownloadCall(
+            val mode: Int,
+            val wifiOnly: Boolean,
+            val sessionToken: String,
         )
 
         override fun asBinder(): IBinder = error("not used in JVM test")
@@ -475,6 +620,7 @@ class HandwritingProviderSessionTest {
 
         override fun recognize(
             requestId: Long,
+            sessionToken: String?,
             xs: FloatArray?,
             ys: FloatArray?,
             ts: LongArray?,
@@ -485,18 +631,27 @@ class HandwritingProviderSessionTest {
             callback: IHandwritingRecognitionCallback?,
         ) {
             val call = RecognizeCall(
-                requestId, xs, ys, ts, strokeEnds, width, height, mode, callback
+                requestId,
+                sessionToken.orEmpty(),
+                xs,
+                ys,
+                ts,
+                strokeEnds,
+                width,
+                height,
+                mode,
+                callback,
             )
             recognizeCalls.add(call)
             recognizeFailure?.let { throw it }
             onRecognize?.invoke(call)
         }
 
-        override fun cancelWait(requestId: Long) {
-            cancelWaitCalls.add(requestId)
+        override fun cancelWait(requestId: Long, sessionToken: String?) {
+            cancelWaitCalls.add(CancelCall(requestId, sessionToken.orEmpty()))
         }
 
-        override fun getModelState(mode: Int): Int {
+        override fun getModelState(mode: Int, sessionToken: String?): Int {
             modelStateCalls.add(mode)
             getModelStateFailure?.let { throw it }
             return lastModelStateCode
@@ -505,15 +660,18 @@ class HandwritingProviderSessionTest {
         override fun downloadModel(
             mode: Int,
             wifiOnly: Boolean,
+            sessionToken: String?,
             callback: IHandwritingModelCallback?,
         ) {
-            downloadCalls.add(mode to wifiOnly)
+            val token = sessionToken.orEmpty()
+            downloadCalls.add(DownloadCall(mode, wifiOnly, token))
             downloadFailure?.let { throw it }
-            onDownload?.invoke(mode, wifiOnly, callback)
+            onDownload?.invoke(mode, wifiOnly, token, callback)
         }
 
-        override fun close() {
+        override fun close(sessionToken: String?) {
             closeCalls++
+            closeTokens.add(sessionToken.orEmpty())
         }
     }
 }

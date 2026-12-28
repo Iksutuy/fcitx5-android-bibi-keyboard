@@ -331,7 +331,16 @@ class HandwritingController(
                 throw ce
             } catch (e: HandwritingException) {
                 if (!closed && !isSensitive) {
-                    handleBackendError(e.error, recognition = false)
+                    val model = backend.modelState.value
+                    if (e.error == HandwritingError.DOWNLOAD_FAILED &&
+                        (model == HandwritingModelState.GMS_UNAVAILABLE ||
+                            model == HandwritingModelState.UNSUPPORTED)
+                    ) {
+                        // GMS 不可用/模式不支持不是普通网络失败：回到模型状态卡片并禁用重试，避免失败循环。
+                        _state.value = HandwritingState.ModelRequired(model)
+                    } else {
+                        handleBackendError(e.error, recognition = false)
+                    }
                 }
             } catch (t: Throwable) {
                 if (!closed && !isSensitive) {

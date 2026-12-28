@@ -45,7 +45,7 @@ class HandwritingProtocolTest {
     @Test
     fun `protocol constants are re-exported from aidl`() {
         assertEquals(IHandwritingRecognitionProvider.PROTOCOL_VERSION, HandwritingProtocol.PROTOCOL_VERSION)
-        assertEquals(1, HandwritingProtocol.PROTOCOL_VERSION)
+        assertEquals(2, HandwritingProtocol.PROTOCOL_VERSION)
         assertEquals(IHandwritingRecognitionProvider.PROVIDER_ID, HandwritingProtocol.PROVIDER_ID)
         assertEquals("handwriting-mlkit", HandwritingProtocol.PROVIDER_ID)
         assertEquals(
@@ -72,6 +72,14 @@ class HandwritingProtocolTest {
         assertEquals(
             "org.fcitx.fcitx5.android.debug.permission.PLUGIN",
             HandwritingProtocol.pluginPermission("org.fcitx.fcitx5.android.debug")
+        )
+        assertEquals(
+            "org.fcitx.fcitx5.android.plugin.handwriting_mlkit",
+            HandwritingProtocol.pluginPackage("org.fcitx.fcitx5.android")
+        )
+        assertEquals(
+            "org.fcitx.fcitx5.android.plugin.handwriting_mlkit.debug",
+            HandwritingProtocol.pluginPackage("org.fcitx.fcitx5.android.debug")
         )
         assertTrue(
             "org.fcitx.fcitx5.android.plugin.handwriting_mlkit".startsWith(

@@ -77,14 +77,22 @@ object HandwritingStatusResolver {
                     textRes = R.string.handwriting_unsupported_or_plugin,
                     error = true,
                 )
-                HandwritingError.DOWNLOAD_FAILED -> return HandwritingStatusSpec(
-                    textRes = R.string.handwriting_model_failed,
-                    detailRes = wifiOnly.takeIf { it }?.let {
-                        R.string.handwriting_model_download_wifi_only
-                    },
-                    actionRes = R.string.handwriting_model_retry,
-                    error = true,
-                )
+                HandwritingError.DOWNLOAD_FAILED -> {
+                    // GMS/模式不支持优先于通用下载失败，禁用下载/重试避免失败循环。
+                    if (modelState == HandwritingModelState.GMS_UNAVAILABLE ||
+                        modelState == HandwritingModelState.UNSUPPORTED
+                    ) {
+                        return modelStatusSpec(modelState, wifiOnly)
+                    }
+                    return HandwritingStatusSpec(
+                        textRes = R.string.handwriting_model_failed,
+                        detailRes = wifiOnly.takeIf { it }?.let {
+                            R.string.handwriting_model_download_wifi_only
+                        },
+                        actionRes = R.string.handwriting_model_retry,
+                        error = true,
+                    )
+                }
                 HandwritingError.RECOGNITION_FAILED -> return HandwritingStatusSpec(
                     textRes = R.string.handwriting_recognition_failed,
                     error = true,

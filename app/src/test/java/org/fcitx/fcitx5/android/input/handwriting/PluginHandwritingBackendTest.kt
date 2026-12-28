@@ -41,7 +41,7 @@ class PluginHandwritingBackendTest {
         height = 50f,
     )
 
-    private fun request(id: Int) = HandwritingRecognitionRequest(id, ink(), mode)
+    private fun request(id: Int) = HandwritingRecognitionRequest(id.toLong(), ink(), mode)
 
     private suspend fun assertHandwritingError(block: suspend () -> Unit): HandwritingException {
         try {

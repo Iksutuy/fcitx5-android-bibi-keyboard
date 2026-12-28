@@ -109,6 +109,22 @@ class HandwritingStatusResolverTest {
     }
 
     @Test
+    fun `download failed with gms or unsupported model does not offer retry`() {
+        val gms = resolve(
+            state = HandwritingState.Error(HandwritingError.DOWNLOAD_FAILED),
+            modelState = HandwritingModelState.GMS_UNAVAILABLE,
+        )
+        assertEquals(R.string.handwriting_gms_unavailable, gms!!.textRes)
+        assertNull(gms.actionRes)
+        val unsupported = resolve(
+            state = HandwritingState.Error(HandwritingError.DOWNLOAD_FAILED),
+            modelState = HandwritingModelState.UNSUPPORTED,
+        )
+        assertEquals(R.string.handwriting_unsupported_or_plugin, unsupported!!.textRes)
+        assertNull(unsupported.actionRes)
+    }
+
+    @Test
     fun `sensitive field shows sensitive prompt and has no action`() {
         val spec = resolve(sensitive = true)
         assertEquals(R.string.handwriting_sensitive_unavailable, spec!!.textRes)

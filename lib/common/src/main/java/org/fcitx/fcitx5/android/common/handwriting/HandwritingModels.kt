@@ -253,6 +253,10 @@ interface HandwritingBackend {
      */
     suspend fun recognize(request: HandwritingRecognitionRequest): List<HandwritingCandidate>
 
-    /** Releases resources; idempotent. Pending work fails with DISPOSED. */
+    /**
+     * Releases resources; idempotent. Pending recognition requests and any
+     * in-flight model download fail with [HandwritingError.DISPOSED], and
+     * callbacks/model-state updates after close are suppressed.
+     */
     fun close()
 }

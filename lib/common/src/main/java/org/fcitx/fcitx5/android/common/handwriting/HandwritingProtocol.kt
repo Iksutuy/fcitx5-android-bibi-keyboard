@@ -27,6 +27,19 @@ object HandwritingProtocol {
     const val PLUGIN_PACKAGE_PREFIX: String = "org.fcitx.fcitx5.android.plugin.handwriting_mlkit"
 
     /**
+     * Returns the exact plugin package id paired with [applicationId].
+     *
+     * Release main apps pair with the base plugin package; debug main apps
+     * pair with the plugin's `.debug` variant. Trust checks must not accept a
+     * different package merely because it starts with [PLUGIN_PACKAGE_PREFIX].
+     *
+     * @param applicationId main app application id (with `.debug` in debug builds)
+     * @return exact expected provider plugin package id
+     */
+    fun pluginPackage(applicationId: String): String =
+        if (applicationId.endsWith(".debug")) "$PLUGIN_PACKAGE_PREFIX.debug" else PLUGIN_PACKAGE_PREFIX
+
+    /**
      * Builds the provider service action for [applicationId].
      *
      * @param applicationId main app application id (with `.debug` in debug builds)

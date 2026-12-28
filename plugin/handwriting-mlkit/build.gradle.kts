@@ -31,4 +31,5 @@ dependencies {
     implementation(project(":lib:handwriting-mlkit"))
     implementation(project(":lib:plugin-base"))
     implementation(libs.kotlinx.coroutines)
+    testImplementation(libs.junit)
 }

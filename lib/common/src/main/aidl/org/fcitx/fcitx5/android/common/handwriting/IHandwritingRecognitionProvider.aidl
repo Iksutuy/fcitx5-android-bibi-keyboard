@@ -12,10 +12,15 @@ import org.fcitx.fcitx5.android.common.handwriting.IHandwritingRecognitionCallba
  * plugin:handwriting-mlkit APK. All numeric/token constants in this interface
  * are the single source of truth for the wire protocol; Kotlin models mirror
  * them in HandwritingProtocol, HandwritingModelState and HandwritingError.
+ *
+ * Every stateful call carries a client-generated `sessionToken`; the provider
+ * isolates request queues, cancellation, downloads and close per token. A
+ * client must use one non-empty token per session and call close(token) when
+ * done. Request ids are scoped to their session.
  */
 interface IHandwritingRecognitionProvider {
-    /** Bump on incompatible protocol changes. */
-    const int PROTOCOL_VERSION = 1;
+    /** Bump on incompatible protocol changes (v2 added sessionToken). */
+    const int PROTOCOL_VERSION = 2;
 
     /** Logical provider id checked during the client handshake. */
     const String PROVIDER_ID = "handwriting-mlkit";
@@ -56,26 +61,32 @@ interface IHandwritingRecognitionProvider {
      * last entry equals xs.length. width/height describe the writing area in
      * the same coordinate space as xs/ys. mode is a HandwritingMode code.
      * The provider invokes callback exactly once unless the request is
-     * cancelled or the provider is closed; callbacks after cancelWait/close
-     * are discarded.
+     * cancelled or the provider/session is closed; callbacks after
+     * cancelWait/close (and late results after a newer request) are suppressed.
      */
-    void recognize(long requestId, in float[] xs, in float[] ys, in long[] ts, in int[] strokeEnds, float width, float height, int mode, IHandwritingRecognitionCallback callback);
+    void recognize(long requestId, String sessionToken, in float[] xs, in float[] ys, in long[] ts, in int[] strokeEnds, float width, float height, int mode, IHandwritingRecognitionCallback callback);
 
     /**
-     * Stops waiting for requestId and discards any late result. Native
-     * recognition already in flight cannot be aborted.
+     * Stops waiting for requestId in sessionToken and suppresses its late
+     * callback. Native recognition already in flight cannot be aborted.
      */
-    void cancelWait(long requestId);
-
-    /** Returns the current HandwritingModelState wire code for mode. */
-    int getModelState(int mode);
+    void cancelWait(long requestId, String sessionToken);
 
     /**
-     * Requests a model download for mode. The callback receives progress
-     * (DOWNLOADING) and a terminal state, or an error code.
+     * Returns the current HandwritingModelState wire code for mode in
+     * sessionToken. An unknown/blank token is reported as FAILED (or
+     * UNSUPPORTED for an unknown mode).
      */
-    void downloadModel(int mode, boolean wifiOnly, IHandwritingModelCallback callback);
+    int getModelState(int mode, String sessionToken);
 
-    /** Releases provider resources; idempotent. */
-    void close();
+    /**
+     * Requests a model download for mode in sessionToken. The callback
+     * receives progress (DOWNLOADING) and, on success, exactly one READY
+     * terminal state. On failure it receives only onError; no terminal state
+     * follows a failure. No callback follows close(token).
+     */
+    void downloadModel(int mode, boolean wifiOnly, String sessionToken, IHandwritingModelCallback callback);
+
+    /** Closes the session identified by sessionToken; idempotent. */
+    void close(String sessionToken);
 }

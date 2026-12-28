@@ -31,6 +31,7 @@ import org.fcitx.fcitx5.android.common.handwriting.HandwritingWireCodec
 import org.fcitx.fcitx5.android.common.handwriting.IHandwritingModelCallback
 import org.fcitx.fcitx5.android.common.handwriting.IHandwritingRecognitionCallback
 import org.fcitx.fcitx5.android.common.handwriting.IHandwritingRecognitionProvider
+import java.util.UUID
 
 /**
  * Internal transport contract used by [PluginHandwritingBackend].
@@ -100,14 +101,25 @@ internal class HandwritingProviderSession private constructor(
     private val callbackFactory: HandwritingProviderCallbackFactory,
     private val supportedModes: Set<HandwritingMode>,
     private val onTransportFailure: () -> Unit,
+    internal val sessionToken: String,
+    private val recognizeTimeoutMs: Long,
+    private val downloadTimeoutMs: Long,
 ) {
     companion object {
+        /** Default wait for one recognition callback before failing the call. */
+        const val DEFAULT_RECOGNIZE_TIMEOUT_MS = 15_000L
+
+        /** Default wait for a model download callback before failing the call. */
+        const val DEFAULT_DOWNLOAD_TIMEOUT_MS = 600_000L
+
         /**
          * Performs the protocol handshake and creates a session.
          *
          * @param provider bound AIDL provider proxy
          * @param callbackFactory factory for callback objects
          * @param onTransportFailure invoked when a binder call fails
+         * @param recognizeTimeoutMs callback wait timeout for recognition
+         * @param downloadTimeoutMs callback wait timeout for model downloads
          * @return ready-to-use session
          * @throws HandwritingException PLUGIN_UNAVAILABLE on binder failure,
          *   UNSUPPORTED on protocol version/provider id mismatch
@@ -116,6 +128,8 @@ internal class HandwritingProviderSession private constructor(
             provider: IHandwritingRecognitionProvider,
             callbackFactory: HandwritingProviderCallbackFactory,
             onTransportFailure: () -> Unit = {},
+            recognizeTimeoutMs: Long = DEFAULT_RECOGNIZE_TIMEOUT_MS,
+            downloadTimeoutMs: Long = DEFAULT_DOWNLOAD_TIMEOUT_MS,
         ): HandwritingProviderSession {
             val version = try {
                 provider.getProtocolVersion()
@@ -171,6 +185,9 @@ internal class HandwritingProviderSession private constructor(
                 callbackFactory = callbackFactory,
                 supportedModes = supported,
                 onTransportFailure = onTransportFailure,
+                sessionToken = UUID.randomUUID().toString(),
+                recognizeTimeoutMs = recognizeTimeoutMs,
+                downloadTimeoutMs = downloadTimeoutMs,
             )
         }
     }
@@ -197,10 +214,10 @@ internal class HandwritingProviderSession private constructor(
      * @throws HandwritingException DISPOSED, PLUGIN_UNAVAILABLE
      */
     fun getModelState(mode: HandwritingMode): HandwritingModelState {
-        if (!isModeSupported(mode)) return HandwritingModelState.UNSUPPORTED
         ensureOpen()
+        if (!isModeSupported(mode)) return HandwritingModelState.UNSUPPORTED
         val code = try {
-            provider.getModelState(mode.code)
+            provider.getModelState(mode.code, sessionToken)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -221,10 +238,10 @@ internal class HandwritingProviderSession private constructor(
      *   PLUGIN_UNAVAILABLE or a provider-reported error
      */
     suspend fun recognize(request: HandwritingRecognitionRequest): List<String> {
+        ensureOpen()
         if (!isModeSupported(request.mode)) {
             throw HandwritingException(HandwritingError.UNSUPPORTED, "Unsupported handwriting mode")
         }
-        ensureOpen()
         val wire = HandwritingWireCodec.encode(request.ink)
         val requestId = request.requestId
         val token = Any()
@@ -256,6 +273,7 @@ internal class HandwritingProviderSession private constructor(
         try {
             provider.recognize(
                 requestId,
+                sessionToken,
                 wire.xs,
                 wire.ys,
                 wire.ts,
@@ -271,12 +289,25 @@ internal class HandwritingProviderSession private constructor(
         } catch (e: Exception) {
             throw transportFailure("Handwriting provider unavailable", e)
         }
-        return try {
-            deferred.await()
+        val result = try {
+            withTimeoutOrNull(recognizeTimeoutMs) { deferred.await() }
         } catch (e: CancellationException) {
             removeRecognitionIfCurrent(requestId, token)
             throw e
         }
+        if (result == null) {
+            removeRecognitionIfCurrent(requestId, token)
+            try {
+                provider.cancelWait(requestId, sessionToken)
+            } catch (e: Exception) {
+                // Best effort; the local waiter has already been completed.
+            }
+            throw HandwritingException(
+                HandwritingError.RECOGNITION_FAILED,
+                "Handwriting recognition timed out",
+            )
+        }
+        return result
     }
 
     /**
@@ -292,7 +323,7 @@ internal class HandwritingProviderSession private constructor(
         )
         if (synchronized(lock) { closed }) return
         try {
-            provider.cancelWait(requestId)
+            provider.cancelWait(requestId, sessionToken)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -316,10 +347,10 @@ internal class HandwritingProviderSession private constructor(
         wifiOnly: Boolean,
         onState: (HandwritingModelState) -> Unit,
     ): HandwritingModelState {
+        ensureOpen()
         if (!isModeSupported(mode)) {
             throw HandwritingException(HandwritingError.UNSUPPORTED, "Unsupported handwriting mode")
         }
-        ensureOpen()
         val token = Any()
         val deferred = CompletableDeferred<HandwritingModelState>()
         val call = PendingCall(token, deferred)
@@ -337,8 +368,25 @@ internal class HandwritingProviderSession private constructor(
                     val state = HandwritingModelState.fromWireCode(stateCode)
                         ?: HandwritingModelState.FAILED
                     onState(state)
-                    if (state.isTerminal) {
-                        removeDownloadIfCurrent(mode, token)?.complete(state)
+                    when {
+                        state == HandwritingModelState.READY -> {
+                            removeDownloadIfCurrent(mode, token)?.complete(HandwritingModelState.READY)
+                        }
+                        state.isTerminal -> {
+                            // Provider contract is onError-only for failures; treat
+                            // a non-READY terminal state defensively as an error.
+                            val error = if (state == HandwritingModelState.UNSUPPORTED) {
+                                HandwritingError.UNSUPPORTED
+                            } else {
+                                HandwritingError.DOWNLOAD_FAILED
+                            }
+                            removeDownloadIfCurrent(mode, token)?.completeExceptionally(
+                                HandwritingException(
+                                    error,
+                                    "Handwriting provider model download failed",
+                                )
+                            )
+                        }
                     }
                 }
             },
@@ -354,19 +402,27 @@ internal class HandwritingProviderSession private constructor(
             },
         )
         try {
-            provider.downloadModel(mode.code, wifiOnly, callback)
+            provider.downloadModel(mode.code, wifiOnly, sessionToken, callback)
         } catch (e: CancellationException) {
             removeDownloadIfCurrent(mode, token)
             throw e
         } catch (e: Exception) {
             throw transportFailure("Handwriting provider unavailable", e)
         }
-        return try {
-            deferred.await()
+        val finalState = try {
+            withTimeoutOrNull(downloadTimeoutMs) { deferred.await() }
         } catch (e: CancellationException) {
             removeDownloadIfCurrent(mode, token)
             throw e
         }
+        if (finalState == null) {
+            removeDownloadIfCurrent(mode, token)
+            throw HandwritingException(
+                HandwritingError.DOWNLOAD_FAILED,
+                "Handwriting model download timed out",
+            )
+        }
+        return finalState
     }
 
     /**
@@ -386,7 +442,11 @@ internal class HandwritingProviderSession private constructor(
         val failure = HandwritingException(HandwritingError.DISPOSED, "Handwriting provider session closed")
         recognition.forEach { it.completeExceptionally(failure) }
         downloads.forEach { it.completeExceptionally(failure) }
-        runCatching { provider.close() }
+        try {
+            provider.close(sessionToken)
+        } catch (e: Exception) {
+            // Best effort; the local session is already closed.
+        }
     }
 
     /**
@@ -518,8 +578,11 @@ private object AidlHandwritingCallbackFactory : HandwritingProviderCallbackFacto
  * provider service using the custom AIDL action and signature permission.
  *
  * Discovery requires the app's `<queries>` entry for
- * `${applicationId}.plugin.HANDWRITING`. Binding is lazy; binder death or a
- * transport failure invalidates the session so the next call rebinds.
+ * `${applicationId}.plugin.HANDWRITING` and accepts only the exact release or
+ * debug provider package signed with the main app's certificate, exported,
+ * and protected by the signature-level PLUGIN permission. Binding is lazy;
+ * binder death or a transport failure invalidates the session so the next
+ * call rebinds.
  *
  * @param context context used for PackageManager and bindService
  * @param applicationId main app id (with `.debug` suffix in debug builds)
@@ -734,8 +797,9 @@ internal class HandwritingProviderClient(
     }
 
     /**
-     * Resolves the provider service via PackageManager, requiring the plugin
-     * package prefix, exported service and signature-level PLUGIN permission.
+     * Resolves the provider service via PackageManager, requiring the exact
+     * release/debug plugin package, same signing certificate, exported service
+     * and signature-level PLUGIN permission (see [HandwritingProviderPolicy]).
      *
      * @return trusted provider service info
      * @throws HandwritingException PLUGIN_UNAVAILABLE when no service exists,
@@ -760,11 +824,17 @@ internal class HandwritingProviderClient(
                 "Handwriting provider plugin is not installed"
             )
         }
-        val expectedPermission = HandwritingProtocol.pluginPermission(applicationId)
         val trusted = services.firstOrNull { info ->
-            info.packageName.startsWith(HandwritingProtocol.PLUGIN_PACKAGE_PREFIX) &&
-                info.exported &&
-                info.permission == expectedPermission
+            HandwritingProviderPolicy.isTrusted(
+                candidate = HandwritingProviderServiceCandidate(
+                    packageName = info.packageName.orEmpty(),
+                    serviceName = info.name.orEmpty(),
+                    exported = info.exported,
+                    permission = info.permission,
+                ),
+                applicationId = applicationId,
+                isSameSignature = ::isSameSignature,
+            )
         }
         if (trusted == null) {
             throw HandwritingException(
@@ -773,6 +843,24 @@ internal class HandwritingProviderClient(
             )
         }
         return trusted
+    }
+
+    /**
+     * Compares the provider package's signing certificate with the main app's
+     * certificate. Prefix collisions or re-signed lookalike packages fail this
+     * check.
+     *
+     * @param packageName candidate provider package id
+     * @return true only for an exact signature match
+     */
+    @Suppress("DEPRECATION")
+    private fun isSameSignature(packageName: String): Boolean {
+        return try {
+            context.packageManager.checkSignatures(packageName, context.packageName) ==
+                PackageManager.SIGNATURE_MATCH
+        } catch (e: Exception) {
+            false
+        }
     }
 
     /**

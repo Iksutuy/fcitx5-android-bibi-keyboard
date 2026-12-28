@@ -176,8 +176,8 @@ class HandwritingModelsTest {
     @Test
     fun `recognition request holds id ink and mode`() {
         val ink = ink()
-        val request = HandwritingRecognitionRequest(7, ink, HandwritingMode.CHINESE_SIMPLIFIED)
-        assertEquals(7, request.requestId)
+        val request = HandwritingRecognitionRequest(7L, ink, HandwritingMode.CHINESE_SIMPLIFIED)
+        assertEquals(7L, request.requestId)
         assertSame(ink, request.ink)
         assertEquals(HandwritingMode.CHINESE_SIMPLIFIED, request.mode)
     }
@@ -190,7 +190,7 @@ class HandwritingModelsTest {
         assertEquals(HandwritingModelState.READY, backend.modelState.value)
         backend.downloadModel(HandwritingMode.CHINESE_SIMPLIFIED, wifiOnly = true)
         val request = HandwritingRecognitionRequest(
-            requestId = 1,
+            requestId = 1L,
             ink = ink(),
             mode = HandwritingMode.CHINESE_SIMPLIFIED,
         )

@@ -646,6 +646,25 @@ class HandwritingControllerTest {
     }
 
     @Test
+    fun `gms unavailable download failure returns to gms state without retry loop`() = runTest {
+        val backend = FakeHandwritingBackend(HandwritingModelState.NOT_DOWNLOADED)
+        backend.downloadHandler = { _, _ ->
+            backend.setModelState(HandwritingModelState.GMS_UNAVAILABLE)
+            throw HandwritingException(HandwritingError.DOWNLOAD_FAILED)
+        }
+        val controller = newController(this, backend)
+        advanceUntilIdle()
+
+        controller.onModelRequested(wifiOnly = true)
+        advanceUntilIdle()
+        assertEquals(1, backend.downloads.size)
+        assertEquals(
+            HandwritingState.ModelRequired(HandwritingModelState.GMS_UNAVAILABLE),
+            controller.state.value,
+        )
+    }
+
+    @Test
     fun `cancelling download resets waiting state and allows retry`() = runTest {
         val backend = FakeHandwritingBackend(HandwritingModelState.NOT_DOWNLOADED)
         val gate = CompletableDeferred<Unit>()

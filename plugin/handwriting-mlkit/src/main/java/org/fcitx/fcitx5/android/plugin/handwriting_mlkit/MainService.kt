@@ -5,6 +5,7 @@
 package org.fcitx.fcitx5.android.plugin.handwriting_mlkit
 
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.os.IBinder
 import kotlinx.coroutines.CancellationException
@@ -28,49 +29,49 @@ import org.fcitx.fcitx5.android.common.handwriting.IHandwritingRecognitionProvid
 import org.fcitx.fcitx5.android.handwriting.mlkit.MlKitHandwritingBackend
 
 /**
- * Optional plugin service exposing [MlKitHandwritingBackend] through the
- * custom AIDL provider contract.
+ * Optional plugin service exposing ML Kit providers through the custom AIDL
+ * contract.
  *
- * This service intentionally does not extend `FcitxPluginService`: the legacy
- * plugin service returns a Messenger binder, whereas the handwriting provider
- * needs its own AIDL binder on the `${mainApplicationId}.plugin.HANDWRITING`
- * action protected by the signature-level PLUGIN permission.
+ * The service intentionally does not extend `FcitxPluginService`: the legacy
+ * plugin service returns a Messenger binder, whereas the handwriting protocol
+ * is a custom AIDL interface on its own action. `plugin.xml` therefore sets
+ * `hasService=false` so the main app does not attempt the legacy Messenger
+ * connection.
+ *
+ * Each client session token gets an isolated [ProviderSession] (backend queue,
+ * recognizer, model state and close lifecycle). Callbacks for cancelled or
+ * closed sessions are suppressed.
  */
 class MainService : Service() {
-
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val backendLock = Any()
-
-    @Volatile
-    private var backend: MlKitHandwritingBackend? = null
-
-    /**
-     * Returns the lazily created ML Kit backend.
-     *
-     * @return backend bound to the application context
-     */
-    private fun backend(): MlKitHandwritingBackend = synchronized(backendLock) {
-        backend ?: MlKitHandwritingBackend(applicationContext).also { backend = it }
-    }
+    private val sessions = HandwritingSessionRegistry<ProviderSession>(
+        create = { ProviderSession(applicationContext) },
+        dispose = { it.close() },
+    )
 
     /**
-     * Returns the backend only if it has already been created.
+     * Returns (creating lazily) the session for [token].
      *
-     * @return existing backend or null
+     * @param token client session token, may be null/blank for malformed calls
+     * @return session or null when the token is invalid or creation fails
      */
-    private fun backendIfCreated(): MlKitHandwritingBackend? = synchronized(backendLock) {
-        backend
-    }
-
-    /** Closes and drops the current backend, if any. */
-    private fun closeBackend() {
-        val current = synchronized(backendLock) {
-            val existing = backend
-            backend = null
-            existing
+    private fun sessionFor(token: String?): ProviderSession? {
+        if (token.isNullOrBlank()) return null
+        return try {
+            sessions.getOrCreate(token)
+        } catch (e: Exception) {
+            null
         }
-        runCatching { current?.close() }
     }
+
+    /**
+     * Returns an existing session without creating a new backend.
+     *
+     * @param token client session token
+     * @return existing session or null
+     */
+    private fun existingSession(token: String?): ProviderSession? =
+        sessions.get(token.orEmpty())
 
     /**
      * Sends a recognition result to the client, ignoring a dead binder.
@@ -84,7 +85,11 @@ class MainService : Service() {
         requestId: Long,
         candidates: Array<String>,
     ) {
-        runCatching { callback?.onResult(requestId, candidates) }
+        try {
+            callback?.onResult(requestId, candidates)
+        } catch (e: Exception) {
+            // Client binder died; nothing else to do.
+        }
     }
 
     /**
@@ -99,7 +104,11 @@ class MainService : Service() {
         requestId: Long,
         error: HandwritingError,
     ) {
-        runCatching { callback?.onError(requestId, error.wireCode) }
+        try {
+            callback?.onError(requestId, error.wireCode)
+        } catch (e: Exception) {
+            // Client binder died; nothing else to do.
+        }
     }
 
     /**
@@ -114,7 +123,11 @@ class MainService : Service() {
         mode: Int,
         state: HandwritingModelState,
     ) {
-        runCatching { callback?.onModelState(mode, state.wireCode) }
+        try {
+            callback?.onModelState(mode, state.wireCode)
+        } catch (e: Exception) {
+            // Client binder died; nothing else to do.
+        }
     }
 
     /**
@@ -129,7 +142,11 @@ class MainService : Service() {
         mode: Int,
         error: HandwritingError,
     ) {
-        runCatching { callback?.onError(mode, error.wireCode) }
+        try {
+            callback?.onError(mode, error.wireCode)
+        } catch (e: Exception) {
+            // Client binder died; nothing else to do.
+        }
     }
 
     private val binder = object : IHandwritingRecognitionProvider.Stub() {
@@ -142,6 +159,7 @@ class MainService : Service() {
 
         override fun recognize(
             requestId: Long,
+            sessionToken: String?,
             xs: FloatArray?,
             ys: FloatArray?,
             ts: LongArray?,
@@ -162,41 +180,76 @@ class MainService : Service() {
                 safeRecognitionError(callback, requestId, HandwritingError.RECOGNITION_FAILED)
                 return
             }
+            val session = sessionFor(sessionToken)
+            if (session == null) {
+                safeRecognitionError(callback, requestId, HandwritingError.UNSUPPORTED)
+                return
+            }
+            session.startRequest(requestId)
             val request = HandwritingRecognitionRequest(requestId, ink, modeValue)
             serviceScope.launch {
-                try {
-                    val candidates = backend().recognize(request)
-                    safeRecognitionResult(
-                        callback,
-                        requestId,
-                        candidates.map { it.text }.toTypedArray()
+                val outcome: Result<Array<String>> = try {
+                    Result.success(
+                        session.backend.recognize(request).map { it.text }.toTypedArray()
                     )
                 } catch (e: HandwritingException) {
-                    safeRecognitionError(callback, requestId, e.error)
+                    Result.failure(e)
                 } catch (e: CancellationException) {
-                    safeRecognitionError(callback, requestId, HandwritingError.CANCELLED)
-                } catch (e: Throwable) {
-                    safeRecognitionError(callback, requestId, HandwritingError.RECOGNITION_FAILED)
+                    Result.failure(
+                        HandwritingException(
+                            HandwritingError.CANCELLED,
+                            "Handwriting recognition cancelled",
+                            e,
+                        )
+                    )
+                } catch (e: Exception) {
+                    Result.failure(
+                        HandwritingException(
+                            HandwritingError.RECOGNITION_FAILED,
+                            "Handwriting recognition failed",
+                            e,
+                        )
+                    )
                 }
+                if (!session.takeRecognitionDelivery(requestId)) {
+                    return@launch
+                }
+                outcome.fold(
+                    onSuccess = { candidates ->
+                        safeRecognitionResult(callback, requestId, candidates)
+                    },
+                    onFailure = { error ->
+                        val code = (error as? HandwritingException)?.error
+                            ?: HandwritingError.RECOGNITION_FAILED
+                        safeRecognitionError(callback, requestId, code)
+                    },
+                )
             }
         }
 
-        override fun cancelWait(requestId: Long) {
-            backendIfCreated()?.cancelWait(requestId)
+        override fun cancelWait(requestId: Long, sessionToken: String?) {
+            existingSession(sessionToken)?.cancelRequest(requestId)
         }
 
-        override fun getModelState(mode: Int): Int {
+        override fun getModelState(mode: Int, sessionToken: String?): Int {
             val modeValue = HandwritingMode.fromCode(mode)
                 ?: return HandwritingModelState.UNSUPPORTED.wireCode
-            val current = backend()
+            val session = sessionFor(sessionToken)
+                ?: return HandwritingModelState.FAILED.wireCode
             return try {
-                runBlocking {
+                val refreshed = runBlocking {
                     withTimeoutOrNull(GET_MODEL_STATE_TIMEOUT_MS) {
-                        current.refreshModelState(modeValue)
+                        session.backend.refreshModelState(modeValue)
+                        true
                     }
                 }
-                current.modelState.value.wireCode
-            } catch (e: Throwable) {
+                if (refreshed == true) {
+                    session.backend.modelState.value.wireCode
+                } else {
+                    // A timed-out query must not look like a healthy state.
+                    HandwritingModelState.FAILED.wireCode
+                }
+            } catch (e: Exception) {
                 HandwritingModelState.FAILED.wireCode
             }
         }
@@ -204,44 +257,77 @@ class MainService : Service() {
         override fun downloadModel(
             mode: Int,
             wifiOnly: Boolean,
+            sessionToken: String?,
             callback: IHandwritingModelCallback?,
         ) {
             val modeValue = HandwritingMode.fromCode(mode)
             if (modeValue == null) {
-                safeModelState(callback, mode, HandwritingModelState.UNSUPPORTED)
                 safeModelError(callback, mode, HandwritingError.UNSUPPORTED)
                 return
             }
-            safeModelState(callback, mode, HandwritingModelState.DOWNLOADING)
+            val session = sessionFor(sessionToken)
+            if (session == null) {
+                safeModelError(callback, mode, HandwritingError.UNSUPPORTED)
+                return
+            }
+            if (session.canSendModelCallback()) {
+                safeModelState(callback, mode, HandwritingModelState.DOWNLOADING)
+            }
             serviceScope.launch {
-                val current = backend()
-                try {
-                    current.downloadModel(modeValue, wifiOnly)
-                    safeModelState(callback, mode, current.modelState.value)
+                val outcome: Result<Unit> = try {
+                    session.backend.downloadModel(modeValue, wifiOnly)
+                    Result.success(Unit)
                 } catch (e: HandwritingException) {
-                    safeModelState(callback, mode, current.modelState.value)
-                    safeModelError(callback, mode, e.error)
-                } catch (e: Throwable) {
-                    safeModelState(callback, mode, HandwritingModelState.FAILED)
-                    safeModelError(callback, mode, HandwritingError.DOWNLOAD_FAILED)
+                    Result.failure(e)
+                } catch (e: CancellationException) {
+                    Result.failure(
+                        HandwritingException(
+                            HandwritingError.CANCELLED,
+                            "Handwriting model download cancelled",
+                            e,
+                        )
+                    )
+                } catch (e: Exception) {
+                    Result.failure(
+                        HandwritingException(
+                            HandwritingError.DOWNLOAD_FAILED,
+                            "Handwriting model download failed",
+                            e,
+                        )
+                    )
                 }
+                if (!session.canSendModelCallback()) {
+                    return@launch
+                }
+                outcome.fold(
+                    onSuccess = {
+                        // Success has exactly one terminal callback: READY.
+                        safeModelState(callback, mode, HandwritingModelState.READY)
+                    },
+                    onFailure = { error ->
+                        // Failure has no terminal state callback, only onError.
+                        val code = (error as? HandwritingException)?.error
+                            ?: HandwritingError.DOWNLOAD_FAILED
+                        safeModelError(callback, mode, code)
+                    },
+                )
             }
         }
 
-        override fun close() {
-            closeBackend()
+        override fun close(sessionToken: String?) {
+            sessions.closeSession(sessionToken.orEmpty())
         }
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onUnbind(intent: Intent?): Boolean {
-        closeBackend()
+        sessions.closeAll()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
-        closeBackend()
+        sessions.closeAll()
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -249,5 +335,52 @@ class MainService : Service() {
     private companion object {
         /** Upper bound for the synchronous model-state query on a binder thread. */
         const val GET_MODEL_STATE_TIMEOUT_MS = 5_000L
+    }
+}
+
+/**
+ * State owned by one client session token: an isolated backend plus request
+ * lifecycle tracking for callback suppression.
+ *
+ * @param context application context used by the ML Kit backend
+ */
+private class ProviderSession(context: Context) {
+    private val tracker = HandwritingRequestTracker()
+    val backend = MlKitHandwritingBackend(context)
+
+    /**
+     * Records a recognition request before work is launched.
+     *
+     * @param requestId request id scoped to this session
+     */
+    fun startRequest(requestId: Long) = tracker.start(requestId)
+
+    /**
+     * Cancels waiting for [requestId] and suppresses its late callback.
+     *
+     * @param requestId request id to cancel
+     */
+    fun cancelRequest(requestId: Long) {
+        tracker.cancel(requestId)
+        backend.cancelWait(requestId)
+    }
+
+    /**
+     * Returns whether the recognition callback for [requestId] may be sent.
+     *
+     * @param requestId finished request id
+     */
+    fun takeRecognitionDelivery(requestId: Long): Boolean =
+        tracker.takeRecognitionDelivery(requestId)
+
+    /**
+     * Returns whether model callbacks may still be sent for this session.
+     */
+    fun canSendModelCallback(): Boolean = tracker.acceptModelCallback()
+
+    /** Closes the tracker first so no callback can escape, then the backend. */
+    fun close() {
+        tracker.close()
+        backend.close()
     }
 }

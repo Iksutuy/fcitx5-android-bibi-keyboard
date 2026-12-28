@@ -61,7 +61,7 @@ class PluginHandwritingBackend internal constructor(
             throw e
         } catch (e: HandwritingException) {
             mapModelFailureState(e.error)
-        } catch (e: Throwable) {
+        } catch (e: Exception) {
             HandwritingModelState.FAILED
         }
         if (!closed) {
@@ -94,7 +94,7 @@ class PluginHandwritingBackend internal constructor(
         } catch (e: HandwritingException) {
             updateFailureState(e.error)
             throw e
-        } catch (e: Throwable) {
+        } catch (e: Exception) {
             if (!closed) {
                 _modelState.value = HandwritingModelState.FAILED
             }
@@ -147,7 +147,7 @@ class PluginHandwritingBackend internal constructor(
                 updateModelState(HandwritingModelState.UNSUPPORTED)
             }
             throw e
-        } catch (e: Throwable) {
+        } catch (e: Exception) {
             throw HandwritingException(
                 HandwritingError.RECOGNITION_FAILED,
                 "Handwriting recognition failed",

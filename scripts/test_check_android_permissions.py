@@ -372,6 +372,20 @@ class HandwritingPluginExemptionTests(ManifestTestCase):
             checker.ALLOWED_NETWORK_PERMISSIONS_BY_MANIFEST[expected], self.ALLOWED
         )
 
+    def test_actual_plugin_manifest_permissions_are_explicitly_bounded(self):
+        path = checker.REPO_ROOT / "plugin" / "handwriting-mlkit" / "src" / "main" / "AndroidManifest.xml"
+        self.assertTrue(path.is_file())
+        self.assertEqual(checker.find_forbidden_permissions([path]), [])
+        self.assertLessEqual(
+            checker.collect_permissions(path),
+            self.ALLOWED
+            | {
+                "android.permission.WAKE_LOCK",
+                "android.permission.RECEIVE_BOOT_COMPLETED",
+                "android.permission.FOREGROUND_SERVICE",
+            },
+        )
+
     def test_handwriting_manifest_may_request_only_internet_and_network_state(self):
         path = self.write(
             "AndroidManifest.xml",

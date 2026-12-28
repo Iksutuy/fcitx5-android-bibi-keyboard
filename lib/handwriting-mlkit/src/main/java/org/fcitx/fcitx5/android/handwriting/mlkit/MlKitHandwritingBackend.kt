@@ -9,6 +9,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.fcitx.fcitx5.android.common.handwriting.HandwritingBackend
@@ -27,6 +29,7 @@ import org.fcitx.fcitx5.android.common.handwriting.HandwritingModelState
 import org.fcitx.fcitx5.android.common.handwriting.HandwritingRecognitionRequest
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * [HandwritingBackend] backed by ML Kit Digital Ink and Google Play Services.
@@ -69,6 +72,8 @@ class MlKitHandwritingBackend private constructor(
     private var latestGeneration = 0L
     private var nextGeneration = 0L
     private var downloadInProgress = false
+    private var downloadAbort: CompletableDeferred<Unit>? = null
+    private val engineClosed = AtomicBoolean(false)
 
     /**
      * Refreshes [modelState] for [mode].
@@ -84,7 +89,7 @@ class MlKitHandwritingBackend private constructor(
             queryModelState(mode)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Throwable) {
+        } catch (e: Exception) {
             HandwritingModelState.FAILED
         }
         synchronized(lock) {
@@ -102,6 +107,10 @@ class MlKitHandwritingBackend private constructor(
      * Downloads the model for [mode], updating [modelState] from DOWNLOADING to
      * READY/FAILED/GMS_UNAVAILABLE/UNSUPPORTED.
      *
+     * An in-flight download fails immediately with DISPOSED when [close] is
+     * called; the underlying ML Kit task may finish later, but its result is
+     * discarded.
+     *
      * @param mode recognition mode
      * @param wifiOnly ask Play Services to wait for Wi-Fi
      * @throws HandwritingException with DOWNLOAD_FAILED, UNSUPPORTED or DISPOSED
@@ -112,7 +121,7 @@ class MlKitHandwritingBackend private constructor(
             checkOpen()
             val supported = try {
                 engine.isModeSupported(mode)
-            } catch (e: Throwable) {
+            } catch (e: Exception) {
                 updateModelState(HandwritingModelState.FAILED)
                 throw HandwritingException(HandwritingError.DOWNLOAD_FAILED, "Cannot resolve handwriting model", e)
             }
@@ -122,7 +131,7 @@ class MlKitHandwritingBackend private constructor(
             }
             val gmsAvailable = try {
                 engine.isGmsAvailable()
-            } catch (e: Throwable) {
+            } catch (e: Exception) {
                 false
             }
             if (!gmsAvailable) {
@@ -133,7 +142,7 @@ class MlKitHandwritingBackend private constructor(
                 engine.isModelDownloaded(mode)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Throwable) {
+            } catch (e: Exception) {
                 updateModelState(HandwritingModelState.FAILED)
                 throw HandwritingException(HandwritingError.DOWNLOAD_FAILED, "Cannot query handwriting model", e)
             }
@@ -141,11 +150,13 @@ class MlKitHandwritingBackend private constructor(
                 updateModelState(HandwritingModelState.READY)
                 return
             }
+            val abort = CompletableDeferred<Unit>()
             val proceed = synchronized(lock) {
                 if (closed) {
                     false
                 } else {
                     downloadInProgress = true
+                    downloadAbort = abort
                     _modelState.value = HandwritingModelState.DOWNLOADING
                     true
                 }
@@ -153,17 +164,54 @@ class MlKitHandwritingBackend private constructor(
             if (!proceed) {
                 throw HandwritingException(HandwritingError.DISPOSED, "Handwriting backend is closed")
             }
+            val outcome = CompletableDeferred<Result<Unit>>()
+            var downloadJob: Job? = null
             try {
-                engine.downloadModel(mode, wifiOnly)
+                downloadJob = resources.scope.launch {
+                    val result: Result<Unit> = try {
+                        Result.success(engine.downloadModel(mode, wifiOnly))
+                    } catch (e: CancellationException) {
+                        Result.failure(e)
+                    } catch (e: Exception) {
+                        Result.failure(e)
+                    }
+                    outcome.complete(result)
+                }
+                val result = select<Result<Unit>> {
+                    outcome.onAwait { it }
+                    abort.onAwait {
+                        throw HandwritingException(HandwritingError.DISPOSED, "Handwriting backend is closed")
+                    }
+                }
+                result.getOrThrow()
                 updateModelState(HandwritingModelState.READY)
             } catch (e: CancellationException) {
                 updateModelState(HandwritingModelState.NOT_DOWNLOADED)
                 throw e
-            } catch (e: Throwable) {
+            } catch (e: HandwritingException) {
+                if (e.error == HandwritingError.DISPOSED) {
+                    throw e
+                }
                 updateModelState(HandwritingModelState.FAILED)
-                throw HandwritingException(HandwritingError.DOWNLOAD_FAILED, "Handwriting model download failed", e)
+                throw HandwritingException(
+                    HandwritingError.DOWNLOAD_FAILED,
+                    "Handwriting model download failed",
+                    e,
+                )
+            } catch (e: Exception) {
+                updateModelState(HandwritingModelState.FAILED)
+                throw HandwritingException(
+                    HandwritingError.DOWNLOAD_FAILED,
+                    "Handwriting model download failed",
+                    e,
+                )
             } finally {
-                synchronized(lock) { downloadInProgress = false }
+                downloadJob?.cancel()
+                synchronized(lock) {
+                    downloadInProgress = false
+                    if (downloadAbort === abort) downloadAbort = null
+                }
+                disposeResourcesIfIdle()
             }
         }
     }
@@ -236,11 +284,13 @@ class MlKitHandwritingBackend private constructor(
     /**
      * Closes the backend.
      *
-     * Pending requests fail with DISPOSED; in-flight recognition is allowed to
-     * finish before the ML Kit engine is closed. Idempotent.
+     * Pending recognition requests fail with DISPOSED; in-flight recognition is
+     * allowed to finish before the ML Kit engine is closed. An in-flight model
+     * download fails immediately with DISPOSED, and all later state updates and
+     * callbacks are suppressed. Idempotent; the engine is closed exactly once.
      */
     override fun close() {
-        val disposeNow = synchronized(lock) {
+        val abort = synchronized(lock) {
             if (closed) return
             closed = true
             val pending = queue.toList()
@@ -251,14 +301,34 @@ class MlKitHandwritingBackend private constructor(
             inFlight?.let { active ->
                 cancelEntryLocked(active, HandwritingError.DISPOSED, "Handwriting backend closed")
             }
-            val shouldDispose = inFlight == null && workerToken == null && !resourcesDisposed
-            if (shouldDispose) {
-                resourcesDisposed = true
-            }
-            shouldDispose
+            downloadAbort.also { downloadAbort = null }
         }
-        if (disposeNow) {
+        abort?.complete(Unit)
+        disposeResourcesIfIdle()
+    }
+
+    /**
+     * Releases worker resources and closes the ML Kit engine exactly once when
+     * the backend is closed and no worker, recognition or download is active.
+     */
+    private fun disposeResourcesIfIdle() {
+        val shouldDispose = synchronized(lock) {
+            if (closed && !resourcesDisposed && inFlight == null && workerToken == null && !downloadInProgress) {
+                resourcesDisposed = true
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldDispose) {
             resources.close()
+            if (engineClosed.compareAndSet(false, true)) {
+                try {
+                    engine.close()
+                } catch (e: Exception) {
+                    // Recognizer cleanup must not crash provider shutdown.
+                }
+            }
         }
     }
 
@@ -279,13 +349,17 @@ class MlKitHandwritingBackend private constructor(
     private suspend fun queryModelState(mode: HandwritingMode): HandwritingModelState {
         val supported = try {
             engine.isModeSupported(mode)
-        } catch (e: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             return HandwritingModelState.FAILED
         }
         if (!supported) return HandwritingModelState.UNSUPPORTED
         val gmsAvailable = try {
             engine.isGmsAvailable()
-        } catch (e: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             return HandwritingModelState.GMS_UNAVAILABLE
         }
         if (!gmsAvailable) return HandwritingModelState.GMS_UNAVAILABLE
@@ -298,7 +372,7 @@ class MlKitHandwritingBackend private constructor(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Throwable) {
+        } catch (e: Exception) {
             HandwritingModelState.FAILED
         }
     }
@@ -368,7 +442,7 @@ class MlKitHandwritingBackend private constructor(
             throw e
         } catch (e: HandwritingException) {
             deliverFailure(entry, e)
-        } catch (e: Throwable) {
+        } catch (e: Exception) {
             deliverFailure(
                 entry,
                 HandwritingException(HandwritingError.RECOGNITION_FAILED, "Handwriting recognition failed", e),
@@ -454,18 +528,10 @@ class MlKitHandwritingBackend private constructor(
                 }
             }
         } finally {
-            val shouldDispose = synchronized(lock) {
+            synchronized(lock) {
                 if (workerToken === token) workerToken = null
-                if (closed && !resourcesDisposed) {
-                    resourcesDisposed = true
-                    true
-                } else {
-                    false
-                }
             }
-            if (shouldDispose) {
-                resources.close()
-            }
+            disposeResourcesIfIdle()
         }
     }
 
