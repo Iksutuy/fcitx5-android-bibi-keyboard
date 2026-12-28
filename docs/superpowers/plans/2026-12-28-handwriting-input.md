@@ -173,3 +173,18 @@
 - **模型**：ML Kit 非开源；模型经 Play Services 下载；离线识别；模型大小/延迟以 Task 0 实测为准；下载 Task 不能真正取消。
 - **插件化**：首期内置；独立插件需新增 provider AIDL（可参考 Fcitx17 `IHandwritingRecognitionProvider`），不在本计划内。
 - **参考**：[Fcitx17 手写分支](https://github.com/GravityblueX/fcitx5-android-personal)、[ML Kit Digital Ink](https://developers.google.com/ml-kit/vision/digital-ink-recognition)、[模型列表](https://developers.google.com/ml-kit/vision/digital-ink-recognition/base-models)、[安装路径](https://developers.google.com/ml-kit/tips/installation-paths)。仅参考架构，不复制个人分支包名/签名/行为。
+
+
+---
+
+## Option B 架构变更（用户已确认）
+
+D0 已决：**主应用只做手写 UI；ML Kit 后端在独立 `plugin/handwriting-mlkit` APK**。以下变更覆盖前文 Task 1/2 的内置描述：
+
+- **主应用**：不添加 `com.google.mlkit` 依赖、不合并 ML Kit/WorkManager 权限；保留 `HandwritingBackend` 接口；新增 `PluginHandwritingBackend`/`HandwritingProviderClient`，绑定 `plugin:handwriting-mlkit` 的 AIDL 服务；无插件/插件版本不匹配时显示“安装/启用手写插件”，功能禁用但不影响普通键盘。
+- **协议**：在 `lib/common/src/main/aidl/org/fcitx/fcitx5/android/common/handwriting/` 新增版本化 AIDL（`IHandwritingRecognitionProvider`、`IHandwritingRecognitionCallback`、`IHandwritingModelCallback`、请求/响应/候选 Parcelable）。协议含 `protocolVersion`、`providerId`、`supportedModes`、`recognize(requestId, ink, mode, writingArea, callback)`、`getModelState(mode)`、`downloadModel(mode, wifiOnly, callback)`、`cancelWait(requestId)`/释放；请求带 `requestId`/代次，插件队列出队前丢弃过期请求；原生下载/识别仍不可中止，只停止等待/丢弃结果。插件与主应用同签名并走现有插件 API/权限（`${mainApplicationId}.plugin.SERVICE` / signature 权限）。
+- **插件**：新增 `plugin/handwriting-mlkit`（applicationId 独立，`plugin-app-convention`/`plugin-base`，`hasService=true`、`plugin.xml`、`descriptor`、`MainService`）；内部使用 `lib/handwriting-mlkit`（ML Kit 依赖、模型下载、串行队列、识别映射）。插件 manifest 自行承担 `INTERNET`/`ACCESS_NETWORK_STATE` 与 WorkManager 组件；主 APK/F-Droid 不受影响。插件安装/启用/版本不匹配状态由主应用显示。
+- **Task 0 gate** 改为：用插件 APK 验证模型下载/离线/无 GMS；同时检查主 APK 合并 manifest **没有**新增 ML Kit/WorkManager 权限；插件 manifest 记录新增权限/组件与闭源许可影响；用户已选 B，不再要求确认 built-in。
+- **Task 1** 增加 `lib:common` AIDL/Parcelable 与协议版本测试；主应用 `PluginHandwritingBackend` fake/AIDL 映射测试；**不**把 ML Kit 加到 app。
+- **Task 2** 改为插件内 ML Kit 后端 + `plugin/handwriting-mlkit` 服务/绑定；主应用 fake provider 测试；真实模型在插件 APK 设备验收。
+- Task 3-7 的手写 UI/Controller/Canvas/开关/隐私/性能/发布计划不变；发布物为主 APK + 独立手写插件 APK（插件仅 GMS 渠道，主 APK 保持 F-Droid 兼容）。

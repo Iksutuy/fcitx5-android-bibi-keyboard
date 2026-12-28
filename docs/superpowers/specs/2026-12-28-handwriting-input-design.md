@@ -19,7 +19,7 @@
 
 ## 关键产品决策（实现前确认）
 
-**D0（内置 vs 插件 + 发布渠道）**：内置 ML Kit 会让主 APK 合并 ML Kit AAR 的 normal 权限（`INTERNET`、`ACCESS_NETWORK_STATE`）以及 WorkManager 相关组件（`WAKE_LOCK`、`RECEIVE_BOOT_COMPLETED`、`FOREGROUND_SERVICE`、`WorkManagerInitializer` 等），且 ML Kit 为专有闭源依赖，可能使 F-Droid 构建不符合渠道要求。参考 Fcitx17 stage0 文档建议主应用只做 UI、ML Kit 放插件 APK。本计划默认**主应用内置**以尽快交付，仅面向含 GMS 的 GitHub Release；若主 APK 不接受这些权限/组件、或必须保留 F-Droid 渠道，则改为插件 provider 方案（AIDL + `plugin/handwriting-mlkit` APK），工作量和发布物增加。Task 0 必须记录合并 manifest、F-Droid/许可影响，并取得用户确认；未确认前不进入 Task 1。
+**D0（已选 Option B：插件 provider）**：用户已确认主应用只做手写 UI，ML Kit 与模型下载放入独立 `plugin/handwriting-mlkit` APK；主 APK 不依赖 ML Kit、不合并 `INTERNET`/`ACCESS_NETWORK_STATE`/WorkManager 组件，保持 F-Droid 兼容。插件通过 `lib:common` 手写 AIDL 提供识别/模型状态；主应用无插件时显示“安装/启用插件”，不崩溃。插件的权限/WorkManager/ML Kit 闭源许可影响由插件自身承担并在插件 Release/NOTICE 说明。
 
 **D1（开关语义）**：`handwriting.enabled` 是持久化的模式开关：开启后非敏感输入会话显示手写窗口，关闭后恢复普通键盘；新输入会话若仍开启且非敏感则进入手写；密码/敏感字段强制键盘；首期不自动进入物理键盘模式。开关在主键盘工具栏“更多”中可见并可关闭。
 
@@ -30,17 +30,16 @@
 ## 架构
 
 ```text
-StatusAreaWindow（更多）
-  └─ Handwriting toggle (AppPrefs.handwriting.enabled)
-       └─ InputView/WindowManager
-            └─ HandwritingWindow（SimpleInputWindow，同 IME 窗口，无 Activity）
-                 ├─ HandwritingCanvas（笔迹显示/采集，Theme，历史触点/帧合并）
-                 ├─ HandwritingController（状态机、debounce、单飞串行、代次取消）
-                 ├─ HandwritingCandidateBar（候选/提交/清空/撤销/返回/识别）
+主应用（无 ML Kit 依赖）                         插件 APK（可选，GMS）
+StatusAreaWindow（更多）                         plugin:handwriting-mlkit
+  └─ Handwriting toggle                            ├─ MainService (AIDL provider)
+       └─ InputView/WindowManager                  ├─ lib:handwriting-mlkit
+            └─ HandwritingWindow                   │    ├─ RemoteModelManager
+                 ├─ HandwritingCanvas              │    └─ DigitalInkRecognizer
+                 ├─ HandwritingController          └─ 权限/WorkManager 仅在插件 manifest
+                 ├─ HandwritingCandidateBar
                  └─ HandwritingBackend
-                      └─ MlKitHandwritingBackend（lib:handwriting-mlkit）
-                           ├─ RemoteModelManager（模型检查/下载）
-                           └─ DigitalInkRecognizer（离线识别）
+                      └─ PluginHandwritingBackend（AIDL 客户端）
 ```
 
 ### 关键接口
