@@ -80,7 +80,7 @@ jobs:
             exit 1
           fi
 
-      - name: Build signed release APK
+      - name: Build signed release APKs
         if: steps.plan.outputs.released == 'true'
         env:
           BUILD_ABI: arm64-v8a
@@ -92,7 +92,7 @@ jobs:
             echo "Missing SIGN_KEY_BASE64 repository secret; refusing to publish an unsigned release." >&2
             exit 1
           fi
-          ./gradlew :app:assembleRelease --no-daemon --console=plain
+          ./gradlew :app:assembleRelease :plugin:handwriting-mlkit:assembleRelease --no-daemon --console=plain
           mkdir -p dist-release
           APK=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1)
           if [ -z "$APK" ]; then
@@ -100,11 +100,24 @@ jobs:
             exit 1
           fi
           cp "$APK" "dist-release/Fcitx5-BibiKeyboard-${{ steps.plan.outputs.version }}-test-arm64-v8a.apk"
+          PLUGIN_APK=$(find plugin/handwriting-mlkit/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1)
+          if [ -z "$PLUGIN_APK" ]; then
+            echo "Handwriting plugin APK not found" >&2
+            exit 1
+          fi
+          cp "$PLUGIN_APK" "dist-release/Fcitx5-BibiKeyboard-Handwriting-Plugin-${{ steps.plan.outputs.version }}.apk"
 
       - name: Check release APK permissions
         if: steps.plan.outputs.released == 'true'
         run: |
-          python3 scripts/check_apk_permissions.py dist-release/*.apk
+          MAIN_APK=$(find dist-release -maxdepth 1 -name 'Fcitx5-BibiKeyboard-*.apk' ! -name '*Handwriting*' | head -n 1)
+          PLUGIN_APK=$(find dist-release -maxdepth 1 -name 'Fcitx5-BibiKeyboard-Handwriting-Plugin-*.apk' | head -n 1)
+          if [ -z "$MAIN_APK" ] || [ -z "$PLUGIN_APK" ]; then
+            echo "Expected both main and handwriting plugin APKs in dist-release" >&2
+            exit 1
+          fi
+          python3 scripts/check_apk_permissions.py "$MAIN_APK"
+          python3 scripts/check_apk_permissions.py --handwriting-plugin "$PLUGIN_APK"
 
       - name: Commit release metadata
         if: steps.plan.outputs.released == 'true' && steps.plan.outputs.mode != 'manual'
