@@ -681,6 +681,9 @@ class HandwritingController(
                 pluginState = HandwritingPluginAvailability.INCOMPATIBLE
                 _state.value = HandwritingState.Error(HandwritingError.UNSUPPORTED)
             }
+            HandwritingError.GMS_UNAVAILABLE -> {
+                _state.value = HandwritingState.Error(HandwritingError.GMS_UNAVAILABLE)
+            }
             HandwritingError.DOWNLOAD_FAILED,
             HandwritingError.CANCELLED,
             HandwritingError.DISPOSED -> {
