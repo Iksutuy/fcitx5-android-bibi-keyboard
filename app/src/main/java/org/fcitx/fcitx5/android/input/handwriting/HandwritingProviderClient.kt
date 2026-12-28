@@ -163,6 +163,7 @@ internal class HandwritingProviderSession private constructor(
                 )
             }
             val supported = (modes ?: IntArray(0))
+                .toList()
                 .mapNotNull { HandwritingMode.fromCode(it) }
                 .toSet()
             return HandwritingProviderSession(
