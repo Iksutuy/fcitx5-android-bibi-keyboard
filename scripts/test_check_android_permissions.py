@@ -346,5 +346,80 @@ class CliTests(ManifestTestCase):
         self.assertIn(str(path), result.stderr)
 
 
+
+
+class HandwritingPluginExemptionTests(ManifestTestCase):
+    """The optional handwriting plugin manifest is the only allowed exception."""
+
+    ALLOWED = frozenset(
+        {
+            "android.permission.INTERNET",
+            "android.permission.ACCESS_NETWORK_STATE",
+        }
+    )
+
+    def test_default_allowlist_targets_only_the_handwriting_plugin_manifest(self):
+        expected = (
+            checker.REPO_ROOT
+            / "plugin"
+            / "handwriting-mlkit"
+            / "src"
+            / "main"
+            / "AndroidManifest.xml"
+        ).resolve()
+        self.assertEqual(set(checker.ALLOWED_NETWORK_PERMISSIONS_BY_MANIFEST), {expected})
+        self.assertEqual(
+            checker.ALLOWED_NETWORK_PERMISSIONS_BY_MANIFEST[expected], self.ALLOWED
+        )
+
+    def test_handwriting_manifest_may_request_only_internet_and_network_state(self):
+        path = self.write(
+            "AndroidManifest.xml",
+            manifest(
+                "android.permission.INTERNET",
+                "android.permission.ACCESS_NETWORK_STATE",
+            ),
+        )
+        allowed = {path.resolve(): self.ALLOWED}
+        self.assertEqual(checker.find_forbidden_permissions([path], allowed), [])
+
+    def test_handwriting_manifest_still_rejects_other_banned_permissions(self):
+        path = self.write(
+            "AndroidManifest.xml",
+            manifest(
+                "android.permission.INTERNET",
+                "android.permission.ACCESS_WIFI_STATE",
+                "android.permission.CHANGE_NETWORK_STATE",
+            ),
+        )
+        allowed = {path.resolve(): self.ALLOWED}
+        self.assertEqual(
+            checker.find_forbidden_permissions([path], allowed),
+            [
+                (path, "android.permission.ACCESS_WIFI_STATE"),
+                (path, "android.permission.CHANGE_NETWORK_STATE"),
+            ],
+        )
+
+    def test_exemption_does_not_leak_to_other_manifests(self):
+        plugin = self.write("plugin.xml", manifest("android.permission.INTERNET"))
+        other = self.write("other.xml", manifest("android.permission.INTERNET"))
+        allowed = {plugin.resolve(): self.ALLOWED}
+        self.assertEqual(
+            checker.find_forbidden_permissions([other], allowed),
+            [(other, "android.permission.INTERNET")],
+        )
+
+    def test_cli_still_rejects_internet_in_other_manifest(self):
+        path = self.write("AndroidManifest.xml", manifest("android.permission.INTERNET"))
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), str(path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("android.permission.INTERNET", result.stderr)
+
 if __name__ == "__main__":
     unittest.main()

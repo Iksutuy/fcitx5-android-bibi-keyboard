@@ -15,6 +15,12 @@ android {
     }
 }
 
+dependencies {
+    api(libs.kotlinx.coroutines)
+    testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
+}
+
 val gitVersion = extra["gitVersion"] as groovy.lang.Closure<*>
 version = gitVersion()
 
