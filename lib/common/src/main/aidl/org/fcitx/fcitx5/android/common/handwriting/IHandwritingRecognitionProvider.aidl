@@ -35,6 +35,7 @@ interface IHandwritingRecognitionProvider {
     const int ERROR_DISPOSED = 4;
     const int ERROR_PLUGIN_UNAVAILABLE = 5;
     const int ERROR_UNSUPPORTED = 6;
+    const int ERROR_GMS_UNAVAILABLE = 7;
 
     /** Model state wire codes (mirrored by HandwritingModelState). */
     const int MODEL_STATE_READY = 0;

@@ -77,6 +77,10 @@ object HandwritingStatusResolver {
                     textRes = R.string.handwriting_unsupported_or_plugin,
                     error = true,
                 )
+                HandwritingError.GMS_UNAVAILABLE -> return HandwritingStatusSpec(
+                    textRes = R.string.handwriting_plugin_or_gms_unavailable,
+                    error = true,
+                )
                 HandwritingError.DOWNLOAD_FAILED -> {
                     // GMS/模式不支持优先于通用下载失败，禁用下载/重试避免失败循环。
                     if (modelState == HandwritingModelState.GMS_UNAVAILABLE ||

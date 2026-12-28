@@ -165,7 +165,8 @@ enum class HandwritingError(val wireCode: Int) {
     CANCELLED(IHandwritingRecognitionProvider.ERROR_CANCELLED),
     DISPOSED(IHandwritingRecognitionProvider.ERROR_DISPOSED),
     PLUGIN_UNAVAILABLE(IHandwritingRecognitionProvider.ERROR_PLUGIN_UNAVAILABLE),
-    UNSUPPORTED(IHandwritingRecognitionProvider.ERROR_UNSUPPORTED);
+    UNSUPPORTED(IHandwritingRecognitionProvider.ERROR_UNSUPPORTED),
+    GMS_UNAVAILABLE(IHandwritingRecognitionProvider.ERROR_GMS_UNAVAILABLE);
 
     companion object {
         /**

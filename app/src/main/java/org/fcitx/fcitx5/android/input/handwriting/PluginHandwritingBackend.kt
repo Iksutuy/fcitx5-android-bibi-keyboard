@@ -114,7 +114,7 @@ class PluginHandwritingBackend internal constructor(
                 "Handwriting mode is unsupported",
             )
             HandwritingModelState.GMS_UNAVAILABLE -> throw HandwritingException(
-                HandwritingError.DOWNLOAD_FAILED,
+                HandwritingError.GMS_UNAVAILABLE,
                 "Google Play Services unavailable",
             )
             else -> throw HandwritingException(
@@ -192,6 +192,7 @@ class PluginHandwritingBackend internal constructor(
         if (closed) return
         val current = _modelState.value
         _modelState.value = when {
+            error == HandwritingError.GMS_UNAVAILABLE -> HandwritingModelState.GMS_UNAVAILABLE
             error == HandwritingError.UNSUPPORTED || error == HandwritingError.PLUGIN_UNAVAILABLE ->
                 HandwritingModelState.UNSUPPORTED
             current == HandwritingModelState.GMS_UNAVAILABLE -> HandwritingModelState.GMS_UNAVAILABLE

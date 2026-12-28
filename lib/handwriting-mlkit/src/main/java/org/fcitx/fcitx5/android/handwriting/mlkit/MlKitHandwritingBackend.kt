@@ -136,7 +136,7 @@ class MlKitHandwritingBackend private constructor(
             }
             if (!gmsAvailable) {
                 updateModelState(HandwritingModelState.GMS_UNAVAILABLE)
-                throw HandwritingException(HandwritingError.DOWNLOAD_FAILED, "Google Play Services unavailable")
+                throw HandwritingException(HandwritingError.GMS_UNAVAILABLE, "Google Play Services unavailable")
             }
             val downloaded = try {
                 engine.isModelDownloaded(mode)

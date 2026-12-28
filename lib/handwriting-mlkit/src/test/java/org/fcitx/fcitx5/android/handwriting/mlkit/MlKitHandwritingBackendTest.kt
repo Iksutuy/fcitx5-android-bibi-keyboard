@@ -129,13 +129,13 @@ class MlKitHandwritingBackendTest {
     }
 
     @Test
-    fun `download with unavailable gms reports state and throws download failed`() = runTest {
+    fun `download with unavailable gms reports state and throws gms unavailable`() = runTest {
         val engine = FakeEngine().apply { gmsAvailable = false }
         val backend = newBackend(engine, testScheduler)
 
         val failure = assertHandwritingError { backend.downloadModel(mode, wifiOnly = true) }
 
-        assertEquals(HandwritingError.DOWNLOAD_FAILED, failure.error)
+        assertEquals(HandwritingError.GMS_UNAVAILABLE, failure.error)
         assertEquals(HandwritingModelState.GMS_UNAVAILABLE, backend.modelState.value)
         assertTrue(engine.downloadRequests.isEmpty())
         backend.close()

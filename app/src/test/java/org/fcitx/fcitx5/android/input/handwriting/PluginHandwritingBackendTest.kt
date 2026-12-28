@@ -139,7 +139,7 @@ class PluginHandwritingBackendTest {
     }
 
     @Test
-    fun `download terminal gms unavailable keeps state and throws download failed`() = runBlocking {
+    fun `download terminal gms unavailable keeps state and throws gms unavailable`() = runBlocking {
         val gateway = FakeGateway().apply {
             downloadResult = HandwritingModelState.GMS_UNAVAILABLE
         }
@@ -147,7 +147,7 @@ class PluginHandwritingBackendTest {
 
         val failure = assertHandwritingError { backend.downloadModel(mode, wifiOnly = false) }
 
-        assertEquals(HandwritingError.DOWNLOAD_FAILED, failure.error)
+        assertEquals(HandwritingError.GMS_UNAVAILABLE, failure.error)
         assertEquals(HandwritingModelState.GMS_UNAVAILABLE, backend.modelState.value)
         backend.close()
     }
