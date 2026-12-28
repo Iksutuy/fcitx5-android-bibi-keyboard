@@ -13,6 +13,7 @@ This fork builds on Fcitx5 for Android for daily input with BiBi Keyboard and Xi
 - **Monica password bridge**: connects the Monica password vault to the common phrases panel over AIDL. It requires the Monica fork and does not modify official Monica.
 - **Voice input compatibility**: fallback and hardening for Android/MIUI background microphone restrictions and SpeechRecognizer/AIDL lifecycle races.
 - **Pinyin and upstream sync**: offline pinyin typo correction, regional fuzzy presets and optional learning, while tracking upstream Fcitx5 for Android.
+- **Handwriting input (optional plugin)**: draw one or multiple Chinese characters in the keyboard and pick from live candidates. The IME UI is built into the main app; ML Kit recognition and model downloads live in a separate optional plugin APK, so the main app adds no ML Kit dependency or network permission. Requires Google Play Services for model download; ML Kit is proprietary and the plugin is not part of F-Droid builds.
 
 Common phrases and encrypted data stay on-device; `phrasedb` and unlock metadata are excluded from Android auto backup and device transfer. The Monica bridge adds no network permission.
 
@@ -49,6 +50,7 @@ Get the latest arm64-v8a test APK from [Releases](https://github.com/Iksutuy/fci
 - Floating candidate panel with a physical keyboard
 - Common phrases panel, local encrypted groups and the Monica AIDL password bridge
 - Voice input compatibility and pinyin typo-correction enhancements
+- Handwriting input via the optional ML Kit plugin (`plugin/handwriting-mlkit`)
 
 ### Planned features
 

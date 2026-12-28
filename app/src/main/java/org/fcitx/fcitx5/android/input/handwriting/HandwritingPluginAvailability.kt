@@ -40,11 +40,7 @@ enum class HandwritingPluginAvailability {
  * @return 期望的插件包名。
  */
 internal fun expectedHandwritingPluginPackage(applicationId: String): String =
-    if (applicationId.endsWith(".debug")) {
-        "${HandwritingProtocol.PLUGIN_PACKAGE_PREFIX}.debug"
-    } else {
-        HandwritingProtocol.PLUGIN_PACKAGE_PREFIX
-    }
+    HandwritingProtocol.pluginPackage(applicationId)
 
 /**
  * 判断一个声明了 provider action 的 service 是否符合包名/导出/permission 声明（纯 JVM，可测试）。
